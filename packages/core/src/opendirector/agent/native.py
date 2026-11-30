@@ -223,6 +223,9 @@ class NativeRuntime:
                 if runtime == 'opencode':
                     git = await asyncio.create_subprocess_exec(
                         'git', 'init', '--quiet', '--template=', cwd=work,
+                        # The desktop host is already reading its control pipe.
+                        # Git for Windows can block inspecting that inherited handle.
+                        stdin=asyncio.subprocess.DEVNULL,
                         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
                     )
                     _, error = await git.communicate()
