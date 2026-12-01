@@ -62,6 +62,9 @@ class InfrastructurePorts(Protocol):
     def library_now(self) -> str:
         """UTC timestamp used by library mutations."""
 
+    def linked_sources(self, state_dir: Path):
+        """Host-local store and read-only opener for bound external videos."""
+
 
 _ports: InfrastructurePorts | None = None
 

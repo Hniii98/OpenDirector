@@ -19,8 +19,9 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Scope, Receive, Send
 from starlette.requests import Request
 
-from opendirector_api.localization import localized_error
+from opendirector_api.localization import localized_error, localized_error_for_language
 
+from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.installation import data_root
 from opendirector_api.main import create_app
@@ -67,7 +68,16 @@ class SessionRegistration(BaseModel):
     sessionId: UUID
 
 
-CONTROL = TypeAdapter(Annotated[Control | SessionRegistration, Field(discriminator='type')])
+class BindLinkedVideo(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['bind-linked-video']
+    requestId: int = Field(ge=1)
+    projectId: UUID
+    filePath: str = Field(min_length=1, max_length=4096)
+    locale: str = Field(default='zh-CN', max_length=32)
+
+
+CONTROL = TypeAdapter(Annotated[Control | SessionRegistration | BindLinkedVideo, Field(discriminator='type')])
 
 
 def runtime_check() -> dict[str, str]:
@@ -87,6 +97,10 @@ def runtime_check() -> dict[str, str]:
 
 
 async def serve(token: str) -> None:
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
+    if hasattr(sys.stderr, 'reconfigure'):
+        sys.stderr.reconfigure(encoding='utf-8')
     output = sys.stdout
 
     def emit(event: dict[str, object]) -> None:
@@ -105,16 +119,16 @@ async def serve(token: str) -> None:
     port = listener.getsockname()[1]
     os.environ['OPENDIRECTOR_API_URL'] = f'http://127.0.0.1:{port}'
     sessions: set[str] = set()
-    commands: asyncio.Queue[str] = asyncio.Queue()
+    commands: asyncio.Queue[bytes] = asyncio.Queue()
     loop = asyncio.get_running_loop()
 
     def read_controls() -> None:
-        while line := sys.stdin.readline(65537):
-            if len(line) > 65536:
-                loop.call_soon_threadsafe(commands.put_nowait, 'invalid\n')
+        while raw := sys.stdin.buffer.readline(65537):
+            if len(raw) > 65536:
+                loop.call_soon_threadsafe(commands.put_nowait, b'invalid\n')
                 return
-            loop.call_soon_threadsafe(commands.put_nowait, line)
-        loop.call_soon_threadsafe(commands.put_nowait, '')
+            loop.call_soon_threadsafe(commands.put_nowait, raw)
+        loop.call_soon_threadsafe(commands.put_nowait, b'')
 
     class DesktopServer(uvicorn.Server):
         async def startup(self, sockets: list[socket.socket] | None = None) -> None:
@@ -138,6 +152,42 @@ async def serve(token: str) -> None:
             if message.type == 'shutdown':
                 server.should_exit = True
                 return
+            if message.type == 'bind-linked-video':
+                try:
+                    info = await asyncio.to_thread(
+                        app.state.bind_linked_video, message.projectId, message.filePath,
+                    )
+                    emit({
+                        'type': 'linked-video-bound',
+                        'requestId': message.requestId,
+                        'ok': True,
+                        'source': info.model_dump(mode='json'),
+                    })
+                except ProjectError as error:
+                    emit({
+                        'type': 'linked-video-bound',
+                        'requestId': message.requestId,
+                        'ok': False,
+                        'code': error.code,
+                        'message': localized_error_for_language(
+                            message.locale, chinese=str(error), status=error.status, code=error.code,
+                        ),
+                    })
+                except Exception:
+                    logging.getLogger(__name__).exception('Unexpected error binding linked video')
+                    emit({
+                        'type': 'linked-video-bound',
+                        'requestId': message.requestId,
+                        'ok': False,
+                        'code': 'linked_source_offline',
+                        'message': localized_error_for_language(
+                            message.locale,
+                            chinese='无法读取所选视频文件，请检查文件格式与挂载盘状态。',
+                            status=409,
+                            code='linked_source_offline',
+                        ),
+                    })
+                continue
             emit({'type': 'inspection', 'requestId': message.requestId, **app.state.desktop_activity()})
 
     threading.Thread(target=read_controls, name='desktop-parent', daemon=True).start()
@@ -161,7 +211,7 @@ async def serve(token: str) -> None:
 
 def main() -> None:
     try:
-        message = Initialize.model_validate_json(sys.stdin.readline(65537))
+        message = Initialize.model_validate_json(sys.stdin.buffer.readline(65537))
         asyncio.run(serve(message.token))
     except ValueError:
         print(json.dumps({'type': 'fatal', 'version': 1, 'message': 'Invalid desktop control message.'}), flush=True)

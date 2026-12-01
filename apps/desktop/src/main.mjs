@@ -62,6 +62,20 @@ ipcMain.on('desktop:session', (event, value) => {
 ipcMain.on('desktop:exporting', (event, value) => {
   if (trusted(event) && typeof value === 'boolean') exporting = value;
 });
+ipcMain.handle('desktop:pick-linked-video', async (event, projectId) => {
+  const parsed = z.uuid().safeParse(projectId);
+  if (!trusted(event) || !parsed.success || !host) return null;
+  const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+    properties: ['openFile'],
+    filters: [{ name: 'Video', extensions: ['mp4', 'mov', 'webm', 'm4v'] }],
+  });
+  if (canceled || !filePaths[0]) return null;
+  const result = await host.bindLinkedVideo(parsed.data, filePaths[0], locale);
+  if (!result) return { ok: false, code: 'linked_source_offline', message: text().failed };
+  return result.ok
+    ? { ok: true, source: result.source }
+    : { ok: false, code: result.code ?? 'operation_rejected', message: result.message ?? text().failed };
+});
 
 function desktopActions() {
   return [
@@ -147,7 +161,7 @@ async function start() {
     // upload uses Node fetch to send the body incrementally over loopback.
     // Asset reads use it too so large response bodies reach the renderer.
     const assetMedia = options.method === 'GET' &&
-      /^\/api\/creation\/projects\/[^/]+\/assets\/[^/]+\/content$/.test(pathname);
+      /^\/api\/creation\/projects\/[^/]+\/(?:assets|linked-sources)\/[^/]+\/content$/.test(pathname);
     return options.duplex || assetMedia ? fetch(url, options) : net.fetch(url, options);
   }));
   ownedSession.on('will-download', (_event, item) => item.setSaveDialogOptions({ title: text().save }));

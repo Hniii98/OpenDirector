@@ -22,6 +22,7 @@ from opendirector.application.preferences import Preferences
 from opendirector.application.prompt_optimization import PromptOptimization
 from opendirector.application.tool_tasks import ToolTasks
 from opendirector.application.creation_tool_assets import CreationToolAssets
+from opendirector.application.linked_draft import LinkedVideoDrafts
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
@@ -94,6 +95,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     app.state.desktop_activity = lambda: dict(
         agents=len(active_agents), generations=sum(not job.future.done() for job in creation_generation.jobs.values()),
         tools=sum(not job.done() for job in creation_tools.jobs.values()))
+    app.state.bind_linked_video = LinkedVideoDrafts(creation_projects).bind_video
 
 
     @app.exception_handler(RequestValidationError)

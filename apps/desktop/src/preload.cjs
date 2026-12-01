@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('opendirectorDesktop', {
   setLocale: locale => ipcRenderer.send('desktop:locale', locale),
   ...(['darwin', 'win32'].includes(process.platform) ? { showMore: () => ipcRenderer.send('desktop:more') } : {}),
   setExporting: active => ipcRenderer.send('desktop:exporting', active),
+  pickLinkedVideo: projectId => ipcRenderer.invoke('desktop:pick-linked-video', projectId),
 });
 
 function markDesktop() {

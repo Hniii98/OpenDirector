@@ -13,6 +13,14 @@ export const eventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('fatal'), version: z.literal(1), message: z.string() }),
   z.object({ type: z.literal('inspection'), requestId: z.number().int().positive(),
     agents: z.number().int().nonnegative(), generations: z.number().int().nonnegative(), tools: z.number().int().nonnegative() }),
+  z.object({
+    type: z.literal('linked-video-bound'),
+    requestId: z.number().int().positive(),
+    ok: z.boolean(),
+    source: z.record(z.string(), z.unknown()).optional(),
+    code: z.string().optional(),
+    message: z.string().optional(),
+  }),
   z.object({ type: z.literal('shutdown-complete') }),
 ]);
 
@@ -25,7 +33,7 @@ export class Host {
   shutdownComplete = false;
 
   constructor({ python, env, directory, log, onExit }) {
-    this.child = spawn(python, ['-I', '-B', '-m', 'opendirector_api.desktop'], {
+    this.child = spawn(python, ['-I', '-B', '-X', 'utf8', '-m', 'opendirector_api.desktop'], {
       cwd: directory, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
     this.child.stderr.pipe(log, { end: false });
@@ -46,7 +54,7 @@ export class Host {
             reject(new Error(event.message));
           } else if (event.type === 'shutdown-complete') {
             this.shutdownComplete = true;
-          } else if (event.type === 'inspection') {
+          } else if (event.type === 'inspection' || event.type === 'linked-video-bound') {
             this.pending.get(event.requestId)?.(event);
             this.pending.delete(event.requestId);
           }
@@ -83,6 +91,18 @@ export class Host {
     });
   }
 
+  async bindLinkedVideo(projectId, filePath, locale) {
+    if (!this.url || this.child.exitCode !== null) return null;
+    const requestId = ++this.nextId;
+    return new Promise(resolve => {
+      const timeout = setTimeout(() => { this.pending.delete(requestId); resolve(null); }, 15_000);
+      this.pending.set(requestId, event => { clearTimeout(timeout); resolve(event); });
+      this.child.stdin.write(JSON.stringify({
+        type: 'bind-linked-video', requestId, projectId, filePath, locale,
+      }) + '\n');
+    });
+  }
+
   async stop() {
     this.stopping = true;
     if (this.child.exitCode !== null) return;
@@ -108,6 +128,9 @@ export async function proxyRequest(request, host, fetcher) {
   const headers = new Headers(request.headers);
   for (const name of ['host', 'origin', 'cookie', 'authorization', 'connection', 'content-length', 'x-opendirector-desktop']) headers.delete(name);
   headers.set('X-OpenDirector-Desktop', host.token);
+  if (request.method === 'GET' && /^\/api\/creation\/projects\/[^/]+\/linked-sources\/[^/]+\/content$/.test(incoming.pathname)) {
+    headers.set('X-OpenDirector-Request', '1');
+  }
   const upload = request.method === 'PUT' && /^\/api\/creation\/projects\/[^/]+\/uploads\/[^/]+$/.test(incoming.pathname);
   const options = {
     method: request.method, headers, redirect: 'manual', credentials: 'omit', cache: 'no-store', signal: request.signal,
@@ -123,7 +146,9 @@ export async function proxyRequest(request, host, fetcher) {
   const response = await fetcher(target.href, options);
   if (response.status >= 300 && response.status < 400 && response.status !== 304) return new Response(null, { status: 502 });
   const outgoing = new Headers(response.headers);
-  for (const name of ['connection', 'transfer-encoding', 'keep-alive', 'set-cookie', 'content-encoding', 'content-length']) outgoing.delete(name);
+  const encoded = response.headers.has('content-encoding');
+  for (const name of ['connection', 'transfer-encoding', 'keep-alive', 'set-cookie', 'content-encoding']) outgoing.delete(name);
+  if (encoded) outgoing.delete('content-length');
   outgoing.set('Cache-Control', 'no-store');
   outgoing.set('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-src 'none'");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers: outgoing });

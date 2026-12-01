@@ -18,6 +18,7 @@ from uuid import UUID
 from opendirector.domain.creation.base import digest
 from opendirector.domain.creation.commands import Command
 from opendirector.domain.creation.index import object_index
+from opendirector.domain.creation.linked_draft import LinkedClipDraft, LinkedClipSaveInput
 from opendirector.domain.creation.project import Project, ProjectSnapshot, ViewState
 from opendirector.domain.creation.validation import ContractError, validate_command
 from opendirector.domain.projects import ProjectError, identifier, project_name
@@ -120,6 +121,54 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             if file.exists():
                 return ViewState.model_validate(read_json(file))
             return None if missing_ok else ViewState(projectId=project_id, clientId=client_id)
+
+    def linked_clip_draft(
+        self, project_id, value: LinkedClipSaveInput | None = None, *, session: str | None = None,
+    ) -> LinkedClipDraft | None:
+        """Read or atomically save the project's experimental in-place clip record (§19)."""
+        with self.local.transaction() as db:
+            self._recover()
+            path, _ = self._find(db, project_id)
+            file = child(path, 'linked-clip-draft.json')
+            existing = LinkedClipDraft.model_validate(read_json(file)) if file.exists() else None
+            if value is None:
+                return existing
+            self._lease(db, project_id, path, session)
+            payload = LinkedClipSaveInput.model_validate(value)
+            if existing is None:
+                if payload.expectedRevision != 0:
+                    raise ProjectError('实验剪辑记录版本不匹配，请重新打开后再保存。', 409, code='revision_conflict')
+                next_revision = 1
+            else:
+                if payload.expectedRevision != existing.revision:
+                    raise ProjectError('实验剪辑记录已在其他操作中更新，请刷新后重试。', 409, code='revision_conflict')
+                unchanged = (
+                    existing.timelineId == payload.timelineId
+                    and existing.clipId == payload.clipId
+                    and existing.sourceId == payload.sourceId
+                    and existing.title == payload.title
+                    and abs(existing.durationSeconds - payload.durationSeconds) <= 1e-9
+                    and abs(existing.start - payload.start) <= 1e-9
+                    and abs(existing.inPoint - payload.inPoint) <= 1e-9
+                    and abs(existing.outPoint - payload.outPoint) <= 1e-9
+                )
+                if unchanged:
+                    return existing
+                next_revision = existing.revision + 1
+            saved = LinkedClipDraft(
+                schemaVersion=1,
+                timelineId=payload.timelineId,
+                clipId=payload.clipId,
+                sourceId=payload.sourceId,
+                title=payload.title,
+                durationSeconds=payload.durationSeconds,
+                start=payload.start,
+                inPoint=payload.inPoint,
+                outPoint=payload.outPoint,
+                revision=next_revision,
+            )
+            durable_json(file, saved.model_dump(mode='json'))
+            return saved
 
     def open_canvas(
         self, project_id: UUID | str, session: str, *, allow_preview: bool, persistent: bool = False,

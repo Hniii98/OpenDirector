@@ -20,6 +20,8 @@ from opendirector.application.creation_assets import CreationAssets
 from opendirector.application.creation_canvas import CreationCanvas
 from opendirector.application.creation_history import CreationHistory
 from opendirector.application.creation_timeline_packages import CreationTimelinePackages
+from opendirector.application.linked_draft import LinkedVideoDrafts
+from opendirector.domain.creation.linked_draft import LinkedClipSaveInput, LinkedDraftView
 from opendirector.domain.creation.timeline_packages import TimelinePackageImportRequest, TimelinePackageImportReceipt
 from opendirector.domain.creation.assets import Asset, UploadInfo
 from opendirector.domain.creation.base import MediaKind
@@ -31,7 +33,7 @@ from opendirector.domain.timeline_errors import timeline_error, timeline_error_m
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.media.fonts import MAX_FONT_BYTES, inspect_font
 from opendirector_api.models import AssetSource, Session
-from opendirector_api.localization import localized_receipt
+from opendirector_api.localization import localized_error, localized_receipt
 
 from opendirector_api.localization import localized_error_for_language
 
@@ -79,12 +81,79 @@ async def preview_until_disconnect(request: Request, operation):
         await asyncio.gather(work, disconnect, return_exceptions=True)
 
 
+def _stream_byte_range(
+    stream,
+    *,
+    size: int,
+    etag: str,
+    mime_type: str,
+    filename: str,
+    attachment: bool,
+    range_header: str | None,
+    if_none_match: str | None,
+):
+    headers = {
+        'Accept-Ranges': 'bytes',
+        'ETag': etag,
+        'Cache-Control': 'private, no-cache',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': ('attachment' if attachment else 'inline')
+        + "; filename*=utf-8''" + quote(filename, safe=''),
+    }
+    if range_header is None and if_none_match == etag:
+        stream.close()
+        return Response(status_code=304, headers=headers)
+    start, end = 0, size - 1
+    if range_header is not None:
+        try:
+            match = re.fullmatch(r'bytes=(\d*)-(\d*)', range_header) if len(range_header) <= 128 else None
+            if match is None or not any(match.groups()) or not size:
+                raise ValueError()
+            first, last = match.groups()
+            if first:
+                start, end = int(first), min(int(last), size - 1) if last else size - 1
+            else:
+                suffix = int(last)
+                if suffix <= 0:
+                    raise ValueError()
+                start = max(0, size - suffix)
+            if start > end or start >= size:
+                raise ValueError()
+        except ValueError:
+            stream.close()
+            return Response(status_code=416, headers={**headers, 'Content-Range': f'bytes */{size}'})
+        headers['Content-Range'] = f'bytes {start}-{end}/{size}'
+    headers['Content-Length'] = str(end - start + 1)
+
+    async def chunks():
+        try:
+            await run_in_threadpool(stream.seek, start)
+            remaining = end - start + 1
+            while remaining > 0:
+                data = await run_in_threadpool(stream.read, min(1024 * 1024, remaining))
+                if not data:
+                    break
+                remaining -= len(data)
+                yield data
+        finally:
+            stream.close()
+
+    return StreamingResponse(
+        chunks(),
+        status_code=206 if range_header else 200,
+        media_type=mime_type,
+        headers=headers,
+        background=BackgroundTask(stream.close),
+    )
+
+
 def creation_routes(projects: CreationProjects, generation=None, prompt_optimization=None):
     router = APIRouter(prefix='/api/creation', tags=['Unified creation projects'])
     assets = CreationAssets(projects)
     canvas = CreationCanvas(projects)
     history = CreationHistory(projects, assets=assets)
     timeline_packages = CreationTimelinePackages(projects)
+    linked_drafts = LinkedVideoDrafts(projects)
 
     @router.post('/fonts/inspect', response_model=FontCoverageResponse)
     async def inspect_preview_font(request: Request, response: Response,
@@ -375,48 +444,57 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
     def content(project_id: UUID, asset_id: UUID, range_header: str | None = Header(default=None, alias='Range'),
                 if_none_match: str | None = Header(default=None, alias='If-None-Match')):
         stream, asset = assets.open_media(project_id, asset_id)
-        size, etag = asset.metadata.size, '"' + asset.fingerprint + '"'
-        headers = {'Accept-Ranges': 'bytes', 'ETag': etag, 'Cache-Control': 'private, no-cache',
-                   'X-Content-Type-Options': 'nosniff',
-                   'Content-Disposition': ('attachment' if asset.kind == 'file' else 'inline')
-                       + "; filename*=utf-8''" + quote(asset.name, safe='')}
-        if range_header is None and if_none_match == etag:
-            stream.close()
-            return Response(status_code=304, headers=headers)
-        start, end = 0, size - 1
-        if range_header is not None:
-            try:
-                match = re.fullmatch(r'bytes=(\d*)-(\d*)', range_header) if len(range_header) <= 128 else None
-                if match is None or not any(match.groups()) or not size:
-                    raise ValueError()
-                first, last = match.groups()
-                if first:
-                    start, end = int(first), min(int(last), size - 1) if last else size - 1
-                else:
-                    suffix = int(last)
-                    if suffix <= 0:
-                        raise ValueError()
-                    start = max(0, size - suffix)
-                if start > end or start >= size:
-                    raise ValueError()
-            except ValueError:
-                stream.close()
-                return Response(status_code=416, headers={**headers, 'Content-Range': f'bytes */{size}'})
-            headers['Content-Range'] = f'bytes {start}-{end}/{size}'
-        headers['Content-Length'] = str(end - start + 1)
-        async def chunks():
-            try:
-                stream.seek(start)
-                remaining = end - start + 1
-                while remaining > 0:
-                    data = await run_in_threadpool(stream.read, min(1024 * 1024, remaining))
-                    if not data:
-                        break
-                    remaining -= len(data)
-                    yield data
-            finally:
-                stream.close()
-        return StreamingResponse(chunks(), status_code=206 if range_header else 200,
-            media_type=asset.metadata.mimeType, headers=headers, background=BackgroundTask(stream.close))
+        return _stream_byte_range(
+            stream,
+            size=asset.metadata.size,
+            etag='"' + asset.fingerprint + '"',
+            mime_type=asset.metadata.mimeType,
+            filename=asset.name,
+            attachment=asset.kind == 'file',
+            range_header=range_header,
+            if_none_match=if_none_match,
+        )
+
+    @router.get('/projects/{project_id}/linked-draft', response_model=LinkedDraftView)
+    def get_linked_draft(
+        project_id: UUID,
+        request: Request,
+        source_id: UUID | None = Query(default=None, alias='sourceId'),
+    ):
+        view = linked_drafts.get_draft(project_id, source_id=source_id)
+        if view.reason and view.reasonCode:
+            view = view.model_copy(update={
+                'reason': localized_error(request, chinese=view.reason, status=409, code=view.reasonCode),
+            })
+        return view
+
+    @router.put('/projects/{project_id}/linked-draft', response_model=LinkedDraftView)
+    def put_linked_draft(
+        project_id: UUID,
+        value: LinkedClipSaveInput,
+        x_opendirector_session: UUID | None = Header(default=None),
+    ):
+        session = str(x_opendirector_session) if x_opendirector_session else None
+        return linked_drafts.save_clip(project_id, value, session=session)
+
+    @router.get('/projects/{project_id}/linked-sources/{source_id}/content')
+    def linked_source_content(
+        project_id: UUID,
+        source_id: UUID,
+        range_header: str | None = Header(default=None, alias='Range'),
+        if_none_match: str | None = Header(default=None, alias='If-None-Match'),
+    ):
+        stream, info = linked_drafts.open_media(project_id, source_id)
+        etag = f'"linked-{info.sourceId}-{info.size}-{info.modifiedAt}"'
+        return _stream_byte_range(
+            stream,
+            size=info.size,
+            etag=etag,
+            mime_type=info.mimeType,
+            filename=info.title,
+            attachment=False,
+            range_header=range_header,
+            if_none_match=if_none_match,
+        )
 
     return router

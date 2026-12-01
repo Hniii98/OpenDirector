@@ -20,6 +20,7 @@ from opendirector.infrastructure.generation_results import GenerationResults
 from opendirector.infrastructure.library_store import LibraryStore
 from opendirector.infrastructure.library_store import media_kind as library_media_kind
 from opendirector.infrastructure.library_store import now as library_timestamp
+from opendirector.infrastructure.linked_sources import SqliteLinkedSourceStore
 from opendirector.infrastructure.local_projects import child as child_path
 from opendirector.infrastructure.local_projects import read_json as read_json_file
 from opendirector.infrastructure.local_projects import write_json as write_json_file
@@ -29,6 +30,9 @@ from opendirector.ports.gateway import register_gateway
 
 class InfrastructureGateway:
     """Concrete adapters behind ``opendirector.ports.gateway``."""
+
+    def __init__(self):
+        self._linked_stores: dict[Path, SqliteLinkedSourceStore] = {}
 
     def child(self, directory: Path, name: str) -> Path:
         return child_path(directory, name)
@@ -83,6 +87,14 @@ class InfrastructureGateway:
 
     def library_now(self) -> str:
         return library_timestamp()
+
+    def linked_sources(self, state_dir: Path):
+        resolved = Path(state_dir).resolve()
+        store = self._linked_stores.get(resolved)
+        if store is None:
+            store = SqliteLinkedSourceStore(resolved)
+            self._linked_stores[resolved] = store
+        return store
 
 
 def configure_runtime() -> InfrastructureGateway:
