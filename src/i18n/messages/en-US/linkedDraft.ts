@@ -1,0 +1,40 @@
+export const linkedDraft = {
+  "linkedDraft.toolbar.button": "In-Place Video Edit (Draft)",
+  "linkedDraft.modal.title": "In-Place Video Editing (Single-Clip Draft)",
+  "linkedDraft.modal.subtitle":
+    "Streams directly from your local or mounted storage with scrubbing support—no upload staging or full-file copy in project assets.",
+  "linkedDraft.action.pickVideo": "Choose Mounted Video",
+  "linkedDraft.action.recheckOriginal": "Recheck Original Media",
+  "linkedDraft.action.addToTimeline": "Add to Timeline & Trim",
+  "linkedDraft.action.editInTimeline": "Continue Editing in Timeline",
+  "linkedDraft.action.close": "Close",
+  "linkedDraft.status.online": "Source online",
+  "linkedDraft.status.offline": "Source offline",
+  "linkedDraft.status.modified": "Source modified",
+  "linkedDraft.status.unbound": "No source bound",
+  "linkedDraft.meta.trimValue": "In {inPoint}s → Out {outPoint}s (duration {clipDuration}s)",
+  "linkedDraft.meta.unsavedHint": "Not added to timeline yet. Scrub the player below to preview another position, then click “Add to Timeline & Trim”.",
+  "linkedDraft.hint.recheckOriginal":
+    "Reconnect the original drive and click “Recheck Original Media” to restore preview paused at your saved in-point ({inPoint}s).",
+  "linkedDraft.player.trimPlaybackHint":
+    "Preview is paused at saved in-point ({inPoint}s) and pauses automatically at out-point ({outPoint}s) when played.",
+  "linkedDraft.sourceTimeline.aria": "Source video preview player",
+  "linkedDraft.clipTimeline.aria": "Saved clip timeline",
+  "linkedDraft.clipTimeline.label": "Saved clip",
+  "linkedDraft.clipTimeline.play": "Play clip",
+  "linkedDraft.clipTimeline.pause": "Pause clip",
+  "linkedDraft.clipTimeline.playAria": "Play saved clip",
+  "linkedDraft.clipTimeline.pauseAria": "Pause saved clip",
+  "linkedDraft.clipTimeline.rangeSummary": "From source {inTime}–{outTime}",
+  "linkedDraft.clipTimeline.timeReadout": "{current} / {total}",
+  "linkedDraft.clipTimeline.outsideRange": "Outside clip range",
+  "linkedDraft.clipTimeline.scrubberAria": "Saved clip playhead",
+  "linkedDraft.clipTimeline.scrubberValueText": "{current} of {total} in clip (source {source})",
+  "linkedDraft.empty.hint": "Click “Choose Mounted Video” to pick a video (> 5s) from an external drive or mounted NAS share.",
+  "linkedDraft.error.singleClipRequired": "This single-clip draft mode requires keeping exactly the 1 bound video clip on the visual track.",
+  "linkedDraft.error.unsupportedDraftEdits":
+    "This single-clip draft record persists only the bound clip’s trim range (inPoint / outPoint), not audio tracks, text/font overlays, speed, volume/mute, or FPS changes. Reset those settings before applying.",
+  "linkedDraft.error.readOnly": "This project is currently read-only. Take edit ownership before saving.",
+  "linkedDraft.error.saveRestoreSource":
+    "The source video is currently unavailable. Your unsaved edits are still kept—reconnect or restore the original file, then apply again. ({detail})",
+} as const;

@@ -14,6 +14,7 @@ import { editors } from "./editors.ts";
 import { errors } from "./errors.ts";
 import { generation } from "./generation.ts";
 import { library } from "./library.ts";
+import { linkedDraft } from "./linkedDraft.ts";
 import { models } from "./models.ts";
 import { settings } from "./settings.ts";
 import { timeline } from "./timeline.ts";
@@ -37,6 +38,7 @@ export const zhCN = {
   ...editors,
   ...timeline,
   ...library,
+  ...linkedDraft,
   ...assistant,
   ...models,
   ...api,

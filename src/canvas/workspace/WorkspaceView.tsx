@@ -98,7 +98,9 @@ import { subjectImportSelection, subjectTargetIdentity } from "../subjectLibrary
 
 import { TextNodeComposer } from "../TextNodeComposer";
 import "../themes.css";
+import { LinkedVideoDraftPanel } from "../LinkedVideoDraftPanel.tsx";
 import { TimelineEditor } from "../TimelineEditor";
+import { getLinkedDraft, type LinkedDraftView } from "../../backend/linkedDraftClient.ts";
 import { TimelineOutputShortcut, useTimelineOutput } from "../TimelineOutput";
 import { CANVAS_TOOLS, createCanvasToolTask, initialToolParameters } from "../toolCatalog";
 
@@ -506,6 +508,19 @@ export function WorkspaceView({ rt, editingState, editSession }: {
   }, [doc.id, doc.nodes]);
 
   const desktop = !!window.opendirectorDesktop;
+  const [linkedDraftOpen, setLinkedDraftOpen] = useState(false);
+  const [linkedDraftView, setLinkedDraftView] = useState<LinkedDraftView | null>(null);
+  useEffect(() => {
+    if (!desktop || !ready) return;
+    const controller = new AbortController();
+    setLinkedDraftView(null);
+    void getLinkedDraft(doc.id, controller.signal)
+      .then((view) => {
+        if (!controller.signal.aborted) setLinkedDraftView(view);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [desktop, ready, doc.id]);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() => {
     try { return desktop && localStorage.getItem("opendirector.desktop.sidebar.v1") === "open"; }
     catch { return false; }
@@ -1226,6 +1241,15 @@ export function WorkspaceView({ rt, editingState, editSession }: {
             size={20}
             onClick={exportDocument}
           />
+          {desktop && window.opendirectorDesktop?.pickLinkedVideo && (
+            <IconButton
+              name="clapperboard"
+              label={t("linkedDraft.toolbar.button")}
+              tooltipSide="bottom"
+              active={linkedDraftOpen || Boolean(linkedDraftView?.clip)}
+              onClick={() => setLinkedDraftOpen(true)}
+            />
+          )}
           {desktop && window.opendirectorDesktop?.showMore && <IconButton name="more" label={t("common.more")} tooltipSide="bottom"
             onClick={() => window.opendirectorDesktop?.showMore?.()} />}
           <input
@@ -3248,6 +3272,16 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           }}
           onImportCanvas={importCanvasSource}
           onInsert={insertLibraryItems}
+        />
+      )}
+      {desktop && linkedDraftOpen && (
+        <LinkedVideoDraftPanel
+          projectId={doc.id}
+          readOnly={readOnly}
+          onRequestEdit={() => void editSession.request()}
+          initialDraft={linkedDraftView}
+          onDraftChange={setLinkedDraftView}
+          onClose={() => setLinkedDraftOpen(false)}
         />
       )}
       {!ready && (
