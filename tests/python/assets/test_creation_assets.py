@@ -204,6 +204,17 @@ def test_pending_or_corrupt_files_cannot_be_exposed_as_a_committed_asset(storage
     assert restored.execute(operation).status == 'applied'
 
 
+def test_trusted_discard_cannot_remove_session_upload(storage):
+    projects, project_id, session = storage
+    info = upload(storage)
+    uploads = CreationUploads(projects)
+    folder = upload_directory(projects.state_dir, project_id, info.id)
+    with pytest.raises(ProjectError):
+        uploads.discard_trusted(project_id, info.id)
+    assert (folder / 'content').read_bytes() == png()
+    assert uploads.info(project_id, info.id, session).status == 'ready'
+
+
 def test_cancellation_and_abandoned_uploads_leave_no_project_fact(storage):
     projects, project_id, session = storage
     uploads, handle = CreationUploads(projects), uuid4()

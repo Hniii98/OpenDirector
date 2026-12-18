@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { migrationWizard } from './migration-wizard.mjs';
 import { migrationMessages } from './migration-locale.mjs';
 import { createUpdates } from './updates.mjs';
-import { Host, ownedURL, proxyRequest, videoPlayback } from './host.mjs';
+import { Host, ownedURL, proxyRequest, videoPlayback, shouldStreamHostResponse } from './host.mjs';
 import { resolveHostEnv } from './environment.mjs';
 import { messages, localeFor } from './locale.mjs';
 import { commandPath } from './command.mjs';
@@ -108,6 +108,63 @@ ipcMain.on('desktop:legacy-project', (event, value) => {
 });
 ipcMain.on('desktop:exporting', (event, value) => {
   if (trusted(event) && typeof value === 'boolean') exporting = value;
+});
+
+const linkedMediaGrantRequest = z.object({
+  projectId: z.uuid(),
+  multi: z.boolean().optional(),
+  purpose: z.enum(['import', 'relink', 'replace']).optional(),
+});
+
+ipcMain.handle('desktop:pick-linked-media-files', async (event, raw) => {
+  if (!trusted(event) || !host) return { canceled: true, grants: [] };
+  const parsed = linkedMediaGrantRequest.safeParse(raw);
+  const current = liveWindow();
+  if (!parsed.success || !current) return { canceled: true, grants: [] };
+  const { projectId, multi = true, purpose = 'import' } = parsed.data;
+  const isRelink = purpose === 'relink' || purpose === 'replace';
+  const result = await dialog.showOpenDialog(current, {
+    title: isRelink ? text().pickRelinkFileTitle : text().pickMediaFilesTitle,
+    buttonLabel: isRelink ? text().pickRelinkFileButton : text().pickMediaFilesButton,
+    properties: multi && !isRelink ? ['openFile', 'multiSelections'] : ['openFile'],
+    filters: [
+      {
+        name: text().mediaFilterLabel,
+        extensions: [
+          'mp4', 'mov', 'mkv', 'webm',
+          'png', 'jpg', 'jpeg', 'webp', 'gif', 'heic', 'heif',
+          'mp3', 'wav', 'flac', 'm4a', 'ogg',
+        ],
+      },
+      { name: '*', extensions: ['*'] },
+    ],
+  });
+  if (result.canceled || result.filePaths.length === 0) return { canceled: true, grants: [] };
+  const reply = await host.issueGrant({ projectId, scope: 'file', purpose, paths: result.filePaths, locale });
+  if (!reply || reply.error) return { canceled: false, grants: [], error: reply?.error || 'grant_failed' };
+  return { canceled: false, grants: reply.grants ?? [] };
+});
+
+ipcMain.handle('desktop:pick-linked-media-folder', async (event, raw) => {
+  if (!trusted(event) || !host) return { canceled: true, grants: [] };
+  const parsed = z.object({ projectId: z.uuid() }).safeParse(raw);
+  const current = liveWindow();
+  if (!parsed.success || !current) return { canceled: true, grants: [] };
+  const result = await dialog.showOpenDialog(current, {
+    title: text().pickMediaFolderTitle,
+    buttonLabel: text().pickMediaFolderButton,
+    properties: ['openDirectory'],
+  });
+  if (result.canceled || result.filePaths.length === 0) return { canceled: true, grants: [] };
+  const reply = await host.issueGrant({
+    projectId: parsed.data.projectId,
+    scope: 'directory',
+    purpose: 'folder_relink',
+    paths: [result.filePaths[0]],
+    locale,
+  });
+  if (!reply || reply.error) return { canceled: false, grants: [], error: reply?.error || 'grant_failed' };
+  return { canceled: false, grants: reply.grants ?? [] };
 });
 
 function migrationAction() {
@@ -239,8 +296,7 @@ async function start() {
     // Electron net.fetch buffers request streams internally. The private Host
     // upload uses Node fetch to send the body incrementally over loopback.
     // Asset reads use it too so large response bodies reach the renderer.
-    const assetMedia = options.method === 'GET' &&
-      /^\/api\/creation\/projects\/[^/]+\/assets\/[^/]+\/content$/.test(pathname);
+    const assetMedia = shouldStreamHostResponse(options.method, pathname);
     return options.duplex || assetMedia ? fetch(url, options) : net.fetch(url, options);
   }, playback));
   ownedSession.on('will-download', (_event, item) => item.setSaveDialogOptions({ title: text().save }));

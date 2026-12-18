@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+import re
 import sqlite3
 from urllib.parse import urlparse
 from uuid import UUID
@@ -18,6 +19,7 @@ from opendirector.domain.providers.capability_messages import MissingToolModelEr
 from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.settings import GeneralSettings, GeneralSettingsPatch
 from opendirector.application.creation.creation_generation import CreationGeneration
+from opendirector.application.library.linked_media import LinkedMediaService
 from opendirector.application.creation.creation_pipeline import PipelineExecutor
 from opendirector.application.providers.model_catalog import ModelCatalog
 from opendirector.application.providers.model_availability import ModelAvailability
@@ -77,6 +79,8 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     model_configs = ModelConfigs(store.repository)
     preferences = Preferences(store.repository)
     creation_projects = CreationProjects(store)
+    linked_media = LinkedMediaService.for_projects(creation_projects)
+    creation_projects.linked_media = linked_media
     availability = ModelAvailability(model_configs, capability_probe)
     creation_generation = CreationGeneration(creation_projects, model_configs, generation_provider, availability=availability)
     pipelines = PipelineExecutor(creation_projects, creation_generation, model_configs)
@@ -125,6 +129,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     creation_generation.local_engines = engines
     active_agents = {}
     creation_projects.register_activity_checker(active_agents.__contains__)
+    creation_projects.register_activity_checker(linked_media.has_active_tasks)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -133,6 +138,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
             await creation_generation.start(workshop=character_workshop)
             await creation_tools.start()
             await pipelines.start()
+            await asyncio.to_thread(linked_media.startup_recover)
             yield
         finally:
             agents = [entry.task for runs in list(active_agents.values()) for entry in list(runs.values()) if entry.task is not None]
@@ -145,6 +151,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
                 await creation_tools.close()
             finally:
                 try:
+                    await asyncio.to_thread(linked_media.close, wait=True)
                     motion_web_render_manager.shutdown()
                     await creation_generation.close()
                     availability.probe.close()
@@ -160,9 +167,10 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     event_hub = ProjectEventHub()
     app.state.event_hub = event_hub
     creation_generation.publish_phase = event_hub.publish_job_phase
+    linked_media.publish_commit = event_hub.publish_commit
     app.include_router(update_routes(store.state_dir, desktop_updates))
     app.include_router(creation_routes(creation_projects, creation_generation,
-        prompt_optimization, event_hub=event_hub, workshop=character_workshop))
+        prompt_optimization, event_hub=event_hub, workshop=character_workshop, linked_media=linked_media))
     app.include_router(agent_routes(creation_projects, creation_generation, model_configs, chat_provider, active=active_agents, event_hub=event_hub))
     app.include_router(motion_routes(motion_generation, projects=creation_projects))
     app.include_router(library_routes(creation_projects))
@@ -170,9 +178,30 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     app.include_router(local_h3_routes(comfy))
     app.include_router(local_model_routes(local_models, engines, moss))
     app.include_router(example_routes)
+    app.state.linked_media = linked_media
+
+    def issue_linked_media_grants(project_id: str, *, scope: str, purpose: str, paths: list[str], ttl_seconds: int | None = None) -> list[dict]:
+        from datetime import datetime, timedelta, timezone
+        from pathlib import Path
+        expires_at = (datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)) if ttl_seconds is not None else None
+        pid = UUID(project_id)
+        if scope == 'directory':
+            location = str(Path(paths[0]))
+            return [linked_media.register_grant(pid, location=location, scope_kind='directory', allowed_paths=(), expires_at=expires_at)]
+        by_parent: dict[str, list[str]] = {}
+        for raw_path in paths:
+            p = Path(raw_path)
+            parent = str(p.parent)
+            by_parent.setdefault(parent, []).append(p.name)
+        grants: list[dict] = []
+        for parent, names in by_parent.items():
+            grants.append(linked_media.register_grant(pid, location=parent, scope_kind='files', allowed_paths=names, expires_at=expires_at))
+        return grants
+
+    app.state.issue_linked_media_grants = issue_linked_media_grants
     app.state.desktop_activity = lambda: dict(
         agents=sum(map(len, active_agents.values())), generations=sum(not job.future.done() for job in creation_generation.jobs.values()),
-        tools=sum(not job.done() for job in creation_tools.jobs.values()) + motion_web_render_manager.active_job_count() + len(local_models.tasks) + int(comfy.installing) + int(moss.installing))
+        tools=sum(not job.done() for job in creation_tools.jobs.values()) + motion_web_render_manager.active_job_count() + len(local_models.tasks) + int(comfy.installing) + int(moss.installing) + linked_media.active_task_count())
     app.state.local_engines = engines
     app.state.local_models = local_models
 
@@ -314,7 +343,22 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
                     },
                     status_code=403,
                 )
-            if request.headers.get("x-opendirector-request") != "1":
+            stream_token_allowed = (
+                request.method == "GET"
+                and bool(request.query_params.get("stream_token"))
+                and (
+                    bool(re.fullmatch(r"/api/creation/projects/[^/]+/assets/[^/]+/content", request.url.path))
+                    or bool(re.fullmatch(r"/api/creation/projects/[^/]+/linked-media/imports/[^/]+/content", request.url.path))
+                )
+            )
+            # Browser downloads cannot attach a custom header. Only the prepared
+            # GET can redeem this single-use, project-bound handle.
+            archive_download = (
+                request.method == "GET"
+                and re.fullmatch(r"/api/creation/projects/[0-9a-f-]{36}/canvas-archive/export", request.url.path)
+                and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", request.query_params.get("export_id", ""))
+            )
+            if request.headers.get("x-opendirector-request") != "1" and not (stream_token_allowed or archive_download):
                 chinese = "无效的本地应用请求。"
                 return JSONResponse(
                     {

@@ -21,7 +21,8 @@ from filelock import Timeout
 from starlette.background import BackgroundTask, BackgroundTasks
 from starlette.concurrency import run_in_threadpool
 
-from opendirector.application.library.creation_assets import CreationAssets
+from opendirector.application.library.linked_media import LinkedMediaService
+from opendirector.application.library.portable_archive import PortableArchiveService
 from opendirector.application.creation.creation_canvas import CreationCanvas
 from opendirector.application.creation.creation_history import CreationHistory
 from opendirector.application.timeline.creation_timeline_packages import CreationTimelinePackages
@@ -36,10 +37,12 @@ from opendirector.domain.projects import ProjectError
 from opendirector.application.prompt_optimization import PromptOptimizationInput
 from opendirector.domain.timeline_errors import timeline_error, timeline_error_message
 from opendirector.infrastructure.creation_projects import CreationProjects
+from opendirector.infrastructure.media_stream_bridge import parse_byte_range
 from opendirector.ports.execution import live_snapshot
 from opendirector.media.fonts import MAX_FONT_BYTES, inspect_font
 from opendirector.media.system_fonts import list_local_system_fonts
 from opendirector_api.event_hub import ProjectEventHub, _UNSET, probe_db_data_version, probe_manifest_stat
+from opendirector_api.localization import localized_error
 from opendirector_api.models import AssetSource, Session, UrlSource
 from opendirector_api.localization import localized_receipt
 
@@ -89,12 +92,138 @@ async def preview_until_disconnect(request: Request, operation):
         await asyncio.gather(work, disconnect, return_exceptions=True)
 
 
+class LinkedImportBatchItem(BaseModel):
+    grantId: str = Field(min_length=1, max_length=128)
+    relativePaths: list[str] = Field(min_length=1, max_length=256)
+
+
+class LinkedImportStartRequest(BaseModel):
+    grantId: str | None = Field(default=None, min_length=1, max_length=128)
+    relativePaths: list[str] | None = None
+    items: list[LinkedImportBatchItem] | None = None
+    operationId: UUID | None = None
+
+
+class LinkedImportRetryRequest(BaseModel):
+    grantId: str | None = Field(default=None, min_length=1, max_length=128)
+    relativePath: str | None = Field(default=None, min_length=1, max_length=1024)
+    confirmed: bool = False
+    confirmedClips: list[dict] | None = None
+
+
+class LinkedReadinessRequest(BaseModel):
+    assetIds: list[UUID] = Field(default_factory=list, max_length=512)
+    importIds: list[UUID] = Field(default_factory=list, max_length=512)
+
+
+class LinkedStreamTokenRequest(BaseModel):
+    targetKind: Literal['asset', 'import']
+    targetId: UUID
+
+
+class LinkedReadSessionCreateRequest(BaseModel):
+    assetId: UUID
+    revision: int | None = Field(default=None, ge=1)
+
+
+class LinkedRelinkRequest(BaseModel):
+    grantId: str = Field(min_length=1, max_length=128)
+    relativePath: str = Field(min_length=1, max_length=1024)
+    expectedBindingVersion: int | None = Field(default=None, ge=1)
+    operationId: UUID | None = None
+
+
+class LinkedFolderRelinkRequest(BaseModel):
+    grantId: str = Field(min_length=1, max_length=128)
+    assetIds: list[UUID] | None = None
+
+
+class LinkedReplaceRequest(BaseModel):
+    grantId: str | None = Field(default=None, min_length=1, max_length=128)
+    relativePath: str | None = Field(default=None, min_length=1, max_length=1024)
+    expectedPreviewDigest: str | None = None
+    adoptScope: dict | None = None
+    operationId: UUID | None = None
+
+
+class LinkedConsolidateRequest(BaseModel):
+    operationId: UUID | None = None
+
+
+class LinkedBatchConsolidateRequest(BaseModel):
+    assetIds: list[UUID] = Field(default_factory=list, max_length=512)
+    operationId: UUID | None = None
+
+
+class CanvasArchiveEntry(BaseModel):
+    preparationId: UUID
+    entry: str = Field(min_length=1, max_length=4096)
+    kind: MediaKind
+
+
+class CanvasArchivePrepareRequest(BaseModel):
+    document: dict
+    expectedRevision: int | None = Field(default=None, ge=1)
+
+
+def _stream_seekable(stream, *, size: int, mime_type: str, disposition_name: str, is_file_kind: bool,
+                     etag: str, extra_headers: dict[str, str] | None = None,
+                     range_header: str | None = None, if_none_match: str | None = None):
+    headers = {
+        'Accept-Ranges': 'bytes',
+        'ETag': etag,
+        'Cache-Control': 'private, no-cache',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': ('attachment' if is_file_kind else 'inline')
+            + "; filename*=utf-8''" + quote(disposition_name, safe=''),
+        **(extra_headers or {}),
+    }
+    if range_header is None and if_none_match == etag:
+        stream.close()
+        return Response(status_code=304, headers=headers)
+    start, end = 0, size - 1
+    if range_header is not None:
+        parsed = parse_byte_range(range_header, size)
+        if parsed is None:
+            stream.close()
+            return Response(status_code=416, headers={**headers, 'Content-Range': f'bytes */{size}'})
+        start, end = parsed
+        headers['Content-Range'] = f'bytes {start}-{end}/{size}'
+    headers['Content-Length'] = str(end - start + 1)
+
+    async def chunks():
+        try:
+            stream.seek(start)
+            remaining = end - start + 1
+            while remaining > 0:
+                data = await run_in_threadpool(stream.read, min(1024 * 1024, remaining))
+                if not data:
+                    break
+                remaining -= len(data)
+                yield data
+        finally:
+            stream.close()
+
+    return StreamingResponse(
+        chunks(),
+        status_code=206 if range_header else 200,
+        media_type=mime_type,
+        headers=headers,
+        background=BackgroundTask(stream.close),
+    )
+
+
 def creation_routes(projects: CreationProjects, generation=None, prompt_optimization=None,
-                    event_hub: ProjectEventHub | None = None, workshop=None):
+                    event_hub: ProjectEventHub | None = None, workshop=None,
+                    linked_media: LinkedMediaService | None = None):
     router = APIRouter(prefix='/api/creation', tags=['Unified creation projects'])
     hub = event_hub or ProjectEventHub()
     reference_checks = asyncio.Semaphore(2)
-    assets = CreationAssets(projects)
+    linked = linked_media or LinkedMediaService.for_projects(projects)
+    assets = linked.assets
+    if linked.publish_commit is None:
+        linked.publish_commit = hub.publish_commit
+    portable_archive = PortableArchiveService(projects, assets)
     canvas = CreationCanvas(projects)
     history = CreationHistory(projects, assets=assets)
     timeline_packages = CreationTimelinePackages(projects)
@@ -633,6 +762,11 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         return assets.stage_copy(project_id, handle_id, str(x_opendirector_session), source.projectId, source.assetId,
                                  source.fingerprint)
 
+    @router.put('/projects/{project_id}/uploads/{handle_id}/archive', response_model=UploadInfo)
+    def archive_upload(project_id: UUID, handle_id: UUID, source: CanvasArchiveEntry, x_opendirector_session: UUID = Header()):
+        return portable_archive.stage_entry(project_id, handle_id, str(x_opendirector_session),
+                                            source.preparationId, source.entry, source.kind)
+
     @router.put('/projects/{project_id}/uploads/{handle_id}/url', response_model=UploadInfo)
     async def url_upload(project_id: UUID, handle_id: UUID, source: UrlSource, request: Request,
                          x_opendirector_session: UUID = Header()):
@@ -683,51 +817,268 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
 
     @router.get('/projects/{project_id}/assets/{asset_id}/content')
     def content(project_id: UUID, asset_id: UUID, revision: int | None = Query(default=None, ge=1),
+                stream_token: str | None = Query(default=None),
+                x_opendirector_request: str | None = Header(default=None),
                 range_header: str | None = Header(default=None, alias='Range'),
                 if_none_match: str | None = Header(default=None, alias='If-None-Match')):
+        if x_opendirector_request != '1':
+            if not stream_token or not linked.validate_stream_token(stream_token, project_id, 'asset', asset_id):
+                raise ProjectError('流访问令牌无效或已过期。', 403, code='source_access_denied')
         stream, asset = assets.open_media(project_id, asset_id, revision=revision)
-        size, etag = asset.metadata.size, '"' + asset.fingerprint + '"'
-        headers = {'Accept-Ranges': 'bytes', 'ETag': etag, 'Cache-Control': 'private, no-cache',
-                   'X-Content-Type-Options': 'nosniff', ASSET_REVISION_HEADER: str(asset.revision),
-                   'Content-Disposition': ('attachment' if asset.kind == 'file' else 'inline')
-                       + "; filename*=utf-8''" + quote(asset.name, safe='')}
-        if range_header is None and if_none_match == etag:
-            stream.close()
-            return Response(status_code=304, headers=headers)
-        start, end = 0, size - 1
-        if range_header is not None:
-            try:
-                match = re.fullmatch(r'bytes=(\d*)-(\d*)', range_header) if len(range_header) <= 128 else None
-                if match is None or not any(match.groups()) or not size:
-                    raise ValueError()
-                first, last = match.groups()
-                if first:
-                    start, end = int(first), min(int(last), size - 1) if last else size - 1
-                else:
-                    suffix = int(last)
-                    if suffix <= 0:
-                        raise ValueError()
-                    start = max(0, size - suffix)
-                if start > end or start >= size:
-                    raise ValueError()
-            except ValueError:
-                stream.close()
-                return Response(status_code=416, headers={**headers, 'Content-Range': f'bytes */{size}'})
-            headers['Content-Range'] = f'bytes {start}-{end}/{size}'
-        headers['Content-Length'] = str(end - start + 1)
-        async def chunks():
-            try:
-                stream.seek(start)
-                remaining = end - start + 1
-                while remaining > 0:
-                    data = await run_in_threadpool(stream.read, min(1024 * 1024, remaining))
-                    if not data:
-                        break
-                    remaining -= len(data)
-                    yield data
-            finally:
-                stream.close()
-        return StreamingResponse(chunks(), status_code=206 if range_header else 200,
-            media_type=asset.metadata.mimeType, headers=headers, background=BackgroundTask(stream.close))
+        return _stream_seekable(
+            stream,
+            size=asset.metadata.size,
+            mime_type=asset.metadata.mimeType,
+            disposition_name=asset.name,
+            is_file_kind=asset.kind == 'file',
+            etag='"' + asset.fingerprint + '"',
+            extra_headers={ASSET_REVISION_HEADER: str(asset.revision)},
+            range_header=range_header,
+            if_none_match=if_none_match,
+        )
+
+    @router.post('/projects/{project_id}/linked-media/imports')
+    def start_linked_imports(project_id: UUID, value: LinkedImportStartRequest,
+                             x_opendirector_session: UUID | None = Header(default=None)):
+        session = str(x_opendirector_session) if x_opendirector_session else None
+        entries = list(value.items or ())
+        if not entries and value.grantId and value.relativePaths:
+            entries = [LinkedImportBatchItem(grantId=value.grantId, relativePaths=value.relativePaths)]
+        if not entries:
+            raise ProjectError('请选择要按引用导入的文件。', 422, code='invalid_input')
+        records: list[dict] = []
+        for idx, item in enumerate(entries):
+            op_id = value.operationId if (value.operationId is not None and len(entries) == 1 and idx == 0) else None
+            records.extend(linked.start_import(
+                project_id, item.grantId, item.relativePaths, session=session, operation_id=op_id,
+            ))
+        return {'imports': records}
+
+    @router.get('/projects/{project_id}/linked-media/imports')
+    def list_linked_imports(project_id: UUID):
+        return {'imports': linked.list_imports(project_id)}
+
+    @router.get('/projects/{project_id}/linked-media/imports/{import_id}')
+    def get_linked_import(project_id: UUID, import_id: UUID):
+        matches = [item for item in linked.list_imports(project_id) if item['importId'] == str(import_id)]
+        if not matches:
+            raise ProjectError('引用导入记录不存在。', 404, code='missing_object')
+        return matches[0]
+
+    @router.post('/projects/{project_id}/linked-media/imports/{import_id}/cancel')
+    def cancel_linked_import(project_id: UUID, import_id: UUID,
+                             x_opendirector_session: UUID | None = Header(default=None)):
+        return linked.cancel_import(
+            project_id, import_id, session=str(x_opendirector_session) if x_opendirector_session else None,
+        )
+
+    @router.post('/projects/{project_id}/linked-media/imports/{import_id}/retry')
+    def retry_linked_import(project_id: UUID, import_id: UUID, value: LinkedImportRetryRequest | None = None,
+                            x_opendirector_session: UUID | None = Header(default=None)):
+        session = str(x_opendirector_session) if x_opendirector_session else None
+        if value is not None and value.grantId and value.relativePath:
+            return linked.reselect_import(
+                project_id,
+                import_id,
+                grant_id=value.grantId,
+                relative_path=value.relativePath,
+                confirmed=value.confirmed,
+                confirmed_clips=value.confirmedClips,
+                session=session,
+            )
+        return linked.retry_import(project_id, import_id, session=session)
+
+    @router.get('/projects/{project_id}/linked-media/imports/{import_id}/content')
+    def staged_import_content(project_id: UUID, import_id: UUID,
+                              stream_token: str | None = Query(default=None),
+                              x_opendirector_request: str | None = Header(default=None),
+                              range_header: str | None = Header(default=None, alias='Range'),
+                              if_none_match: str | None = Header(default=None, alias='If-None-Match')):
+        if x_opendirector_request != '1':
+            if not stream_token or not linked.validate_stream_token(stream_token, project_id, 'import', import_id):
+                raise ProjectError('流访问令牌无效或已过期。', 403, code='source_access_denied')
+        stream, rec, size, mime = linked.open_staged_media(project_id, import_id)
+        return _stream_seekable(
+            stream,
+            size=size,
+            mime_type=mime,
+            disposition_name=rec.relativePath.rsplit('/', 1)[-1],
+            is_file_kind=False,
+            etag='"import-' + str(rec.importId) + '"',
+            range_header=range_header,
+            if_none_match=if_none_match,
+        )
+
+    @router.get('/projects/{project_id}/linked-media/status')
+    def linked_media_status(project_id: UUID, verify_sync: bool = Query(default=False),
+                            force_reverify: bool = Query(default=False)):
+        return linked.status(project_id, verify_sync=verify_sync, force_reverify=force_reverify)
+
+    @router.post('/projects/{project_id}/linked-media/readiness')
+    def linked_media_readiness(project_id: UUID, value: LinkedReadinessRequest):
+        return linked.readiness(project_id, asset_ids=value.assetIds, import_ids=value.importIds)
+
+    @router.post('/projects/{project_id}/linked-media/stream-token')
+    def issue_linked_stream_token(project_id: UUID, value: LinkedStreamTokenRequest):
+        return linked.issue_stream_token(project_id, value.targetKind, value.targetId)
+
+    @router.post('/projects/{project_id}/linked-media/read-sessions')
+    def create_linked_read_session(project_id: UUID, value: LinkedReadSessionCreateRequest):
+        return linked.open_read_session(project_id, value.assetId, revision=value.revision)
+
+    @router.get('/projects/{project_id}/linked-media/read-sessions/{session_id}/range')
+    def read_linked_session_range(project_id: UUID, session_id: str,
+                                  start: int = Query(ge=0), end: int = Query(ge=0)):
+        if end < start:
+            raise ProjectError('读取范围无效。', 416, code='invalid_input')
+        data = linked.read_session_range(project_id, session_id, start, end)
+        return Response(data, status_code=200, media_type='application/octet-stream', headers={
+            'Cache-Control': 'no-store',
+            'Content-Length': str(len(data)),
+        })
+
+    @router.delete('/projects/{project_id}/linked-media/read-sessions/{session_id}', status_code=204)
+    def delete_linked_read_session(project_id: UUID, session_id: str):
+        linked.close_read_session(project_id, session_id)
+        return Response(status_code=204)
+
+    @router.post('/projects/{project_id}/linked-media/assets/{asset_id}/relink')
+    def relink_linked_asset(project_id: UUID, asset_id: UUID, value: LinkedRelinkRequest,
+                            x_opendirector_session: UUID | None = Header(default=None)):
+        result = linked.relink(
+            project_id,
+            asset_id,
+            value.grantId,
+            value.relativePath,
+            expected_binding_version=value.expectedBindingVersion,
+            session=str(x_opendirector_session) if x_opendirector_session else None,
+            operation_id=value.operationId,
+        )
+        hub.publish_commit(project_id)
+        return result
+
+    @router.post('/projects/{project_id}/linked-media/folder-relink')
+    def relink_linked_folder(project_id: UUID, value: LinkedFolderRelinkRequest, request: Request,
+                             x_opendirector_session: UUID | None = Header(default=None)):
+        result = linked.relink_folder(
+            project_id,
+            value.grantId,
+            value.assetIds,
+            session=str(x_opendirector_session) if x_opendirector_session else None,
+        )
+        for item in result.get('results') or ():
+            if isinstance(item, dict) and item.get('status') == 'failed' and isinstance(item.get('message'), str):
+                item['message'] = localized_error(
+                    request,
+                    chinese=item['message'],
+                    status=409,
+                    code=str(item.get('errorCode') or 'operation_rejected'),
+                )
+        hub.publish_commit(project_id)
+        return result
+
+    @router.post('/projects/{project_id}/linked-media/assets/{asset_id}/replace/preview')
+    def preview_replace_linked_asset(project_id: UUID, asset_id: UUID):
+        return linked.replace_preview(project_id, asset_id)
+
+    @router.post('/projects/{project_id}/linked-media/assets/{asset_id}/replace')
+    def replace_linked_asset(project_id: UUID, asset_id: UUID, value: LinkedReplaceRequest, request: Request,
+                             x_opendirector_session: UUID | None = Header(default=None)):
+        result = linked.replace_source(
+            project_id,
+            asset_id,
+            value.grantId,
+            value.relativePath,
+            expected_preview_digest=value.expectedPreviewDigest,
+            session=str(x_opendirector_session) if x_opendirector_session else None,
+            operation_id=value.operationId,
+            adopt_scope=value.adoptScope,
+        )
+        if isinstance(result, dict) and isinstance(result.get('message'), str):
+            result['message'] = localized_error(
+                request,
+                chinese=result['message'],
+                status=409,
+                code=str(result.get('errorCode') or 'operation_rejected'),
+            )
+        hub.publish_commit(project_id)
+        return result
+
+    @router.post('/projects/{project_id}/linked-media/assets/{asset_id}/consolidate')
+    def consolidate_linked_asset(project_id: UUID, asset_id: UUID,
+                                 value: LinkedConsolidateRequest | None = None,
+                                 x_opendirector_session: UUID | None = Header(default=None)):
+        result = linked.consolidate(
+            project_id,
+            asset_id,
+            session=str(x_opendirector_session) if x_opendirector_session else None,
+            operation_id=value.operationId if value is not None else None,
+        )
+        hub.publish_commit(project_id)
+        return result
+
+    @router.post('/projects/{project_id}/linked-media/consolidate')
+    def consolidate_linked_batch(project_id: UUID, value: LinkedBatchConsolidateRequest,
+                                 x_opendirector_session: UUID | None = Header(default=None)):
+        from uuid import uuid5
+        session = str(x_opendirector_session) if x_opendirector_session else None
+        results = [
+            linked.consolidate(
+                project_id,
+                aid,
+                session=session,
+                operation_id=uuid5(value.operationId, str(aid)) if value.operationId else None,
+            )
+            for aid in value.assetIds
+        ]
+        if results:
+            hub.publish_commit(project_id)
+        return {'results': results}
+
+    @router.get('/projects/{project_id}/linked-media/archive-preflight')
+    def linked_archive_preflight(project_id: UUID, asset_id: list[UUID] | None = Query(default=None)):
+        return linked.archive_preflight(project_id, asset_ids=set(asset_id) if asset_id is not None else None)
+
+    @router.post('/projects/{project_id}/canvas-archive/export/prepare')
+    def prepare_canvas_archive_export(project_id: UUID, value: CanvasArchivePrepareRequest):
+        return portable_archive.prepare_canvas_archive_export(
+            project_id,
+            document=value.document,
+            expected_revision=value.expectedRevision,
+        )
+
+    @router.get('/projects/{project_id}/canvas-archive/export')
+    def download_canvas_archive_export(project_id: UUID, export_id: str = Query(min_length=1, max_length=128)):
+        path, filename = portable_archive.take_prepared_export(project_id, export_id)
+        return TemporaryPackageResponse(
+            path,
+            media_type='application/octet-stream',
+            filename=filename,
+            headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'},
+        )
+
+    @router.put('/canvas-archive/import')
+    async def prepare_canvas_archive_stream(request: Request, x_opendirector_session: UUID = Header()):
+        import os
+        import tempfile
+        fd, tmp_name = tempfile.mkstemp(prefix='od-canvas-import-', suffix='.canvas')
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            with tmp_path.open('wb') as handle:
+                async for chunk in request.stream():
+                    handle.write(chunk)
+            return await run_in_threadpool(
+                portable_archive.prepare_import,
+                tmp_path,
+                session=str(x_opendirector_session),
+            )
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    @router.delete('/canvas-archive/import/{preparation_id}', status_code=204)
+    def release_canvas_archive(preparation_id: UUID, x_opendirector_session: UUID = Header()):
+        portable_archive.release_import(preparation_id, session=str(x_opendirector_session))
+        return Response(status_code=204)
 
     return router

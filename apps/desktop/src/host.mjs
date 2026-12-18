@@ -15,6 +15,9 @@ export const eventSchema = z.discriminatedUnion('type', [
     agents: z.number().int().nonnegative(), generations: z.number().int().nonnegative(), tools: z.number().int().nonnegative() }),
   z.object({ type: z.literal('updates'), requestId: z.number().int().positive(),
     action: z.enum(['snapshot', 'check', 'automatic', 'skip']), value: z.union([z.boolean(), z.string().max(64), z.null()]) }),
+  z.object({ type: z.literal('grant-result'), requestId: z.number().int().positive(),
+    grants: z.array(z.record(z.string(), z.unknown())).optional(),
+    error: z.string().optional() }),
   z.object({ type: z.literal('shutdown-complete') }),
 ]);
 
@@ -50,7 +53,7 @@ export class Host {
             this.shutdownComplete = true;
           } else if (event.type === 'updates') {
             this.#replyUpdates(updates, event).catch(() => log.write('Update request failed\n'));
-          } else if (event.type === 'inspection') {
+          } else if (event.type === 'inspection' || event.type === 'grant-result') {
             this.pending.get(event.requestId)?.(event);
             this.pending.delete(event.requestId);
           }
@@ -112,6 +115,16 @@ export class Host {
     });
   }
 
+  async issueGrant(payload) {
+    if (!this.url || this.child.exitCode !== null) return null;
+    const requestId = ++this.nextId;
+    return new Promise(resolve => {
+      const timeout = setTimeout(() => { this.pending.delete(requestId); resolve(null); }, 10_000);
+      this.pending.set(requestId, event => { clearTimeout(timeout); resolve(event); });
+      this.child.stdin.write(JSON.stringify({ type: 'issue-grant', requestId, ...payload }) + '\n');
+    });
+  }
+
   async stop() {
     this.stopping = true;
     if (this.child.exitCode !== null) return;
@@ -122,6 +135,16 @@ export class Host {
       return code === 0 && this.shutdownComplete;
     } finally { clearTimeout(timeout); }
   }
+}
+
+export function shouldStreamHostResponse(method, pathname) {
+  if (method !== 'GET') return false;
+  return (
+    /^\/api\/creation\/projects\/[^/]+\/assets\/[^/]+\/content$/.test(pathname) ||
+    /^\/api\/creation\/projects\/[^/]+\/linked-media\/imports\/[^/]+\/content$/.test(pathname) ||
+    /^\/api\/creation\/projects\/[^/]+\/linked-media\/read-sessions\/[^/]+\/range$/.test(pathname) ||
+    /^\/api\/creation\/projects\/[^/]+\/canvas-archive\/export$/.test(pathname)
+  );
 }
 
 export function ownedURL(value) {
@@ -172,7 +195,10 @@ export async function proxyRequest(request, host, fetcher, playback) {
     headers.set('X-OpenDirector-Request', '1');
     headers.set('Accept-Encoding', 'identity');
   }
-  const upload = request.method === 'PUT' && /^\/api\/creation\/projects\/[^/]+\/uploads\/[^/]+$/.test(incoming.pathname);
+  const upload = request.method === 'PUT' && (
+    /^\/api\/creation\/projects\/[^/]+\/uploads\/[^/]+$/.test(incoming.pathname) ||
+    incoming.pathname === '/api/creation/canvas-archive/import'
+  );
   const sessionRelease = request.method === 'DELETE' && /^\/api\/creation\/sessions\/[^/]+$/.test(incoming.pathname);
   const options = {
     method: request.method, headers, redirect: 'manual', credentials: 'omit', cache: 'no-store',

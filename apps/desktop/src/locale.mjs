@@ -24,6 +24,13 @@ export const messages = {
     commandOperationFailed: 'Check that the Desktop launcher exists and that you can write to the command folder.',
     commandRecovery: 'Could not restore the previous command. The original entry is saved in {directory}.',
     failed: 'Operation failed', close: 'Close', save: 'Save file',
+    pickMediaFilesTitle: 'Select media files to link',
+    pickMediaFilesButton: 'Link',
+    pickMediaFolderTitle: 'Select folder to relink',
+    pickMediaFolderButton: 'Select folder',
+    pickRelinkFileTitle: 'Select replacement file',
+    pickRelinkFileButton: 'Select',
+    mediaFilterLabel: 'Media files',
   },
   'zh-CN': {
     app: 'OpenDirector', startup: 'OpenDirector 无法启动', retry: '重试', quit: '退出', cancel: '取消',
@@ -50,6 +57,13 @@ export const messages = {
     commandOperationFailed: '请检查桌面端启动器是否存在，以及命令目录是否可写。',
     commandRecovery: '无法恢复先前的命令入口，原入口保存在 {directory}。',
     failed: '操作失败', close: '关闭', save: '保存文件',
+    pickMediaFilesTitle: '选择要原位链接的媒体文件',
+    pickMediaFilesButton: '链接',
+    pickMediaFolderTitle: '选择用于批量重连的文件夹',
+    pickMediaFolderButton: '选择文件夹',
+    pickRelinkFileTitle: '选择替换文件',
+    pickRelinkFileButton: '选择',
+    mediaFilterLabel: '媒体文件',
   },
 };
 export const localeFor = value => value?.startsWith('zh') ? 'zh-CN' : 'en-US';

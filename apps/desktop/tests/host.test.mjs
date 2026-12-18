@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { eventSchema, proxyRequest, videoPlayback } from '../src/host.mjs';
+import { eventSchema, proxyRequest, videoPlayback, shouldStreamHostResponse } from '../src/host.mjs';
 import { messages } from '../src/locale.mjs';
 import { migrationMessages } from '../src/migration-locale.mjs';
 import { registerCommand } from '../src/command.mjs';
@@ -86,11 +86,12 @@ test('Concurrent command installs preserve the winning launcher', async () => {
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test('Proxy can forward the first upload chunk before the producer finishes', async () => {
+for (const route of ['projects/project/uploads/handle', 'canvas-archive/import'])
+test('Proxy streams before the producer finishes for ' + route, async () => {
   let producer;
   const body = new ReadableStream({ start(controller) { producer = controller; } });
   const cancellation = new AbortController();
-  const request = new Request('opendirector://app/api/creation/projects/project/uploads/handle', {
+  const request = new Request('opendirector://app/api/creation/' + route, {
     method: 'PUT', body, duplex: 'half', signal: cancellation.signal,
     headers: { 'x-asset-name': 'video.mp4' },
   });
@@ -185,4 +186,37 @@ test('Desktop video playback signs one revision and preserves its Range response
   text = await read(new Response(null, {status: 416, headers: {'Content-Range': 'bytes */15'}}));
   assert.equal(text.status, 416);
   assert.equal(text.headers.get('content-range'), 'bytes */15');
+});
+
+test('Host control schema accepts grant-result and streaming whitelist covers linked media endpoints', async () => {
+  assert.equal(eventSchema.safeParse({
+    type: 'grant-result',
+    requestId: 3,
+    grants: [{ grantId: 'g-1', displayName: 'clip.mp4', scope: 'file' }],
+  }).success, true);
+  assert.equal(eventSchema.safeParse({
+    type: 'grant-result',
+    requestId: 4,
+    error: 'grant_failed',
+  }).success, true);
+
+  assert.equal(shouldStreamHostResponse('GET', '/api/creation/projects/p1/assets/a1/content'), true);
+  assert.equal(shouldStreamHostResponse('GET', '/api/creation/projects/p1/linked-media/imports/i1/content'), true);
+  assert.equal(shouldStreamHostResponse('GET', '/api/creation/projects/p1/linked-media/read-sessions/s1/range'), true);
+  assert.equal(shouldStreamHostResponse('GET', '/api/creation/projects/p1/canvas-archive/export'), true);
+  assert.equal(shouldStreamHostResponse('POST', '/api/creation/projects/p1/linked-media/imports'), false);
+
+  await proxyRequest(
+    new Request('opendirector://app/api/creation/canvas-archive/import/other', {
+      method: 'PUT',
+      body: new ReadableStream({ start(c) { c.enqueue(Uint8Array.of(1)); c.close(); } }),
+      duplex: 'half',
+    }),
+    { url: 'http://127.0.0.1:18000' },
+    async (_url, options) => {
+      assert.equal(options.duplex, undefined);
+      assert.ok(options.body instanceof ArrayBuffer);
+      return new Response('{}', { status: 200 });
+    },
+  );
 });

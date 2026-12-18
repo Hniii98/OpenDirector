@@ -16,10 +16,12 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 import uvicorn
 
+from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.server_discovery import remove_server_discovery, write_server_discovery
 from opendirector.installation import data_root, legacy_workspace
 from opendirector_api.legacy_migration import DesktopMigration
+from opendirector_api.localization import localized_error_for_language
 from opendirector_api.main import create_app
 from opendirector_api.server import logging_config
 
@@ -53,7 +55,19 @@ class UpdateResult(BaseModel):
     snapshot: dict
 
 
-CONTROL = TypeAdapter(Annotated[Control | SessionRegistration | UpdateResult, Field(discriminator='type')])
+class IssueGrant(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['issue-grant']
+    requestId: int = Field(ge=1)
+    projectId: UUID
+    scope: Literal['file', 'directory']
+    paths: list[str] = Field(min_length=1, max_length=256)
+    purpose: Literal['import', 'relink', 'replace', 'folder_relink']
+    ttlSeconds: int | None = Field(default=None, ge=10, le=31536000)
+    locale: str | None = Field(default=None, max_length=32)
+
+
+CONTROL = TypeAdapter(Annotated[Control | SessionRegistration | UpdateResult | IssueGrant, Field(discriminator='type')])
 
 
 def resolve_preferred_port(preferred_port: int | None = None) -> int:
@@ -189,6 +203,36 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
             if message.type == 'shutdown':
                 server.should_exit = True
                 return
+            if message.type == 'issue-grant':
+                try:
+                    grants = await asyncio.to_thread(
+                        app.state.issue_linked_media_grants,
+                        str(message.projectId),
+                        scope=message.scope,
+                        purpose=message.purpose,
+                        paths=message.paths,
+                        ttl_seconds=message.ttlSeconds,
+                    )
+                    emit({'type': 'grant-result', 'requestId': message.requestId, 'grants': grants})
+                except ProjectError as exc:
+                    logging.getLogger(__name__).warning('Failed to issue linked media grant: %s', exc)
+                    detail = localized_error_for_language(
+                        message.locale,
+                        chinese=str(exc),
+                        status=exc.status,
+                        code=exc.code or 'operation_rejected',
+                    )
+                    emit({'type': 'grant-result', 'requestId': message.requestId, 'error': detail})
+                except Exception as exc:
+                    logging.getLogger(__name__).warning('Failed to issue linked media grant: %s', exc)
+                    detail = localized_error_for_language(
+                        message.locale,
+                        chinese='授权文件访问失败，请重试。',
+                        status=500,
+                        code='operation_rejected',
+                    )
+                    emit({'type': 'grant-result', 'requestId': message.requestId, 'error': detail})
+                continue
             emit({'type': 'inspection', 'requestId': message.requestId, **app.state.desktop_activity()})
 
     threading.Thread(target=read_controls, name='desktop-parent', daemon=True).start()

@@ -1048,9 +1048,16 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 for attachment in reply.get('assets', []):
                     asset = assets.get(attachment['id'])
                     if asset is not None:
-                        references.append({'id': str(asset.id), 'name': attachment['name'],
-                            'kind': asset.kind, 'path': str((plan['directory'] / asset.path).resolve()),
-                            'metadata': asset.metadata.model_dump(mode='json', exclude_none=True)})
+                        entry = {
+                            'id': str(asset.id),
+                            'name': attachment['name'],
+                            'kind': asset.kind,
+                            'storage': asset.effective_storage.kind,
+                            'metadata': asset.metadata.model_dump(mode='json', exclude_none=True),
+                        }
+                        if asset.path is not None:
+                            entry['path'] = str((plan['directory'] / asset.path).resolve())
+                        references.append(entry)
                 if references:
                     content += '\nReferenced project assets: ' + json.dumps(references, ensure_ascii=False)
                     content += '\nThese are asset references, not visual observations. Inspect media with available tools before describing its contents.'

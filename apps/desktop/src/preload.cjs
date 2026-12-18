@@ -18,6 +18,10 @@ contextBridge.exposeInMainWorld('opendirectorDesktop', {
   },
   registerSession: id => ipcRenderer.send('desktop:session', id),
   setLocale: locale => ipcRenderer.send('desktop:locale', locale),
+  linkedMedia: {
+    pickFiles: opts => ipcRenderer.invoke('desktop:pick-linked-media-files', opts),
+    pickFolder: opts => ipcRenderer.invoke('desktop:pick-linked-media-folder', opts),
+  },
   ...(['darwin', 'win32'].includes(process.platform) ? { showMore: () => ipcRenderer.send('desktop:more') } : {}),
   setExporting: active => ipcRenderer.send('desktop:exporting', active),
   onMigrationDone: callback => {
