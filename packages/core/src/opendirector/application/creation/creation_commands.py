@@ -10,7 +10,7 @@ from opendirector.application.creation.creation_segment_run_publication import p
 from opendirector.domain.projects import ProjectError
 from opendirector.ports.dispatch import register_command_dispatcher
 
-_ASSET_COMMANDS = {'asset.import', 'asset.writeText', 'asset.updateMetadata'}
+_ASSET_COMMANDS = {'asset.import', 'asset.linkImport', 'asset.consolidate', 'asset.writeText', 'asset.updateMetadata'}
 _HISTORY_COMMANDS = {
     'history.undo', 'history.redo', 'generationSpec.restore', 'canvas.applyVersion', 'canvas.exportVersion', 'asset.delete',
 }

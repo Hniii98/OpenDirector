@@ -1,5 +1,6 @@
 """Scoped user history, immutable configuration versions and dependency queries."""
 from copy import deepcopy
+import json
 from uuid import UUID, uuid5
 
 from pydantic import Field
@@ -464,13 +465,65 @@ class CreationHistory:
         return dict(fingerprint=fingerprint, usage=usage, canDelete=not any(item['used'] for item in usage),
                     clearsAllUndoRedo=clear_history, hiddenItemIds=[key for item in usage for key in item['hiddenItemIds']])
 
+    def _link_registry(self):
+        local = getattr(self.projects, 'local', None)
+        if local is None or not hasattr(gateway(), 'link_registry'):
+            return None
+        return gateway().link_registry(local.state_dir)
+
+    def retained_binding_asset_ids(self, project_id, *, records=None):
+        all_records = self.projects.records(project_id) if records is None else records
+        if not all_records:
+            return set()
+        snapshot = all_records[0].snapshot
+        retained = {a.id for a in snapshot.assets}
+        cutoff = snapshot.undoClearedThrough
+        for record in all_records:
+            if record.snapshot.eventCursor > cutoff:
+                retained.update(a.id for a in record.snapshot.assets)
+        return retained
+
     def _delete(self, command, *, session=None, source='ui'):
         replay = self.projects.replay(command)
         if replay:
             return replay
         snapshot = self.projects.snapshot(command.projectId)
         deleting = set(command.payload.assetIds)
-        files = tuple(AssetFileDelete(assetId=a.id, fingerprint=a.fingerprint, size=a.metadata.size) for a in snapshot.assets if a.id in deleting)
+        files = tuple(
+            AssetFileDelete(assetId=a.id, fingerprint=a.fingerprint, size=a.metadata.size)
+            for a in snapshot.assets
+            if a.id in deleting and a.effective_storage.kind == 'managed'
+        )
+        linked_deleting = [
+            a for a in snapshot.assets
+            if a.id in deleting and a.effective_storage.kind == 'linked'
+        ]
+        registry = self._link_registry() if (linked_deleting or command.payload.clearHistory) else None
+        inst = self.projects.project_instance(command.projectId) if registry is not None else None
+        expected_binding_versions = {}
+        if registry is not None and linked_deleting:
+            from opendirector.ports.link_registry import PendingOperation
+            for asset in linked_deleting:
+                binding = registry.get_binding(command.projectId, asset.id, project_instance=inst)
+                expected_binding_versions[str(asset.id)] = binding.bindingVersion if binding is not None else None
+            registry.prepare_operation(
+                PendingOperation(
+                    operationId=command.commandId,
+                    projectId=command.projectId,
+                    projectInstance=inst,
+                    kind='remove',
+                    assetId=linked_deleting[0].id,
+                    payloadJson=json.dumps(
+                        {
+                            'assetIds': [str(a.id) for a in linked_deleting],
+                            'expectedBindingVersions': expected_binding_versions,
+                            'clearHistory': bool(command.payload.clearHistory),
+                        },
+                        sort_keys=True,
+                    ),
+                    status='prepared',
+                )
+            )
         def apply(before):
             preview = self.delete_preview(command.projectId, command.payload.assetIds, command.payload.clearHistory)
             if preview['fingerprint'] != command.expectedPreview:
@@ -493,7 +546,28 @@ class CreationHistory:
                 data['undoClearedThrough'] = before.eventCursor
             return self._revisions(before, data)
         with self.projects._tool_lock(command.projectId):
-            return self.projects.commit(command, apply, session=session, source=source, deletes=files)
+            receipt = self.projects.commit(command, apply, session=session, source=source, deletes=files)
+        if registry is not None:
+            if receipt.status == 'rejected':
+                if linked_deleting:
+                    registry.finish_operation(command.commandId, 'discarded', project_id=command.projectId)
+            else:
+                for asset in linked_deleting:
+                    registry.soft_delete_binding(
+                        command.projectId,
+                        asset.id,
+                        project_instance=inst,
+                        expected_version=expected_binding_versions.get(str(asset.id)),
+                    )
+                if command.payload.clearHistory:
+                    registry.purge_deleted_bindings(
+                        command.projectId,
+                        self.retained_binding_asset_ids(command.projectId),
+                        project_instance=inst,
+                    )
+                if linked_deleting:
+                    registry.finish_operation(command.commandId, 'completed', project_id=command.projectId)
+        return receipt
 
     def _inventory(self, snapshot, *, records=None):
         current = {asset.id for item in snapshot.canvasItems if (asset := current_asset(snapshot, item)) is not None}

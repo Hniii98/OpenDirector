@@ -97,8 +97,41 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         # (project id, head) -> True after that head's ancestry was proved.
         # A failed attempt is absent so the next open can try again.
         self._warmed = OrderedDict()
+        self._root_commit_cache: OrderedDict[UUID, UUID] = OrderedDict()
         with local.transaction():
             self._recover()
+
+    def project_instance(self, project_id: UUID) -> str:
+        """Return a local machine-bound identity for the project directory's root commit file."""
+        path, manifest = self._published_manifest(project_id)
+        with self._cache_lock:
+            root_id = self._root_commit_cache.get(manifest.id)
+            if root_id is not None:
+                self._root_commit_cache.move_to_end(manifest.id)
+        commits_dir = directory(child(path, 'commits'))
+        if root_id is None:
+            facts = self._history_facts(path, manifest)
+            root_id = facts[-1].command_id
+            with self._cache_lock:
+                self._root_commit_cache[manifest.id] = root_id
+                self._root_commit_cache.move_to_end(manifest.id)
+                while len(self._root_commit_cache) > 512:
+                    self._root_commit_cache.popitem(last=False)
+        root_file = child(commits_dir, f'{root_id}.json')
+        from opendirector.infrastructure.media_sources import windows_file_identity
+        try:
+            fd = os.open(root_file, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        except OSError as error:
+            raise ProjectError('无法读取工程实例标识。', 409, code='storage_unavailable') from error
+        try:
+            if os.name == 'nt':
+                ident = windows_file_identity(fd)
+                if ident is not None:
+                    return f'win:{root_id}:{ident[0]}:{ident[1]}'
+            st = os.fstat(fd)
+            return f'posix:{root_id}:{st.st_dev}:{st.st_ino}'
+        finally:
+            os.close(fd)
 
     def _checkpoint(self, stage):
         """Fault-injection boundary. Never participates in production decisions."""

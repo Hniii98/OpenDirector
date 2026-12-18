@@ -213,41 +213,52 @@ class CreationVideoCompatibility:
         work_root = self._task_dir(project_id)
         with TemporaryDirectory(prefix='convert-', dir=work_root) as temporary:
             temp_dir = Path(temporary)
-            source_file = temp_dir / ('source' + (Path(source_asset.name).suffix or '.mkv'))
-            with stream, source_file.open('wb') as destination:
-                shutil.copyfileobj(stream, destination, length=1024 * 1024)
-
-            video_codec, audio_codecs = self._probe_streams(source_file)
-            if video_codec not in MP4_COPY_VIDEO_CODECS:
-                raise ProjectError('当前视频编码不支持无损封装为 MP4，请先转为 H.264/HEVC 后再导入。', 422,
-                                   code='video_compat_unsupported_video_codec')
-
             output_file = temp_dir / 'compatible.mp4'
-            command = [
-                'ffmpeg', '-nostdin', '-v', 'error', '-y',
-                '-protocol_whitelist', 'file,pipe',
-                '-i', str(source_file),
-                '-map', '0:v:0',
-                '-map', '0:a?',
-                '-c:v', 'copy',
-            ]
-            if video_codec == 'hevc':
-                command += ['-tag:v', 'hvc1']
-            for index, codec in enumerate(audio_codecs):
-                if codec in COMPATIBLE_AUDIO_CODECS:
-                    command += [f'-c:a:{index}', 'copy']
-                else:
-                    command += [f'-c:a:{index}', 'aac', f'-ac:a:{index}', '2', f'-b:a:{index}', '192k']
-            command += ['-movflags', '+faststart', str(output_file)]
 
-            try:
-                subprocess.run(command, capture_output=True, check=True, timeout=CONVERSION_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired:
-                raise ProjectError('视频转换超时，请稍后重试或先在本地转码后导入。', 422,
-                                   code='video_compat_timeout') from None
-            except (OSError, subprocess.SubprocessError):
-                raise ProjectError('无法将视频转换为浏览器兼容版本，请检查原文件格式及完整性。', 422,
-                                   code='video_compat_failed') from None
+            def run_ffmpeg(source_input: str) -> None:
+                video_codec, audio_codecs = self._probe_streams(source_input)
+                if video_codec not in MP4_COPY_VIDEO_CODECS:
+                    raise ProjectError('当前视频编码不支持无损封装为 MP4，请先转为 H.264/HEVC 后再导入。', 422,
+                                       code='video_compat_unsupported_video_codec')
+
+                command = [
+                    'ffmpeg', '-nostdin', '-v', 'error', '-y',
+                    '-protocol_whitelist', 'file,pipe,http,tcp' if source_input.startswith('http://127.0.0.1:') else 'file,pipe',
+                    '-i', source_input,
+                    '-map', '0:v:0',
+                    '-map', '0:a?',
+                    '-c:v', 'copy',
+                ]
+                if video_codec == 'hevc':
+                    command += ['-tag:v', 'hvc1']
+                for index, codec in enumerate(audio_codecs):
+                    if codec in COMPATIBLE_AUDIO_CODECS:
+                        command += [f'-c:a:{index}', 'copy']
+                    else:
+                        command += [f'-c:a:{index}', 'aac', f'-ac:a:{index}', '2', f'-b:a:{index}', '192k']
+                command += ['-movflags', '+faststart', str(output_file)]
+
+                try:
+                    subprocess.run(command, capture_output=True, check=True, timeout=CONVERSION_TIMEOUT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    raise ProjectError('视频转换超时，请稍后重试或先在本地转码后导入。', 422,
+                                       code='video_compat_timeout') from None
+                except (OSError, subprocess.SubprocessError):
+                    raise ProjectError('无法将视频转换为浏览器兼容版本，请检查原文件格式及完整性。', 422,
+                                       code='video_compat_failed') from None
+
+            if source_asset.effective_storage.kind == 'linked':
+                with stream, gateway().stream_bridge(
+                    stream,
+                    size=source_asset.metadata.size,
+                    mime_type=source_asset.metadata.mimeType or 'application/octet-stream',
+                ) as server:
+                    run_ffmpeg(server.url)
+            else:
+                source_file = temp_dir / ('source' + (Path(source_asset.name).suffix or '.mkv'))
+                with stream, source_file.open('wb') as destination:
+                    shutil.copyfileobj(stream, destination, length=1024 * 1024)
+                run_ffmpeg(str(source_file))
 
             handle = uuid5(task_id, 'compatible-video-upload')
             output_name = _compatible_output_name(source_asset.name)
@@ -290,10 +301,12 @@ class CreationVideoCompatibility:
         return new_asset.id, adopt_receipt.status == 'applied'
 
     @staticmethod
-    def _probe_streams(path: Path) -> tuple[str, list[str]]:
+    def _probe_streams(path: Path | str) -> tuple[str, list[str]]:
+        src = str(path)
+        whitelist = 'file,pipe,http,tcp' if src.startswith('http://127.0.0.1:') else 'file,pipe'
         try:
             result = subprocess.run(
-                ['ffprobe', '-v', 'error', '-protocol_whitelist', 'file,pipe', '-show_streams', '-of', 'json', str(path)],
+                ['ffprobe', '-v', 'error', '-protocol_whitelist', whitelist, '-show_streams', '-of', 'json', src],
                 capture_output=True, check=True, timeout=15,
             )
             payload = json.loads(result.stdout)

@@ -14,8 +14,14 @@ from opendirector.infrastructure.execution_files import execution_file
 from opendirector.infrastructure.timeline_package_imports import TimelinePackageImports
 from opendirector.infrastructure.creation_uploads import (
     CreationUploads, asset_name as normalize_asset_name, inspect_file as inspect_media_file,
-    upload_asset_id as stable_upload_asset_id,
+    inspect_stream as inspect_media_stream, upload_asset_id as stable_upload_asset_id,
 )
+from opendirector.infrastructure.link_registry import SqliteLinkRegistry
+from opendirector.infrastructure.media_sources import (
+    LocalFsMediaSourceProvider, device_group_key as resolve_device_group_key,
+)
+from opendirector.infrastructure.media_stream_bridge import LoopbackStreamServer
+from opendirector.ports.media_sources import MediaSourceGuard
 from opendirector.infrastructure.generation_results import GenerationResults
 from opendirector.infrastructure.library_store import LibraryStore
 from opendirector.infrastructure.library_store import media_kind as library_media_kind
@@ -29,6 +35,10 @@ from opendirector.ports.gateway import register_gateway
 
 class InfrastructureGateway:
     """Concrete adapters behind ``opendirector.ports.gateway``."""
+
+    def __init__(self) -> None:
+        self._link_registries: dict[Path, SqliteLinkRegistry] = {}
+        self._local_source = MediaSourceGuard(LocalFsMediaSourceProvider())
 
     def child(self, directory: Path, name: str) -> Path:
         return child_path(directory, name)
@@ -85,6 +95,29 @@ class InfrastructureGateway:
 
     def library_now(self) -> str:
         return library_timestamp()
+
+    def inspect_stream(self, stream, name: str, size: int, *, expected_kind=None, verify_packets=False, stream_bridge=None):
+        return inspect_media_stream(
+            stream, name, size, expected_kind=expected_kind, verify_packets=verify_packets,
+            stream_bridge=stream_bridge or LoopbackStreamServer,
+        )
+
+    def link_registry(self, state_dir: Path):
+        resolved = Path(state_dir).resolve()
+        registry = self._link_registries.get(resolved)
+        if registry is None:
+            registry = SqliteLinkRegistry(resolved)
+            self._link_registries[resolved] = registry
+        return registry
+
+    def local_fs_media_source(self):
+        return self._local_source
+
+    def stream_bridge(self, stream, *, size: int, mime_type: str = 'application/octet-stream'):
+        return LoopbackStreamServer(stream, size=size, mime_type=mime_type)
+
+    def device_group_key(self, location: str) -> str:
+        return resolve_device_group_key(location)
 
 
 def configure_runtime() -> InfrastructureGateway:

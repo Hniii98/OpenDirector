@@ -21,7 +21,7 @@ from opendirector.agent.command_help import COMMANDS, EXCLUDED, PLAN_COMPLETE_ST
 from opendirector.application.providers.local_engines import DeploymentControl
 from opendirector.domain.creation.base import agent_command_id
 from opendirector.application.creation.creation_artifacts import publish_artifact
-from opendirector.application.library.creation_assets import CreationAssets
+from opendirector.application.library.linked_media import LinkedMediaService
 from opendirector.application.timeline.creation_timeline_packages import CreationTimelinePackages
 from opendirector.application.providers.model_availability import AvailabilityRefreshInputError, ModelAvailability
 from opendirector.application.media_tools.tool_task_lifecycle import ToolTaskWriteRejected
@@ -367,6 +367,18 @@ def tools() -> list[dict]:
             **PromptOptimizationInput.model_json_schema()['properties'], 'itemId': {'type': 'string', 'format': 'uuid'},
         }, 'required': ['itemId', 'prompt']}))
     result.append(tool_schema('asset_download', 'Save original bytes of an exact asset revision to a new file in the active execution directory. The project stays read-only.', AssetDownloadFile.model_json_schema()))
+    result.append(tool_schema('linked_media_status', 'Inspect availability status (online, verifying, offline, access_denied, changed, unbound, unauthorized) of linked media assets in this project.',
+        {'type': 'object', 'properties': {'verifySync': {'type': 'boolean'}}, 'additionalProperties': False}))
+    result.append(tool_schema('linked_media_readiness', 'Check whether linked media dependencies for generation or timeline export are ready.',
+        {'type': 'object', 'properties': {
+            'assetIds': {'type': 'array', 'items': {'type': 'string', 'format': 'uuid'}},
+            'importIds': {'type': 'array', 'items': {'type': 'string', 'format': 'uuid'}},
+        }, 'required': ['assetIds'], 'additionalProperties': False}))
+    result.append(tool_schema('linked_media_consolidate', 'Copy a linked media asset into project-managed storage while preserving its asset ID and fingerprint.',
+        {'type': 'object', 'properties': {
+            'assetId': {'type': 'string', 'format': 'uuid'},
+            'operationId': {'type': 'string', 'format': 'uuid'},
+        }, 'required': ['assetId'], 'additionalProperties': False}))
     result.append(tool_schema('timeline_package_export', 'Export an exact saved timeline revision to a new .timeline.zip file in the active execution directory. No editing session or open editor UI is required.', TimelinePackageExportFile.model_json_schema()))
     result.append(tool_schema('timeline_package_import', 'Import a .timeline.zip file from this execution directory. Reuse operationId and archiveFingerprint on retry. Omit replacement fields to create a new editable timeline.', TimelinePackageImportFile.model_json_schema()))
 
@@ -498,14 +510,15 @@ def _execution_file_input():
 
 
 class AgentTools:
-    def __init__(self, projects, generation, configs, chat_provider=None):
+    def __init__(self, projects, generation, configs, chat_provider=None, *, linked_media=None):
         self.prompt_optimization = PromptOptimization(projects, configs, chat_provider or ChatCompletions(),
             cli_rewrite=cli_prompt_rewrite)
         self.projects = projects
         self.generation = generation
         self.configs = configs
         self.availability = getattr(generation, 'availability', None) or ModelAvailability(configs)
-        self.assets = CreationAssets(projects)
+        self.linked_media = linked_media or LinkedMediaService.for_projects(projects)
+        self.assets = self.linked_media.assets
         self.voices = getattr(generation, 'voices', None) or VoiceLibrary(configs)
         self.decisions = DecisionStore(projects)
         self._write_locks: dict[UUID, asyncio.Lock] = {}
@@ -828,6 +841,17 @@ class AgentTools:
             if completed is None:
                 raise ProjectError('找不到待标记的计划步骤。', 404, code='missing_object')
             return completed
+        if name == 'linked_media_status':
+            verify_sync = bool(arguments.get('verifySync', False))
+            return await asyncio.to_thread(self.linked_media.status, project_id, verify_sync=verify_sync)
+        if name == 'linked_media_readiness':
+            asset_ids = [TOOL_UUID.validate_python(x) for x in arguments.get('assetIds', [])]
+            import_ids = [TOOL_UUID.validate_python(x) for x in arguments.get('importIds', [])]
+            return await asyncio.to_thread(self.linked_media.readiness, project_id, asset_ids=asset_ids, import_ids=import_ids)
+        if name == 'linked_media_consolidate':
+            asset_id = TOOL_UUID.validate_python(arguments['assetId'])
+            op_id = TOOL_UUID.validate_python(arguments['operationId']) if arguments.get('operationId') else None
+            return await asyncio.to_thread(self.linked_media.consolidate, project_id, asset_id, session=session, source='agent', operation_id=op_id)
         if name == 'asset_download':
             if execution_directory is None:
                 raise ProjectError('素材下载需要当前轮次的执行目录。', 403, code='asset_download_workdir_required')

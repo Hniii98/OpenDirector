@@ -41,12 +41,43 @@ class Disposition(c.Structure):
     _fields_ = [('DeleteFile', c.c_ubyte)]
 
 
+class _FileTime(c.Structure):
+    _fields_ = [('dwLowDateTime', w.DWORD), ('dwHighDateTime', w.DWORD)]
+
+
+class _ByHandleFileInformation(c.Structure):
+    _fields_ = [
+        ('dwFileAttributes', w.DWORD),
+        ('ftCreationTime', _FileTime),
+        ('ftLastAccessTime', _FileTime),
+        ('ftLastWriteTime', _FileTime),
+        ('dwVolumeSerialNumber', w.DWORD),
+        ('nFileSizeHigh', w.DWORD),
+        ('nFileSizeLow', w.DWORD),
+        ('nNumberOfLinks', w.DWORD),
+        ('nFileIndexHigh', w.DWORD),
+        ('nFileIndexLow', w.DWORD),
+    ]
+
+
+class _FileBasicInfo(c.Structure):
+    _fields_ = [
+        ('CreationTime', c.c_longlong),
+        ('LastAccessTime', c.c_longlong),
+        ('LastWriteTime', c.c_longlong),
+        ('ChangeTime', c.c_longlong),
+        ('FileAttributes', w.DWORD),
+    ]
+
+
 kernel = c.WinDLL('kernel32', use_last_error=True)
 native = c.WinDLL('ntdll')
 kernel.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE]
 kernel.CreateFileW.restype = w.HANDLE
 kernel.CloseHandle.argtypes = [w.HANDLE]
 kernel.CloseHandle.restype = w.BOOL
+kernel.GetFileInformationByHandle.argtypes = [w.HANDLE, c.POINTER(_ByHandleFileInformation)]
+kernel.GetFileInformationByHandle.restype = w.BOOL
 kernel.GetFileInformationByHandleEx.argtypes = [w.HANDLE, c.c_int, w.LPVOID, w.DWORD]
 kernel.GetFileInformationByHandleEx.restype = w.BOOL
 kernel.GetFileType.argtypes = [w.HANDLE]
@@ -69,6 +100,35 @@ SYNCHRONOUS_IO = 0x20
 SYNCHRONIZE = 0x00100000
 READ_ATTRIBUTES = 0x80
 SHARE_READ = 1
+SHARE_ALL = 1 | 2 | 4
+_FILE_BASIC_INFO = 0
+
+
+def extended_path(value: str) -> str:
+    if value.startswith('\\\\?\\'):
+        return value
+    return ('\\\\?\\UNC\\' + value[2:]) if value.startswith('\\\\') else '\\\\?\\' + value
+
+
+def file_identity_from_fd(fd: int) -> tuple[int, int, int] | None:
+    """Return (volume_serial, file_index, change_time) from an open Windows file descriptor."""
+    try:
+        handle = msvcrt.get_osfhandle(fd)
+        info = _ByHandleFileInformation()
+        if not kernel.GetFileInformationByHandle(handle, c.byref(info)):
+            return None
+        file_index = (int(info.nFileIndexHigh) << 32) | int(info.nFileIndexLow)
+        if file_index == 0 and info.dwVolumeSerialNumber == 0:
+            return None
+        basic = _FileBasicInfo()
+        if not kernel.GetFileInformationByHandleEx(handle, _FILE_BASIC_INFO, c.byref(basic), c.sizeof(basic)):
+            return None
+        change_time = int(basic.ChangeTime)
+        if change_time <= 0:
+            return None
+        return int(info.dwVolumeSerialNumber), file_index, change_time
+    except OSError:
+        return None
 
 
 def _attributes(handle):
@@ -80,7 +140,7 @@ def _attributes(handle):
     return info.Attributes
 
 
-def _validate_component(name):
+def validate_component(name):
     # NT names must be individual ordinary filenames: no ADS, Win32 device
     # aliases, trailing-dot/space normalization, wildcards or embedded NULs.
     if (not name or name in {'.', '..'} or name[-1] in ' .'
@@ -93,6 +153,9 @@ def _validate_component(name):
     return length
 
 
+_validate_component = validate_component
+
+
 def validate_path(path):
     # GetFullPathName (used by abspath) strips final dots/spaces and can map
     # DOS devices to a different namespace. Reject aliases BEFORE normalization.
@@ -103,15 +166,15 @@ def validate_path(path):
             _validate_component(part)
 
 
-def _open_relative(parent, name, *, directory=False, create=False, execution_path=False):
-    length = _validate_component(name)
+def _open_relative(parent, name, *, directory=False, create=False, execution_path=False, share=SHARE_READ):
+    length = validate_component(name)
     buffer = c.create_unicode_buffer(name)
     text = UnicodeString(length, length + 2, c.cast(buffer, w.LPWSTR))
     attributes = ObjectAttributes(c.sizeof(ObjectAttributes), parent, c.pointer(text), 0x40, None, None)
     handle, status = w.HANDLE(), IoStatus()
     access = (READ_ATTRIBUTES | 0x21) if directory else (0x40000000 | READ_ATTRIBUTES | 0x10000 if create else 0x80000000)
     result = native.NtCreateFile(c.byref(handle), access | SYNCHRONIZE, c.byref(attributes),
-        c.byref(status), None, 0, SHARE_READ, 2 if create else 1,
+        c.byref(status), None, 0, share, 2 if create else 1,
         OPEN_REPARSE_POINT | SYNCHRONOUS_IO | (1 if directory else 0), None, 0)
     if result < 0:
         failure = c.WinError(native.RtlNtStatusToDosError(result))
@@ -133,9 +196,7 @@ def open_file(work, parts, create):
         # Start at the volume/share root, never at a possibly replaced work
         # path. Each ancestor and the execution root itself is opened relative
         # to its pinned parent and checked for every reparse tag.
-        root_name = work.anchor
-        if not root_name.startswith('\\\\?\\'):
-            root_name = ('\\\\?\\UNC\\' + root_name[2:]) if root_name.startswith('\\\\') else '\\\\?\\' + root_name
+        root_name = extended_path(work.anchor)
         with ExitStack() as ancestry:
             parent = kernel.CreateFileW(root_name, READ_ATTRIBUTES | 0x21, SHARE_READ, None, 3,
                                         0x02000000 | OPEN_REPARSE_POINT, None)
@@ -187,4 +248,46 @@ def open_file(work, parts, create):
         except BaseException:
             if create:
                 _delete_created(handle)
+            raise
+
+
+def open_readonly_under_root(root, parts):
+    """Open a read-only regular file handle-relative below root, rejecting every reparse point."""
+    with ExitStack() as stack:
+        parent = kernel.CreateFileW(
+            extended_path(os.path.abspath(root)),
+            READ_ATTRIBUTES | 0x21,
+            SHARE_ALL,
+            None,
+            3,
+            0x02000000 | OPEN_REPARSE_POINT,
+            None,
+        )
+        if parent == w.HANDLE(-1).value:
+            raise c.WinError(c.get_last_error())
+        stack.callback(kernel.CloseHandle, parent)
+        if not (_attributes(parent) & DIRECTORY):
+            raise c.WinError(267)
+        for part in parts[:-1]:
+            parent = _open_relative(parent, part, directory=True, share=SHARE_ALL)
+            stack.callback(kernel.CloseHandle, parent)
+            if not (_attributes(parent) & DIRECTORY):
+                raise c.WinError(267)
+        handle = _open_relative(parent, parts[-1], create=False, share=SHARE_ALL)
+        stack.callback(kernel.CloseHandle, handle)
+        if _attributes(handle) & DIRECTORY or kernel.GetFileType(handle) != 1:
+            raise c.WinError(267)
+        duplicate = w.HANDLE()
+        process = kernel.GetCurrentProcess()
+        if not kernel.DuplicateHandle(process, handle, process, c.byref(duplicate), 0, False, 2):
+            raise c.WinError(c.get_last_error())
+        try:
+            fd = msvcrt.open_osfhandle(duplicate.value, os.O_BINARY | os.O_NOINHERIT | os.O_RDONLY)
+        except BaseException:
+            kernel.CloseHandle(duplicate)
+            raise
+        try:
+            return os.fdopen(fd, 'rb')
+        except BaseException:
+            os.close(fd)
             raise

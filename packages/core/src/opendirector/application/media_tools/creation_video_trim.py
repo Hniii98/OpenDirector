@@ -57,11 +57,20 @@ class CreationVideoTrim:
         name = gateway().asset_name(request.name)
         handle = uuid4()
         with Workspace() as workspace:
-            raw, output = workspace.path / 'source', workspace.path / 'trim.mp4'
-            stream, _ = self.assets.open_media(project_id, actual.id, snapshot=snapshot)
-            with stream, raw.open('wb') as target:
-                copyfileobj(stream, target)
-            trim(raw, request.endSeconds - request.startSeconds, output, start=request.startSeconds)
+            output = workspace.path / 'trim.mp4'
+            stream, opened_asset = self.assets.open_media(project_id, actual.id, snapshot=snapshot)
+            if opened_asset.effective_storage.kind == 'linked':
+                with stream, gateway().stream_bridge(
+                    stream,
+                    size=opened_asset.metadata.size,
+                    mime_type=opened_asset.metadata.mimeType or 'application/octet-stream',
+                ) as server:
+                    trim(server.url, request.endSeconds - request.startSeconds, output, start=request.startSeconds)
+            else:
+                raw = workspace.path / 'source'
+                with stream, raw.open('wb') as target:
+                    copyfileobj(stream, target)
+                trim(raw, request.endSeconds - request.startSeconds, output, start=request.startSeconds)
             upload = self.assets.stage_output(project_id, handle, name, output, expected_kind='video')
 
         asset_id = gateway().upload_asset_id(project_id, handle)

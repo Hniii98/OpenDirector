@@ -62,6 +62,21 @@ class InfrastructurePorts(Protocol):
     def library_now(self) -> str:
         """UTC timestamp used by library mutations."""
 
+    def inspect_stream(self, stream, name: str, size: int, *, expected_kind=None, verify_packets=False, stream_bridge=None):
+        """Probe an opened RandomAccessReader without copying multi-GB media files."""
+
+    def link_registry(self, state_dir: Path):
+        """Host-local SQLite LinkRegistry store."""
+
+    def local_fs_media_source(self):
+        """Guarded read-only LocalFsMediaSourceProvider."""
+
+    def stream_bridge(self, stream, *, size: int, mime_type: str = 'application/octet-stream'):
+        """In-process loopback HTTP Range server for streaming media to child tools."""
+
+    def device_group_key(self, location: str) -> str:
+        """Storage-volume or normalized NAS-share key for per-device serialization."""
+
 
 _ports: InfrastructurePorts | None = None
 

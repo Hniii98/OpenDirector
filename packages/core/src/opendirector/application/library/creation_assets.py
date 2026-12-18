@@ -14,7 +14,10 @@ from uuid import UUID, uuid5
 from opendirector.media.csv_reader import read_csv
 from opendirector.media.docx import read_docx
 from opendirector.media.xlsx import read_xlsx
-from opendirector.domain.creation.assets import Asset, AssetDownloadFile, AssetDownloadReceipt, AssetInputError, AssetProvenance
+from opendirector.domain.creation.assets import (
+    Asset, AssetDownloadFile, AssetDownloadReceipt, AssetInputError, AssetProvenance,
+    LinkedStorage, ManagedStorage,
+)
 from opendirector.domain.creation.project import ProjectSnapshot
 from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.projects import ProjectError
@@ -32,12 +35,18 @@ VIDEO_THUMBNAIL_COPY_LIMIT = 16 * 1024 * 1024
 
 
 class CreationAssets:
-    def __init__(self, projects):
+    def __init__(self, projects, *, link_registry=None, local_media_source=None, linked_media=None):
         self.projects = projects
         self.uploads = gateway().uploads(projects)
+        self._link_registry = link_registry
+        self._local_media_source = local_media_source
+        self._linked_media = linked_media
         self._verified = OrderedDict()
         self._verification_lock = Lock()
         self._thumbnails = OrderedDict()
+
+    def attach_linked_media(self, service) -> None:
+        self._linked_media = service
 
     def stage_copy(self, project_id, handle, session, source_project_id, source_asset_id, fingerprint=None):
         """Stage another project's verified asset as an upload; its bytes never leave the server.
@@ -108,6 +117,10 @@ class CreationAssets:
                 # source. Mark it as imported rather than fabricating a job.
                 provenance = AssetProvenance(source='imported', importedFrom=imported_from)
             return self.register(command, session=session, source=source, provenance=provenance)
+        if command.type == 'asset.linkImport':
+            return self.register_linked(command, session=session, source=source)
+        if command.type == 'asset.consolidate':
+            return self.consolidate(command, session=session, source=source)
         if imported_from is not None:
             raise ProjectError('只有素材导入可以声明归档来源。', 400, code='invalid_input')
         if command.type == 'asset.writeText':
@@ -193,6 +206,82 @@ class CreationAssets:
                 return after
             write = AssetFileWrite(assetId=asset.id, uploadHandle=handle, fingerprint=asset.fingerprint, size=asset.metadata.size)
             return self.projects.commit(command, register, session=session, source=source, files=(write, *writes))
+
+    def register_linked(self, command, *, session=None, source='ui'):
+        """Commit an in-place linked asset verified by LinkedMediaService without copying bytes."""
+        replay = self.projects.replay(command)
+        if replay is not None:
+            return replay
+        if command.type != 'asset.linkImport':
+            raise ProjectError('按引用登记需要 asset.linkImport 命令。')
+        payload = command.payload
+        asset_id = gateway().upload_asset_id(command.projectId, payload.importId)
+        asset = Asset(
+            id=asset_id,
+            projectId=command.projectId,
+            kind=payload.expectedKind,
+            name=gateway().asset_name(payload.name),
+            fingerprint=payload.fingerprint,
+            path=None,
+            storage=LinkedStorage(
+                kind='linked',
+                originalName=gateway().asset_name(payload.originalName),
+                relativeHint=payload.relativeHint,
+            ),
+            metadata=payload.metadata,
+            provenance=AssetProvenance(source='linked'),
+        )
+
+        def register(before):
+            existing = next((item for item in before.assets if item.id == asset.id), None)
+            if existing is not None:
+                if (existing.fingerprint, existing.kind, existing.provenance) != (asset.fingerprint, asset.kind, asset.provenance):
+                    raise ContractError('invalid_input', 'Linked import identity is already used by another asset', asset.id)
+                return before
+            data = before.model_dump()
+            data['assets'] = [*before.assets, asset]
+            return ProjectSnapshot.model_validate(data)
+
+        return self.projects.commit(command, register, session=session, source=source, files=())
+
+    def consolidate(self, command, *, session=None, source='ui'):
+        """Copy a linked asset into project-managed storage while keeping its ID and fingerprint."""
+        replay = self.projects.replay(command)
+        if replay is not None:
+            return replay
+        if command.type != 'asset.consolidate':
+            raise ProjectError('归并素材需要 asset.consolidate 命令。')
+        payload = command.payload
+        with self.uploads.lock(command.projectId, payload.uploadHandle):
+            _, _, record = self.uploads.ready(command.projectId, payload.uploadHandle, None)
+            if record.fingerprint != payload.fingerprint or record.metadata.size != payload.size:
+                raise ContractError('invalid_input', 'Consolidated upload differs from expected asset content', payload.assetId)
+
+            def apply_consolidate(before):
+                current = self._asset(before, payload.assetId)
+                if current.effective_storage.kind == 'managed':
+                    return before
+                if current.fingerprint != payload.fingerprint or current.metadata.size != payload.size:
+                    raise ContractError('revision_conflict', 'Asset content differs from expected consolidation input', current.id)
+                managed_path = f'assets/{current.id}'
+                updated = current.model_copy(
+                    update={
+                        'revision': current.revision + 1,
+                        'path': managed_path,
+                        'storage': ManagedStorage(kind='managed', path=managed_path),
+                    }
+                )
+                data = before.model_dump()
+                data['assets'] = [updated if item.id == current.id else item for item in before.assets]
+                return ProjectSnapshot.model_validate(data)
+
+            write = AssetFileWrite(
+                assetId=payload.assetId,
+                uploadHandle=payload.uploadHandle,
+                fingerprint=payload.fingerprint,
+                size=payload.size,
+            )
+            return self.projects.commit(command, apply_consolidate, session=session, source=source, files=(write,))
 
     def write_text(self, command, *, session=None, source='ui', provenance=None):
         replay = self.projects.replay(command)
@@ -289,6 +378,7 @@ class CreationAssets:
         if not validated:
             record = self.projects._read_history(project_id, path, manifest)[0]
         asset = self._display_asset(record.snapshot, asset_id)
+        current_asset = asset
         if revision is not None and asset.revision != revision:
             historic = next((item for entry in self.projects._read_history(project_id, path, manifest)
                              for item in entry.snapshot.assets if item.id == asset.id and item.revision == revision), None)
@@ -296,7 +386,34 @@ class CreationAssets:
                 raise ProjectError(f'找不到素材 {asset.id} 的版本 {revision}。', 404,
                                    code='asset_revision_unavailable')
             asset = historic
+        if asset.effective_storage.kind == 'linked':
+            if self._can_serve_from_managed(asset, current_asset):
+                return self._open_verified(project_id, path, asset, file_asset=current_asset)
+            return self._open_linked_media(asset)
         return self._open_verified(project_id, path, asset)
+
+    @staticmethod
+    def _can_serve_from_managed(requested_asset, current_asset) -> bool:
+        return (
+            current_asset is not None
+            and current_asset.id == requested_asset.id
+            and current_asset.effective_storage.kind == 'managed'
+            and current_asset.fingerprint == requested_asset.fingerprint
+            and current_asset.metadata.mimeType == requested_asset.metadata.mimeType
+            and current_asset.metadata.size == requested_asset.metadata.size
+        )
+
+    def _linked_service(self):
+        if self._linked_media is not None:
+            return self._linked_media
+        from opendirector.application.library.linked_media import LinkedMediaService
+        return LinkedMediaService.for_projects(
+            self.projects, assets=self, link_registry=self._link_registry, local_media_source=self._local_media_source,
+        )
+
+    def _open_linked_media(self, asset):
+        stream, _, _, _ = self._linked_service().verify_or_open_linked_asset(asset, require_verified=True)
+        return stream, asset
 
     @classmethod
     def _display_asset(cls, snapshot, asset_id):
@@ -305,37 +422,72 @@ class CreationAssets:
         except ContractError:
             raise ProjectError('素材不在当前工程中。', 404) from None
 
-    def _open_verified(self, project_id, path, asset):
+    def _open_verified(self, project_id, path, asset, *, file_asset=None):
+        target_asset = file_asset or asset
         # A rename can move the project while its immutable history is read.
         # Retry path resolution only if the file has actually moved.
         try:
-            stream = self._pin_asset_file(path, asset)
+            stream = self._pin_asset_file(path, target_asset)
         except (OSError, ProjectError):
             current_path, _ = self.projects._published_manifest(project_id)
             if current_path == path:
                 raise
-            stream = self._pin_asset_file(current_path, asset)
+            stream = self._pin_asset_file(current_path, target_asset)
         return self._verify_media(stream, asset)
 
     def snapshot_media_reader(self, snapshot, *, resolved_path=None):
         """Resolve the project directory once for a batch of display reads."""
         path = resolved_path
-        if path is None:
-            path, _ = self.projects._published_manifest(snapshot.project.id)
-        folder = gateway().directory(gateway().child(path, 'assets'))
+        folder = None
+        current_assets = None
         assets = {asset.id: asset for asset in snapshot.assets}
 
+        def resolve_folder():
+            nonlocal path, folder
+            if folder is None:
+                if path is None:
+                    path, _ = self.projects._published_manifest(snapshot.project.id)
+                folder = gateway().directory(gateway().child(path, 'assets'))
+            return folder
+
         def read(asset_id):
+            nonlocal current_assets
             asset = assets.get(UUID(str(asset_id)))
             if asset is None:
                 raise ProjectError('素材不在当前工程中。', 404)
-            stream = self._open_asset_file(folder, asset)
+            if asset.effective_storage.kind == 'linked':
+                if current_assets is None:
+                    try:
+                        current_assets = {
+                            item.id: item
+                            for item in self.projects.snapshot(snapshot.project.id).assets
+                        }
+                    except (OSError, ProjectError):
+                        current_assets = {}
+                current_asset = current_assets.get(asset.id)
+                if self._can_serve_from_managed(asset, current_asset):
+                    stream = self._open_asset_file(resolve_folder(), current_asset)
+                    return self._verify_media(stream, asset)
+                return self._open_linked_media(asset)
+            stream = self._open_asset_file(resolve_folder(), asset)
             return self._verify_media(stream, asset)
 
         return read
 
     def media_file_present(self, path, asset):
         """Cheap advisory availability for the video comparison listing."""
+        if asset.effective_storage.kind == 'linked':
+            try:
+                current = self.get(asset.projectId, asset.id)
+            except (OSError, ProjectError):
+                current = None
+            if self._can_serve_from_managed(asset, current):
+                try:
+                    with self._pin_asset_file(path, current) as stream:
+                        return os.fstat(stream.fileno()).st_size == asset.metadata.size
+                except (OSError, ProjectError):
+                    return False
+            return self._linked_service().media_file_present(asset)
         with self._pin_asset_file(path, asset) as stream:
             return os.fstat(stream.fileno()).st_size == asset.metadata.size
 
@@ -413,12 +565,17 @@ class CreationAssets:
                     command += ['-t', '30', '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le']
                     mime = 'audio/wav'
                 try:
-                    with TemporaryDirectory(prefix='source-', dir=target) as temporary:
-                        source = Path(temporary) / 'media'
-                        with source.open('wb') as destination:
-                            shutil.copyfileobj(stream, destination, length=1024 * 1024)
-                        subprocess.run([*command[:5], '-i', str(source), *command[5:], str(output)],
-                            capture_output=True, check=True, timeout=30)
+                    if asset.effective_storage.kind == 'linked':
+                        with gateway().stream_bridge(stream, size=asset.metadata.size, mime_type=asset.metadata.mimeType) as bridge:
+                            subprocess.run([*command[:5], '-protocol_whitelist', 'file,pipe,http,tcp', '-i', bridge.url, *command[5:], str(output)],
+                                capture_output=True, check=True, timeout=30)
+                    else:
+                        with TemporaryDirectory(prefix='source-', dir=target) as temporary:
+                            source = Path(temporary) / 'media'
+                            with source.open('wb') as destination:
+                                shutil.copyfileobj(stream, destination, length=1024 * 1024)
+                            subprocess.run([*command[:5], '-i', str(source), *command[5:], str(output)],
+                                capture_output=True, check=True, timeout=30)
                 except (OSError, subprocess.SubprocessError) as error:
                     raise ProjectError('无法生成素材预览。', 422) from error
             elif asset.kind == 'text':
@@ -448,6 +605,8 @@ class CreationAssets:
         """Display the verified current poster without waiting for ancestor replay."""
         snapshot, path = self.projects.canvas_read_basis(project_id)
         asset = self._display_asset(snapshot, asset_id)
+        if asset.effective_storage.kind == 'linked':
+            return self._thumbnail(*self._open_linked_media(asset))
         return self._thumbnail(*self._open_verified(project_id, path, asset))
 
     def _thumbnail(self, stream, asset):
@@ -462,7 +621,7 @@ class CreationAssets:
                     self._thumbnails.move_to_end(key)
                     return cached, asset
             if asset.kind == 'video':
-                value = self._video_thumbnail(stream)
+                value = self._video_thumbnail(stream, asset=asset)
             else:
                 try:
                     with Image.open(stream) as source:
@@ -481,7 +640,7 @@ class CreationAssets:
             return value, asset
 
     @staticmethod
-    def _video_thumbnail(stream):
+    def _video_thumbnail(stream, *, asset=None):
         deadline = monotonic() + VIDEO_THUMBNAIL_TIMEOUT
         input_options = ['ffmpeg', '-nostdin', '-v', 'error']
         output_options = [
@@ -500,7 +659,10 @@ class CreationAssets:
             ).stdout
 
         try:
-            if os.name != 'nt':
+            if asset is not None and asset.effective_storage.kind == 'linked':
+                with gateway().stream_bridge(stream, size=asset.metadata.size, mime_type=asset.metadata.mimeType) as bridge:
+                    content = render('file,pipe,http,tcp', bridge.url)
+            elif os.name != 'nt':
                 content = render('file', '/dev/fd/0', stream)
             else:
                 try:

@@ -13,7 +13,7 @@ PLAN_SAVE_HELP = (
 )
 PLAN_COMPLETE_STEP_HELP = 'Record the result of an inspection step during an authorized turn.'
 
-EXCLUDED = {'project.create', 'project.trash', 'project.restore', 'asset.import', 'job.checkpoint',
+EXCLUDED = {'project.create', 'project.trash', 'project.restore', 'asset.import', 'asset.linkImport', 'asset.consolidate', 'job.checkpoint',
             'canvas.applyEdit', 'canvas.publishMedia', 'timeline.publishRender'}
 
 COMMANDS = {name: model for name, model in COMMAND_MODELS.items()

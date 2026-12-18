@@ -1,5 +1,6 @@
 """Project/session-scoped streaming staging; no project facts before commit."""
 import hashlib
+from io import BytesIO
 import os
 from pathlib import Path
 import tempfile
@@ -17,7 +18,7 @@ from opendirector.media.csv_reader import read_csv
 from opendirector.media.docx import DOCX_MIME, read_docx
 from opendirector.media.xlsx import XLSX_MIME, read_xlsx
 from opendirector.infrastructure.creation_files import file_identity, upload_directory
-from opendirector.ports.files import MAX_CREATION_TEXT_BYTES
+from opendirector.ports.files import CHUNK_BYTES, MAX_CREATION_TEXT_BYTES, read_bounded
 from opendirector.infrastructure.creation_projects import directory, durable_json, sync_directory
 from opendirector.infrastructure.local_projects import child, read_json
 from opendirector.infrastructure.rename import rename_path
@@ -53,6 +54,89 @@ class UploadRecord(Contract):
     metadata: MediaMetadata = Field(description='Verified media properties.')
 
 
+_FONT_SUFFIXES = frozenset({'.ttf', '.otf', '.ttc', '.otc', '.woff', '.woff2'})
+_TEXT_SUFFIXES = frozenset({'.txt', '.md', '.srt'})
+_IMAGE_SUFFIXES = frozenset({'.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.heif'})
+_VIDEO_SUFFIXES = frozenset({'.mp4', '.mov', '.webm', '.mkv'})
+_AUDIO_SUFFIXES = frozenset({'.mp3', '.wav', '.m4a', '.ogg', '.flac'})
+_MAX_IMAGE_PROBE_BYTES = 128 * 1024 * 1024
+_MAX_FONT_PROBE_BYTES = 32 * 1024 * 1024
+
+
+def _classify_av_probe(value: dict, kind: str, suffix: str, size: int) -> tuple[MediaKind, MediaMetadata]:
+    container = value.pop('container')
+    brand = value.pop('majorBrand')
+    mime = ('audio/wav' if container == 'wav' else 'audio/mpeg' if container == 'mp3' else
+            'audio/flac' if container == 'flac' else f'{kind}/ogg' if container == 'ogg' else
+            'video/x-matroska' if kind == 'video' and container == 'matroska,webm' and suffix == '.mkv' else
+            f'{kind}/webm' if container == 'matroska,webm' else
+            'video/quicktime' if brand == 'qt' else f'{kind}/mp4' if 'mp4' in container else None)
+    if mime is None:
+        raise ProjectError('媒体容器格式不受支持。')
+    value.pop('kind')
+    value.pop('durationMs')
+    codec = value.pop('codec', None)
+    audio_codecs = tuple(item for item in value.pop('audioCodecs', ()) if item)
+    if kind == 'video':
+        value['videoCodec'] = codec or None
+    value['audioCodecs'] = audio_codecs
+    try:
+        return kind, MediaMetadata(size=size, mimeType=mime, **value)
+    except ValueError:
+        raise ProjectError('媒体尺寸、时长或音频信息无效，请检查文件。') from None
+
+
+def _inspect_media(
+    *,
+    name: str,
+    size: int,
+    prefix: bytes,
+    read_bytes,
+    font_source,
+    image_source,
+    probe_av,
+    expected_kind=None,
+) -> tuple[MediaKind, MediaMetadata]:
+    """Single media classification and probing pipeline shared by staged files and linked streams."""
+    suffix = Path(name).suffix.lower()
+    if suffix in _FONT_SUFFIXES or prefix[:4] in FONT_SIGNATURES:
+        font = inspect_font(font_source())
+        return 'file', MediaMetadata(size=size, mimeType=font.mimeType)
+    if suffix in _TEXT_SUFFIXES or expected_kind == 'text':
+        if size > MAX_CREATION_TEXT_BYTES:
+            raise ProjectError('文本素材应不超过 1 MiB。', 413)
+        data = read_bytes(MAX_CREATION_TEXT_BYTES, '文本素材应不超过 1 MiB。')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            raise ProjectError('文本素材需使用 UTF-8 编码。') from None
+        if any(ord(char) < 32 and char not in '\t\r\n' for char in text):
+            raise ProjectError('文件包含非文本内容，请导入 UTF-8 文本。')
+        mime = {'md': 'text/markdown', 'srt': 'application/x-subrip'}.get(suffix.lstrip('.'), 'text/plain')
+        return 'text', MediaMetadata(size=size, mimeType=mime)
+    image_bytes = (prefix.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'GIF87a', b'GIF89a'))
+                   or (prefix.startswith(b'RIFF') and prefix[8:12] == b'WEBP') or heif_type(prefix))
+    if suffix in _IMAGE_SUFFIXES or image_bytes or expected_kind == 'image':
+        try:
+            with Image.open(image_source(), formats=['PNG', 'JPEG', 'GIF', 'WEBP', 'HEIF']) as image:
+                if image.format == 'HEIF' and (not heif_type(prefix) or image.n_frames != 1):
+                    raise ValueError('Unsupported HEIF subtype or frame count')
+                if image.width * image.height > 25_000_000:
+                    raise ProjectError('图片像素总数应不超过 2500 万。', 413, code='image_pixel_limit')
+                image.load()
+                metadata = MediaMetadata(size=size, mimeType=image.get_format_mimetype(), width=image.width, height=image.height)
+            return 'image', metadata
+        except (UnidentifiedImageError, OSError, ValueError, EOFError, Image.DecompressionBombError):
+            raise ProjectError('无法读取图片，请检查实际格式及完整性。', code='image_decode') from None
+    kind = ('video' if suffix in _VIDEO_SUFFIXES else
+            'audio' if suffix in _AUDIO_SUFFIXES else
+            expected_kind if expected_kind in {'video', 'audio'} else None)
+    if kind:
+        return _classify_av_probe(probe_av(kind), kind, suffix, size)
+    mime = 'application/pdf' if prefix[:5] == b'%PDF-' else 'application/octet-stream'
+    return 'file', MediaMetadata(size=size, mimeType=mime)
+
+
 def inspect_file(path: Path, name: str, *, expected_kind=None, verify_packets=False, chat_document=False):
     """Reuse OpenDirector media limits and ffprobe, while keeping large files on disk."""
     suffix = Path(name).suffix.lower()
@@ -71,69 +155,55 @@ def inspect_file(path: Path, name: str, *, expected_kind=None, verify_packets=Fa
         return 'file', MediaMetadata(size=size, mimeType=DOCX_MIME)
     with path.open('rb') as stream:
         prefix = stream.read(16)
-    if suffix in {'.ttf', '.otf', '.ttc', '.otc', '.woff', '.woff2'} or prefix[:4] in FONT_SIGNATURES:
-        font = inspect_font(path)
-        return 'file', MediaMetadata(size=size, mimeType=font.mimeType)
-    if suffix in {'.txt', '.md', '.srt'} or expected_kind == 'text':
-        if size > MAX_CREATION_TEXT_BYTES:
-            raise ProjectError('文本素材应不超过 1 MiB。', 413)
-        try:
-            text = path.read_text(encoding='utf-8-sig')
-        except UnicodeDecodeError:
-            raise ProjectError('文本素材需使用 UTF-8 编码。') from None
-        if any(ord(char) < 32 and char not in '\t\r\n' for char in text):
-            raise ProjectError('文件包含非文本内容，请导入 UTF-8 文本。')
-        mime = {'md': 'text/markdown', 'srt': 'application/x-subrip'}.get(suffix.lstrip('.'), 'text/plain')
-        return 'text', MediaMetadata(size=size, mimeType=mime)
-    with path.open('rb') as stream:
-        prefix = stream.read(16)
-    image_bytes = (prefix.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'GIF87a', b'GIF89a'))
-                   or prefix.startswith(b'RIFF') and prefix[8:12] == b'WEBP' or heif_type(prefix))
-    if suffix in {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.heif'} or image_bytes or expected_kind == 'image':
-        try:
-            with Image.open(path, formats=['PNG', 'JPEG', 'GIF', 'WEBP', 'HEIF']) as image:
-                if image.format == 'HEIF' and (not heif_type(prefix) or image.n_frames != 1):
-                    raise ValueError('Unsupported HEIF subtype or frame count')
-                if image.width * image.height > 25_000_000:
-                    raise ProjectError('图片像素总数应不超过 2500 万。', 413, code='image_pixel_limit')
-                image.load()
-                metadata = MediaMetadata(size=size, mimeType=image.get_format_mimetype(), width=image.width, height=image.height)
-            return 'image', metadata
-        except (UnidentifiedImageError, OSError, ValueError, EOFError, Image.DecompressionBombError):
-            raise ProjectError('无法读取图片，请检查实际格式及完整性。', code='image_decode') from None
-    kind = ('video' if suffix in {'.mp4', '.mov', '.webm', '.mkv'} else
-            'audio' if suffix in {'.mp3', '.wav', '.m4a', '.ogg', '.flac'} else
-            expected_kind if expected_kind in {'video', 'audio'} else None)
-    if kind:
-        value = probe_file(path, kind, include_container=True, include_codecs=True, verify_packets=verify_packets)
-        container = value.pop('container')
-        brand = value.pop('majorBrand')
-        mime = ('audio/wav' if container == 'wav' else 'audio/mpeg' if container == 'mp3' else
-                'audio/flac' if container == 'flac' else f'{kind}/ogg' if container == 'ogg' else
-                'video/x-matroska' if kind == 'video' and container == 'matroska,webm' and suffix == '.mkv' else
-                f'{kind}/webm' if container == 'matroska,webm' else
-                'video/quicktime' if brand == 'qt' else f'{kind}/mp4' if 'mp4' in container else None)
-        if mime is None:
-            raise ProjectError('媒体容器格式不受支持。')
-        value.pop('kind')
-        value.pop('durationMs')
-        codec = value.pop('codec', None)
-        audio_codecs = tuple(item for item in value.pop('audioCodecs', ()) if item)
-        if kind == 'video':
-            value['videoCodec'] = codec or None
-        value['audioCodecs'] = audio_codecs
-        try:
-            return kind, MediaMetadata(size=size, mimeType=mime, **value)
-        except ValueError:
-            raise ProjectError('媒体尺寸、时长或音频信息无效，请检查文件。') from None
-    with path.open('rb') as stream:
-        mime = 'application/pdf' if stream.read(5) == b'%PDF-' else 'application/octet-stream'
-    return 'file', MediaMetadata(size=size, mimeType=mime)
+    return _inspect_media(
+        name=name,
+        size=size,
+        prefix=prefix,
+        read_bytes=lambda max_bytes, err: path.read_bytes(),
+        font_source=lambda: path,
+        image_source=lambda: path,
+        probe_av=lambda kind: probe_file(path, kind, include_container=True, include_codecs=True, verify_packets=verify_packets),
+        expected_kind=expected_kind,
+    )
+
+
+def inspect_stream(stream, name: str, size: int, *, expected_kind=None, verify_packets=False, stream_bridge=None):
+    """Inspect an opened RandomAccessReader without copying multi-GB video/audio files."""
+    stream.seek(0)
+    prefix = stream.read(16)
+    stream.seek(0)
+
+    def read_stream(max_bytes: int, err: str) -> bytes:
+        stream.seek(0)
+        return read_bounded(stream, max_bytes, err)
+
+    def probe_av(kind: str):
+        bridge_cls = stream_bridge
+        if bridge_cls is None:
+            from opendirector.infrastructure.media_stream_bridge import LoopbackStreamServer
+            bridge_cls = LoopbackStreamServer
+        with bridge_cls(stream, size=size) as server:
+            return probe_file(server.url, kind, include_container=True, include_codecs=True, verify_packets=verify_packets)
+
+    return _inspect_media(
+        name=name,
+        size=size,
+        prefix=prefix,
+        read_bytes=read_stream,
+        font_source=lambda: BytesIO(read_stream(_MAX_FONT_PROBE_BYTES, '字体文件过大。')),
+        image_source=lambda: BytesIO(read_stream(_MAX_IMAGE_PROBE_BYTES, '图片文件过大。')),
+        probe_av=probe_av,
+        expected_kind=expected_kind,
+    )
 
 
 class CreationUploads:
     def __init__(self, projects):
         self.projects = projects
+
+    def inspect_staged_file(self, path: Path, name: str, *, expected_kind=None):
+        """Inspect a staged media file without creating an upload handle or project."""
+        return inspect_file(path, name, expected_kind=expected_kind)
 
     def lock(self, project_id, handle):
         project_id, handle = UUID(str(project_id)), UUID(str(handle))
@@ -229,10 +299,21 @@ class CreationUploads:
             owner = self._owner(folder, project_id, handle, session)
             owner = owner.model_copy(update={'cancelled': True})
             durable_json(child(folder, 'owner.json'), owner.model_dump(mode='json'))
-            for file in [child(folder, 'content'), *folder.glob('.partial-*')]:
-                child(folder, file.name).unlink(missing_ok=True)
-            sync_directory(folder)
+            self._remove_staged_files(folder)
             return self._info(owner, snapshot)
+
+    def discard_trusted(self, project_id, handle):
+        with self.lock(project_id, handle):
+            folder = upload_directory(self.projects.state_dir, project_id, handle)
+            self._owner(folder, project_id, handle, None)
+            child(folder, 'ready.json').unlink(missing_ok=True)
+            self._remove_staged_files(folder)
+
+    @staticmethod
+    def _remove_staged_files(folder):
+        for file in [child(folder, 'content'), *folder.glob('.partial-*')]:
+            child(folder, file.name).unlink(missing_ok=True)
+        sync_directory(folder)
 
 
 class UploadWriter:

@@ -8,7 +8,7 @@ from uuid import UUID
 from pydantic import ConfigDict, Field, TypeAdapter, create_model, field_serializer, model_validator
 from pydantic_core import PydanticCustomError
 
-from .assets import AssetRef, MediaMetadata
+from .assets import AssetRef, Fingerprint, MediaMetadata
 from .base import CanvasColor, Contract, Digest, GenerationKind, MediaKind, NonNegative, ObjectVersion, Point, Positive, Revision, digest, unique
 from .segment_run import SegmentRunPlan
 from .canvas import GroupAssembly, CanvasItem
@@ -35,6 +35,23 @@ class AssetImport(Contract):
     uploadHandle: UUID = Field(description='Server-issued staged upload ID.')  # File bytes are transferred separately; no arbitrary path.
     name: str = Field(min_length=1, max_length=255, description='User-visible name.')
     expectedKind: MediaKind = Field(description='Required media kind, when specified.')
+
+
+class AssetLinkImport(Contract):
+    importId: UUID = Field(description='Host-issued linked import handle ID.')
+    name: str = Field(min_length=1, max_length=255, description='User-visible name.')
+    expectedKind: MediaKind = Field(description='Verified media kind.')
+    fingerprint: Fingerprint = Field(description='Verified SHA-256 content fingerprint.')
+    metadata: MediaMetadata = Field(description='Verified media properties.')
+    originalName: str = Field(min_length=1, max_length=255, description='Original source filename.')
+    relativeHint: str | None = Field(default=None, max_length=4096, description='Relative path hint under authorized root.')
+
+
+class AssetConsolidate(Contract):
+    assetId: UUID = Field(description='Linked asset ID to copy into project-managed storage.')
+    uploadHandle: UUID = Field(description='Server-issued staged upload ID containing verified bytes.')
+    fingerprint: Fingerprint = Field(description='Expected immutable content fingerprint.')
+    size: int = Field(strict=True, ge=0, description='Expected byte size.')
 
 
 class ArtifactPublish(Contract):
@@ -558,6 +575,8 @@ _COMMANDS = (
     ('ProjectTrashCommand', 'project.trash', EmptyPayload, 'Move the project to trash.'),
     ('ProjectRestoreCommand', 'project.restore', EmptyPayload, 'Restore a trashed project.'),
     ('AssetImportCommand', 'asset.import', AssetImport, 'Register an uploaded file as a project asset.'),
+    ('AssetLinkImportCommand', 'asset.linkImport', AssetLinkImport, 'Register a host-verified in-place linked file as a project asset.'),
+    ('AssetConsolidateCommand', 'asset.consolidate', AssetConsolidate, 'Copy a linked asset into project-managed storage.'),
     ('ArtifactPublishCommand', 'artifact.publish', ArtifactPublish, 'Register an execution file as a project asset.'),
     ('AssetWriteTextCommand', 'asset.writeText', AssetWriteText, 'Write a text asset or a new version of an existing text asset.'),
     ('AssetMetadataCommand', 'asset.updateMetadata', AssetMetadataUpdate, 'Rename an asset.'),
@@ -702,7 +721,11 @@ IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'canvas_position_space_r
                     'voice_not_found', 'voice_delete_unsupported',
                     'voice_consent_required', 'voice_name_invalid', 'voice_audio_invalid', 'voice_format',
                     'voice_size', 'voice_duration', 'voice_provider_protocol', 'voice_provider_error', 'voice_provider_timeout', 'voice_model_unsupported',
-                    'voice_name_taken', 'voice_provider_quota', 'model_storage_invalid', 'model_storage_incomplete']
+                    'voice_name_taken', 'voice_provider_quota', 'model_storage_invalid', 'model_storage_incomplete',
+                    'source_offline', 'source_access_denied', 'source_changed', 'source_unbound', 'source_unauthorized',
+                    'source_verifying', 'relative_path_unknown', 'staged_import_unregistered', 'clip_range_conflict',
+                    'linked_asset_requires_consolidation', 'archive_integrity_error', 'archive_unresolved_media',
+                    'operation_cancelled', 'operation_rejected', 'idempotency_conflict']
 
 
 class ContractIssue(Contract):

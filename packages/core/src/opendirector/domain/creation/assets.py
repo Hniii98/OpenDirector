@@ -1,5 +1,5 @@
 """Stable file identities and frozen content references, without browser URLs."""
-from typing import ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
 from uuid import UUID
 
 from pydantic import Field, model_serializer, model_validator
@@ -101,7 +101,7 @@ class UploadInfo(Contract):
 
 
 class AssetProvenance(Contract):
-    source: Literal['upload', 'manual', 'agent_written', 'generated', 'edited', 'rendered', 'imported'] = Field(description='Input source or recorded provenance.')
+    source: Literal['upload', 'manual', 'agent_written', 'generated', 'edited', 'rendered', 'imported', 'linked'] = Field(description='Input source or recorded provenance.')
     jobId: UUID | None = Field(default=None, description='Generation job ID.')
     toolTaskId: UUID | None = Field(default=None, description='Tool execution ID.')
     sourceItemId: UUID | None = Field(default=None, description='Source canvas item ID.')
@@ -133,18 +133,66 @@ class AssetProvenance(Contract):
         return self
 
 
+class ManagedStorage(Contract):
+    kind: Literal['managed'] = Field(default='managed', description='Project-managed byte storage under assets/.')
+    path: str = Field(min_length=1, max_length=255, description='Immutable asset path relative to the project directory.')
+
+
+class LinkedStorage(Contract):
+    kind: Literal['linked'] = Field(default='linked', description='Host-bound reference to an external read-only media file.')
+    originalName: str = Field(min_length=1, max_length=255, description='Original filename hint for human display and relinking.')
+    relativeHint: str | None = Field(default=None, max_length=4096, description='Machine-independent relative path hint under an authorized root.')
+
+
+AssetStorage = Annotated[ManagedStorage | LinkedStorage, Field(discriminator='kind')]
+
+
 class Asset(ProjectEntity):
+    _optional_serialization_fields: ClassVar[frozenset[str]] = frozenset({'storage'})
+
     kind: MediaKind = Field(description='Business object or media type.')
     name: str = Field(min_length=1, max_length=255, description='User-visible name.')
     fingerprint: Fingerprint = Field(description='Immutable content fingerprint.')
-    path: str = Field(description='Immutable asset path relative to the project directory.')
+    path: str | None = Field(default=None, description='Immutable asset path relative to the project directory for managed assets, or None for linked assets.')
+    storage: AssetStorage | None = Field(default=None, description='Storage descriptor distinguishing managed project files from host-linked media.')
     metadata: MediaMetadata = Field(description='Verified media properties.')
     provenance: AssetProvenance = Field(description='Recorded origin and execution context.')
 
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema, handler):
+        schema = super().__get_pydantic_json_schema__(core_schema, handler)
+        if handler.mode == 'serialization':
+            schema['required'] = [name for name in schema.get('required', ()) if name not in cls._optional_serialization_fields]
+        return schema
+
+    @model_serializer(mode='wrap')
+    def preserve_storage_field_presence(self, serialize):
+        data = serialize(self)
+        for name in self._optional_serialization_fields - self.model_fields_set:
+            data.pop(name, None)
+        return data
+
+    @property
+    def effective_storage(self) -> ManagedStorage | LinkedStorage:
+        if self.storage is not None:
+            return self.storage
+        return ManagedStorage(kind='managed', path=f'assets/{self.id}')
+
     @model_validator(mode='after')
     def content_identity(self):
-        if self.path != f'assets/{self.id}':
-            raise ValueError('Asset path must use its stable project-relative ID')
+        expected_path = f'assets/{self.id}'
+        if self.storage is None:
+            if self.path != expected_path:
+                raise ValueError('Asset path must use its stable project-relative ID')
+        elif self.storage.kind == 'managed':
+            if self.storage.path != expected_path:
+                raise ValueError('Managed asset storage path must use its stable project-relative ID')
+            if self.path is None:
+                object.__setattr__(self, 'path', expected_path)
+            elif self.path != expected_path:
+                raise ValueError('Asset path must use its stable project-relative ID')
+        elif self.path is not None:
+            raise ValueError('Linked assets must not carry a project-relative path')
         if any(source.assetId == self.id for source in self.provenance.sources):
             raise ValueError('An asset cannot be its own source')
         return self

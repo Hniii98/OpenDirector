@@ -76,6 +76,7 @@ GROUP_HELP = {
     "history": "Undo or redo reversible project operations.",
     "creation": "Apply multiple project operations atomically.",
     "plan": "Save or update a versioned plan snapshot for the active agent task.",
+    "linked-media": "Inspect readiness and consolidate linked media assets.",
 }
 groups: dict[str, typer.Typer] = {}
 
@@ -1882,6 +1883,40 @@ text_app = typer.Typer(no_args_is_help=True,
            "Text registration and canvas publication have separate receipts: a failed publication can leave an "
            "unbound asset. Retry identical input with the same global --operation-id to reuse it.")
 group("canvas").add_typer(text_app, name="text")
+
+
+@group("linked-media").command("status", help="Inspect availability status of linked media assets in a project.")
+def linked_media_status_cmd(
+    ctx: typer.Context,
+    verify_sync: bool = typer.Option(False, "--verify-sync", help="Perform synchronous verification of linked files."),
+):
+    client = runtime(ctx)
+    emit(client.request("GET", client.path(f"/linked-media/status?verify_sync={'true' if verify_sync else 'false'}")))
+
+
+@group("linked-media").command("readiness", help="Check whether linked media dependencies are ready.")
+def linked_media_readiness_cmd(
+    ctx: typer.Context,
+    asset_id: list[UUID] = typer.Option([], "--asset-id", help="Asset IDs to check."),
+    import_id: list[UUID] = typer.Option([], "--import-id", help="Staged import IDs to check."),
+):
+    client = runtime(ctx)
+    emit(client.request("POST", client.path("/linked-media/readiness"), json={
+        "assetIds": [str(item) for item in asset_id],
+        "importIds": [str(item) for item in import_id],
+    }))
+
+
+@group("linked-media").command("consolidate", help="Copy a linked media asset into project-managed storage.")
+def linked_media_consolidate_cmd(
+    ctx: typer.Context,
+    asset_id: UUID = typer.Argument(..., help="Linked asset ID to consolidate."),
+    operation_id: UUID | None = typer.Option(None, "--operation-id", help="Optional idempotency operation UUID."),
+):
+    client = runtime(ctx)
+    body = {"operationId": str(operation_id)} if operation_id is not None else {}
+    with client.edit_lease():
+        emit(client.request("POST", client.path(f"/linked-media/assets/{asset_id}/consolidate"), json=body))
 
 MarkdownFile = Annotated[Path, typer.Option(help="UTF-8 Markdown file, not JSON; - reads standard input. Maximum 1 MiB.")]
 TextWidth = Annotated[float, typer.Option(help="Width in canvas coordinate units, independent of viewport zoom; must be positive.")]

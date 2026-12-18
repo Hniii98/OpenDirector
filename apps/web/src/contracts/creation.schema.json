@@ -201,9 +201,44 @@
             "type": "string"
           },
           "path": {
-            "description": "Immutable asset path relative to the project directory.",
-            "title": "Path",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Immutable asset path relative to the project directory for managed assets, or None for linked assets.",
+            "title": "Path"
+          },
+          "storage": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "linked": "#/$defs/LinkedStorage",
+                    "managed": "#/$defs/ManagedStorage"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/ManagedStorage"
+                  },
+                  {
+                    "$ref": "#/$defs/LinkedStorage"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Storage descriptor distinguishing managed project files from host-linked media.",
+            "title": "Storage"
           },
           "metadata": {
             "$ref": "#/$defs/MediaMetadata",
@@ -220,11 +255,106 @@
           "kind",
           "name",
           "fingerprint",
-          "path",
           "metadata",
           "provenance"
         ],
         "title": "Asset",
+        "type": "object"
+      },
+      "AssetConsolidate": {
+        "additionalProperties": false,
+        "properties": {
+          "assetId": {
+            "description": "Linked asset ID to copy into project-managed storage.",
+            "format": "uuid",
+            "title": "Assetid",
+            "type": "string"
+          },
+          "uploadHandle": {
+            "description": "Server-issued staged upload ID containing verified bytes.",
+            "format": "uuid",
+            "title": "Uploadhandle",
+            "type": "string"
+          },
+          "fingerprint": {
+            "description": "Expected immutable content fingerprint.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "size": {
+            "description": "Expected byte size.",
+            "minimum": 0,
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assetId",
+          "uploadHandle",
+          "fingerprint",
+          "size"
+        ],
+        "title": "AssetConsolidate",
+        "type": "object"
+      },
+      "AssetConsolidateCommand": {
+        "additionalProperties": false,
+        "description": "Copy a linked asset into project-managed storage.",
+        "properties": {
+          "commandId": {
+            "description": "Stable command ID for idempotent replay.",
+            "format": "uuid",
+            "title": "Commandid",
+            "type": "string"
+          },
+          "projectId": {
+            "description": "Owning project ID.",
+            "format": "uuid",
+            "title": "Projectid",
+            "type": "string"
+          },
+          "type": {
+            "const": "asset.consolidate",
+            "description": "Command discriminator.",
+            "title": "Type",
+            "type": "string"
+          },
+          "expectedVersions": {
+            "default": [],
+            "description": "Current versions of mutated existing objects; payload revision fields do not replace these.",
+            "items": {
+              "$ref": "#/$defs/ObjectVersion"
+            },
+            "title": "Expectedversions",
+            "type": "array"
+          },
+          "expectedPreview": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fingerprint of the confirmed impact preview.",
+            "title": "Expectedpreview"
+          },
+          "payload": {
+            "$ref": "#/$defs/AssetConsolidate",
+            "description": "Copy a linked asset into project-managed storage."
+          }
+        },
+        "required": [
+          "commandId",
+          "projectId",
+          "type",
+          "payload"
+        ],
+        "title": "AssetConsolidateCommand",
         "type": "object"
       },
       "AssetDelete": {
@@ -493,6 +623,136 @@
         "title": "AssetImportCommand",
         "type": "object"
       },
+      "AssetLinkImport": {
+        "additionalProperties": false,
+        "properties": {
+          "importId": {
+            "description": "Host-issued linked import handle ID.",
+            "format": "uuid",
+            "title": "Importid",
+            "type": "string"
+          },
+          "name": {
+            "description": "User-visible name.",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "expectedKind": {
+            "description": "Verified media kind.",
+            "enum": [
+              "text",
+              "image",
+              "video",
+              "audio",
+              "file"
+            ],
+            "title": "Expectedkind",
+            "type": "string"
+          },
+          "fingerprint": {
+            "description": "Verified SHA-256 content fingerprint.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/$defs/MediaMetadata",
+            "description": "Verified media properties."
+          },
+          "originalName": {
+            "description": "Original source filename.",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Originalname",
+            "type": "string"
+          },
+          "relativeHint": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Relative path hint under authorized root.",
+            "title": "Relativehint"
+          }
+        },
+        "required": [
+          "importId",
+          "name",
+          "expectedKind",
+          "fingerprint",
+          "metadata",
+          "originalName"
+        ],
+        "title": "AssetLinkImport",
+        "type": "object"
+      },
+      "AssetLinkImportCommand": {
+        "additionalProperties": false,
+        "description": "Register a host-verified in-place linked file as a project asset.",
+        "properties": {
+          "commandId": {
+            "description": "Stable command ID for idempotent replay.",
+            "format": "uuid",
+            "title": "Commandid",
+            "type": "string"
+          },
+          "projectId": {
+            "description": "Owning project ID.",
+            "format": "uuid",
+            "title": "Projectid",
+            "type": "string"
+          },
+          "type": {
+            "const": "asset.linkImport",
+            "description": "Command discriminator.",
+            "title": "Type",
+            "type": "string"
+          },
+          "expectedVersions": {
+            "default": [],
+            "description": "Current versions of mutated existing objects; payload revision fields do not replace these.",
+            "items": {
+              "$ref": "#/$defs/ObjectVersion"
+            },
+            "title": "Expectedversions",
+            "type": "array"
+          },
+          "expectedPreview": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fingerprint of the confirmed impact preview.",
+            "title": "Expectedpreview"
+          },
+          "payload": {
+            "$ref": "#/$defs/AssetLinkImport",
+            "description": "Register a host-verified in-place linked file as a project asset."
+          }
+        },
+        "required": [
+          "commandId",
+          "projectId",
+          "type",
+          "payload"
+        ],
+        "title": "AssetLinkImportCommand",
+        "type": "object"
+      },
       "AssetMetadataCommand": {
         "additionalProperties": false,
         "description": "Rename an asset.",
@@ -625,7 +885,8 @@
               "generated",
               "edited",
               "rendered",
-              "imported"
+              "imported",
+              "linked"
             ],
             "title": "Source",
             "type": "string"
@@ -5553,7 +5814,22 @@
               "voice_name_taken",
               "voice_provider_quota",
               "model_storage_invalid",
-              "model_storage_incomplete"
+              "model_storage_incomplete",
+              "source_offline",
+              "source_access_denied",
+              "source_changed",
+              "source_unbound",
+              "source_unauthorized",
+              "source_verifying",
+              "relative_path_unknown",
+              "staged_import_unregistered",
+              "clip_range_conflict",
+              "linked_asset_requires_consolidation",
+              "archive_integrity_error",
+              "archive_unresolved_media",
+              "operation_cancelled",
+              "operation_rejected",
+              "idempotency_conflict"
             ],
             "title": "Code",
             "type": "string"
@@ -5787,8 +6063,10 @@
             "discriminator": {
               "mapping": {
                 "artifact.publish": "#/$defs/ArtifactPublishCommand",
+                "asset.consolidate": "#/$defs/AssetConsolidateCommand",
                 "asset.delete": "#/$defs/AssetDeleteCommand",
                 "asset.import": "#/$defs/AssetImportCommand",
+                "asset.linkImport": "#/$defs/AssetLinkImportCommand",
                 "asset.updateMetadata": "#/$defs/AssetMetadataCommand",
                 "asset.writeText": "#/$defs/AssetWriteTextCommand",
                 "canvas.applyEdit": "#/$defs/CanvasApplyEditCommand",
@@ -5859,6 +6137,12 @@
               },
               {
                 "$ref": "#/$defs/AssetImportCommand"
+              },
+              {
+                "$ref": "#/$defs/AssetLinkImportCommand"
+              },
+              {
+                "$ref": "#/$defs/AssetConsolidateCommand"
               },
               {
                 "$ref": "#/$defs/ArtifactPublishCommand"
@@ -10835,6 +11119,68 @@
           "data"
         ],
         "title": "LayerDocument",
+        "type": "object"
+      },
+      "LinkedStorage": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "linked",
+            "default": "linked",
+            "description": "Host-bound reference to an external read-only media file.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "originalName": {
+            "description": "Original filename hint for human display and relinking.",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Originalname",
+            "type": "string"
+          },
+          "relativeHint": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Machine-independent relative path hint under an authorized root.",
+            "title": "Relativehint"
+          }
+        },
+        "required": [
+          "originalName"
+        ],
+        "title": "LinkedStorage",
+        "type": "object"
+      },
+      "ManagedStorage": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "managed",
+            "default": "managed",
+            "description": "Project-managed byte storage under assets/.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "description": "Immutable asset path relative to the project directory.",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ManagedStorage",
         "type": "object"
       },
       "MaskStroke": {
@@ -22635,8 +22981,10 @@
         "discriminator": {
           "mapping": {
             "artifact.publish": "#/$defs/ArtifactPublishCommand",
+            "asset.consolidate": "#/$defs/AssetConsolidateCommand",
             "asset.delete": "#/$defs/AssetDeleteCommand",
             "asset.import": "#/$defs/AssetImportCommand",
+            "asset.linkImport": "#/$defs/AssetLinkImportCommand",
             "asset.updateMetadata": "#/$defs/AssetMetadataCommand",
             "asset.writeText": "#/$defs/AssetWriteTextCommand",
             "canvas.applyEdit": "#/$defs/CanvasApplyEditCommand",
@@ -22707,6 +23055,12 @@
           },
           {
             "$ref": "#/$defs/AssetImportCommand"
+          },
+          {
+            "$ref": "#/$defs/AssetLinkImportCommand"
+          },
+          {
+            "$ref": "#/$defs/AssetConsolidateCommand"
           },
           {
             "$ref": "#/$defs/ArtifactPublishCommand"
@@ -23255,9 +23609,44 @@
             "type": "string"
           },
           "path": {
-            "description": "Immutable asset path relative to the project directory.",
-            "title": "Path",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Immutable asset path relative to the project directory for managed assets, or None for linked assets.",
+            "title": "Path"
+          },
+          "storage": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "linked": "#/$defs/LinkedStorage",
+                    "managed": "#/$defs/ManagedStorage"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/ManagedStorage"
+                  },
+                  {
+                    "$ref": "#/$defs/LinkedStorage"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Storage descriptor distinguishing managed project files from host-linked media.",
+            "title": "Storage"
           },
           "metadata": {
             "$ref": "#/$defs/MediaMetadata",
@@ -23280,6 +23669,104 @@
           "provenance"
         ],
         "title": "Asset",
+        "type": "object"
+      },
+      "AssetConsolidate": {
+        "additionalProperties": false,
+        "properties": {
+          "assetId": {
+            "description": "Linked asset ID to copy into project-managed storage.",
+            "format": "uuid",
+            "title": "Assetid",
+            "type": "string"
+          },
+          "uploadHandle": {
+            "description": "Server-issued staged upload ID containing verified bytes.",
+            "format": "uuid",
+            "title": "Uploadhandle",
+            "type": "string"
+          },
+          "fingerprint": {
+            "description": "Expected immutable content fingerprint.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "size": {
+            "description": "Expected byte size.",
+            "minimum": 0,
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assetId",
+          "uploadHandle",
+          "fingerprint",
+          "size"
+        ],
+        "title": "AssetConsolidate",
+        "type": "object"
+      },
+      "AssetConsolidateCommand": {
+        "additionalProperties": false,
+        "description": "Copy a linked asset into project-managed storage.",
+        "properties": {
+          "commandId": {
+            "description": "Stable command ID for idempotent replay.",
+            "format": "uuid",
+            "title": "Commandid",
+            "type": "string"
+          },
+          "projectId": {
+            "description": "Owning project ID.",
+            "format": "uuid",
+            "title": "Projectid",
+            "type": "string"
+          },
+          "type": {
+            "const": "asset.consolidate",
+            "description": "Command discriminator.",
+            "title": "Type",
+            "type": "string"
+          },
+          "expectedVersions": {
+            "default": [],
+            "description": "Current versions of mutated existing objects; payload revision fields do not replace these.",
+            "items": {
+              "$ref": "#/$defs/ObjectVersion"
+            },
+            "title": "Expectedversions",
+            "type": "array"
+          },
+          "expectedPreview": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fingerprint of the confirmed impact preview.",
+            "title": "Expectedpreview"
+          },
+          "payload": {
+            "$ref": "#/$defs/AssetConsolidate",
+            "description": "Copy a linked asset into project-managed storage."
+          }
+        },
+        "required": [
+          "commandId",
+          "projectId",
+          "type",
+          "expectedVersions",
+          "expectedPreview",
+          "payload"
+        ],
+        "title": "AssetConsolidateCommand",
         "type": "object"
       },
       "AssetDelete": {
@@ -23553,6 +24040,139 @@
         "title": "AssetImportCommand",
         "type": "object"
       },
+      "AssetLinkImport": {
+        "additionalProperties": false,
+        "properties": {
+          "importId": {
+            "description": "Host-issued linked import handle ID.",
+            "format": "uuid",
+            "title": "Importid",
+            "type": "string"
+          },
+          "name": {
+            "description": "User-visible name.",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "expectedKind": {
+            "description": "Verified media kind.",
+            "enum": [
+              "text",
+              "image",
+              "video",
+              "audio",
+              "file"
+            ],
+            "title": "Expectedkind",
+            "type": "string"
+          },
+          "fingerprint": {
+            "description": "Verified SHA-256 content fingerprint.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/$defs/MediaMetadata",
+            "description": "Verified media properties."
+          },
+          "originalName": {
+            "description": "Original source filename.",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Originalname",
+            "type": "string"
+          },
+          "relativeHint": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Relative path hint under authorized root.",
+            "title": "Relativehint"
+          }
+        },
+        "required": [
+          "importId",
+          "name",
+          "expectedKind",
+          "fingerprint",
+          "metadata",
+          "originalName",
+          "relativeHint"
+        ],
+        "title": "AssetLinkImport",
+        "type": "object"
+      },
+      "AssetLinkImportCommand": {
+        "additionalProperties": false,
+        "description": "Register a host-verified in-place linked file as a project asset.",
+        "properties": {
+          "commandId": {
+            "description": "Stable command ID for idempotent replay.",
+            "format": "uuid",
+            "title": "Commandid",
+            "type": "string"
+          },
+          "projectId": {
+            "description": "Owning project ID.",
+            "format": "uuid",
+            "title": "Projectid",
+            "type": "string"
+          },
+          "type": {
+            "const": "asset.linkImport",
+            "description": "Command discriminator.",
+            "title": "Type",
+            "type": "string"
+          },
+          "expectedVersions": {
+            "default": [],
+            "description": "Current versions of mutated existing objects; payload revision fields do not replace these.",
+            "items": {
+              "$ref": "#/$defs/ObjectVersion"
+            },
+            "title": "Expectedversions",
+            "type": "array"
+          },
+          "expectedPreview": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fingerprint of the confirmed impact preview.",
+            "title": "Expectedpreview"
+          },
+          "payload": {
+            "$ref": "#/$defs/AssetLinkImport",
+            "description": "Register a host-verified in-place linked file as a project asset."
+          }
+        },
+        "required": [
+          "commandId",
+          "projectId",
+          "type",
+          "expectedVersions",
+          "expectedPreview",
+          "payload"
+        ],
+        "title": "AssetLinkImportCommand",
+        "type": "object"
+      },
       "AssetMetadataCommand": {
         "additionalProperties": false,
         "description": "Rename an asset.",
@@ -23687,7 +24307,8 @@
               "generated",
               "edited",
               "rendered",
-              "imported"
+              "imported",
+              "linked"
             ],
             "title": "Source",
             "type": "string"
@@ -28763,7 +29384,22 @@
               "voice_name_taken",
               "voice_provider_quota",
               "model_storage_invalid",
-              "model_storage_incomplete"
+              "model_storage_incomplete",
+              "source_offline",
+              "source_access_denied",
+              "source_changed",
+              "source_unbound",
+              "source_unauthorized",
+              "source_verifying",
+              "relative_path_unknown",
+              "staged_import_unregistered",
+              "clip_range_conflict",
+              "linked_asset_requires_consolidation",
+              "archive_integrity_error",
+              "archive_unresolved_media",
+              "operation_cancelled",
+              "operation_rejected",
+              "idempotency_conflict"
             ],
             "title": "Code",
             "type": "string"
@@ -28999,8 +29635,10 @@
             "discriminator": {
               "mapping": {
                 "artifact.publish": "#/$defs/ArtifactPublishCommand",
+                "asset.consolidate": "#/$defs/AssetConsolidateCommand",
                 "asset.delete": "#/$defs/AssetDeleteCommand",
                 "asset.import": "#/$defs/AssetImportCommand",
+                "asset.linkImport": "#/$defs/AssetLinkImportCommand",
                 "asset.updateMetadata": "#/$defs/AssetMetadataCommand",
                 "asset.writeText": "#/$defs/AssetWriteTextCommand",
                 "canvas.applyEdit": "#/$defs/CanvasApplyEditCommand",
@@ -29071,6 +29709,12 @@
               },
               {
                 "$ref": "#/$defs/AssetImportCommand"
+              },
+              {
+                "$ref": "#/$defs/AssetLinkImportCommand"
+              },
+              {
+                "$ref": "#/$defs/AssetConsolidateCommand"
               },
               {
                 "$ref": "#/$defs/ArtifactPublishCommand"
@@ -34241,6 +34885,71 @@
           "data"
         ],
         "title": "LayerDocument",
+        "type": "object"
+      },
+      "LinkedStorage": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "linked",
+            "default": "linked",
+            "description": "Host-bound reference to an external read-only media file.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "originalName": {
+            "description": "Original filename hint for human display and relinking.",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Originalname",
+            "type": "string"
+          },
+          "relativeHint": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Machine-independent relative path hint under an authorized root.",
+            "title": "Relativehint"
+          }
+        },
+        "required": [
+          "kind",
+          "originalName",
+          "relativeHint"
+        ],
+        "title": "LinkedStorage",
+        "type": "object"
+      },
+      "ManagedStorage": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "managed",
+            "default": "managed",
+            "description": "Project-managed byte storage under assets/.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "description": "Immutable asset path relative to the project directory.",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "path"
+        ],
+        "title": "ManagedStorage",
         "type": "object"
       },
       "MaskStroke": {
@@ -46452,8 +47161,10 @@
         "discriminator": {
           "mapping": {
             "artifact.publish": "#/$defs/ArtifactPublishCommand",
+            "asset.consolidate": "#/$defs/AssetConsolidateCommand",
             "asset.delete": "#/$defs/AssetDeleteCommand",
             "asset.import": "#/$defs/AssetImportCommand",
+            "asset.linkImport": "#/$defs/AssetLinkImportCommand",
             "asset.updateMetadata": "#/$defs/AssetMetadataCommand",
             "asset.writeText": "#/$defs/AssetWriteTextCommand",
             "canvas.applyEdit": "#/$defs/CanvasApplyEditCommand",
@@ -46524,6 +47235,12 @@
           },
           {
             "$ref": "#/$defs/AssetImportCommand"
+          },
+          {
+            "$ref": "#/$defs/AssetLinkImportCommand"
+          },
+          {
+            "$ref": "#/$defs/AssetConsolidateCommand"
           },
           {
             "$ref": "#/$defs/ArtifactPublishCommand"

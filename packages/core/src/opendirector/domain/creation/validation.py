@@ -53,6 +53,9 @@ def validate_command(command: Command, project: ProjectSnapshot):
         if obj is None:
             raise ContractError('missing_object', 'Target object does not exist', object_id)
         return obj
+    if command.type == 'asset.consolidate':
+        if ('asset', payload.assetId) not in expected:
+            raise ContractError('version_required', command.missing_versions_message(expected), payload.assetId)
     if command.type in {'canvas.materialize', 'generation.submit'}:
         item_id = payload.itemId if command.type == 'canvas.materialize' else payload.originItemId
         if item_id is not None:

@@ -98,7 +98,35 @@ def execution_file(execution_directory: Path, path: str, *, create=False, allow_
             os.fsync(stream.fileno())
 
 
-def _is_reparse_or_link(path: Path) -> bool:
+def open_confined_readonly(root: Path, parts: tuple[str, ...]):
+    """Open a read-only regular file handle-relative below root without following symlinks/reparse points."""
+    if not parts:
+        raise ValueError('parts must be non-empty')
+    if os.name == 'nt':
+        from opendirector.infrastructure.windows_execution_files import open_readonly_under_root
+        return open_readonly_under_root(root, parts)
+    if os.open not in os.supports_dir_fd or not hasattr(os, 'O_NOFOLLOW'):
+        raise ProjectError('当前平台不支持安全的文件读取。', 501)
+    with ExitStack() as stack:
+        parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, parent)
+        for part in parts[:-1]:
+            parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            stack.callback(os.close, parent)
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0), dir_fd=parent)
+        stack.callback(os.close, fd)
+        facts = os.fstat(fd)
+        if not stat.S_ISREG(facts.st_mode):
+            raise ExecutionFileInputError('素材路径不是普通文件。')
+        duplicate = os.dup(fd)
+        try:
+            return os.fdopen(duplicate, 'rb')
+        except BaseException:
+            os.close(duplicate)
+            raise
+
+
+def is_reparse_or_link(path: Path) -> bool:
     if path.is_symlink():
         return True
     is_junction = getattr(path, 'is_junction', None)
@@ -112,6 +140,9 @@ def _is_reparse_or_link(path: Path) -> bool:
         except OSError:
             return True
     return False
+
+
+_is_reparse_or_link = is_reparse_or_link
 
 
 def validate_execution_subdir(execution_directory: Path, path: str, *, create: bool = False) -> Path:

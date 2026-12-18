@@ -7,8 +7,10 @@ import asyncio
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 import hmac
+from pathlib import Path
 import re
 import secrets
+import shutil
 from uuid import uuid4, uuid5
 
 from filelock import FileLock, Timeout
@@ -39,6 +41,7 @@ from opendirector.domain.rule_facts import duration_matches
 from opendirector.domain.providers.video_capabilities import H3_STANDARD_VIDEO_SECONDS
 from opendirector.domain.media.video_output import apply_video_resolution
 from opendirector.domain.voices import voice_library_capabilities
+from opendirector.ports.files import copy_verified_asset
 from opendirector.ports.gateway import gateway
 from opendirector.integrations.http_settings import MODEL_JOB_CONTEXT
 from opendirector.integrations.fasth3 import control_parameters, video_parameters
@@ -50,6 +53,7 @@ from opendirector.media.filenames import with_extension
 _INPUTS = ContextVar('creation_generation_inputs', default=None)
 # Connection facts a job freezes for a helper model; credentials stay in the model settings.
 SNAPSHOT_KEYS = ('kind', 'modelId', 'url', 'protocol', 'connectionType')
+_MAX_LINKED_JOB_SNAPSHOT_BYTES = 512 * 1024 * 1024
 
 
 def draft_connection(config):
@@ -81,10 +85,14 @@ class ProviderMedia:
         self.runtime = runtime
 
     def asset(self, project_id, asset_id):
+        job = _INPUTS.get()
+        if job and str(job.projectId) == str(project_id):
+            cached = self.runtime.read_linked_input_snapshot(project_id, job, asset_id)
+            if cached is not None:
+                return cached
         stream, asset = self.runtime.assets.open_media(project_id, asset_id)
         with stream:
             metadata = media_record(asset)
-            job = _INPUTS.get()
             if job and str(job.projectId) == str(project_id):
                 frozen = next((r for r in job.inputSnapshot.references if str(r.asset.assetId) == str(asset_id)), None)
                 if frozen and frozen.name:
@@ -686,6 +694,11 @@ class CreationGeneration(GenerationRuntime):
                         'reasonCode': 'voice_library_unsupported',
                     })
 
+            seen_issue_keys = {
+                (item.get('objectId'), item.get('code'))
+                for item in issues
+                if isinstance(item, dict)
+            }
             ref_bytes = 0
             ref_count = 0
             for ref in resolved:
@@ -695,6 +708,16 @@ class CreationGeneration(GenerationRuntime):
                 asset = assets_by_id.get(ref.asset.assetId)
                 if asset is not None:
                     ref_bytes += asset.metadata.size
+                    if asset.effective_storage.kind == 'linked':
+                        try:
+                            self.assets.reference_available(snapshot.project.id, asset.id, snapshot=snapshot)
+                        except (ContractError, ProjectError) as error:
+                            converted = ContractError.from_error(error, asset.id).issue.model_dump(mode='json')
+                            converted['objectId'] = converted.get('objectId') or str(asset.id)
+                            issue_key = (converted.get('objectId'), converted.get('code'))
+                            if issue_key not in seen_issue_keys:
+                                seen_issue_keys.add(issue_key)
+                                issues.append(converted)
             total_reference_bytes += ref_bytes
 
             duration_estimate = None
@@ -840,6 +863,11 @@ class CreationGeneration(GenerationRuntime):
                 self.voices.validate_selection(voice_config, prepared_spec.parameters.voice, prepared_spec.parameters.voiceSelection)
             except (ValueError, ProjectError) as error:
                 voice_failure = error
+        job_id = uuid5(command.commandId, 'job')
+        pre_staged_ids: set[str] = set()
+        if not command.payload.sourceDraftJobId and voice_spec is not None:
+            pre_staged_ids = self._stage_linked_input_snapshots_for_spec(command.projectId, job_id, initial, voice_spec)
+
         def accept(before):
             data = before.model_dump(mode='json')
             spec_data = CreationCanvas._get(data, 'generation_spec', command.payload.specId)
@@ -904,7 +932,117 @@ class CreationGeneration(GenerationRuntime):
             job = Job.model_validate({**stub.model_dump(), 'adapterParameters': parameters, 'execution': self._execution(effective_spec.kind, parameters, config, resolved)})
             data['jobs'].append(job.model_dump(mode='json'))
             return ProjectSnapshot.model_validate(data)
-        return self.projects.commit(command, accept, session=session, source=source)
+        try:
+            receipt = self.projects.commit(command, accept, session=session, source=source)
+        except BaseException:
+            self.cleanup_linked_input_snapshots(job_id)
+            raise
+        if receipt.status != 'applied':
+            self.cleanup_linked_input_snapshots(job_id)
+        else:
+            committed_job = self.get_job(command.projectId, job_id)
+            if committed_job is not None:
+                self._ensure_linked_input_snapshots_for_job(command.projectId, committed_job, already_staged=pre_staged_ids)
+        return receipt
+
+    def _linked_snapshot_dir(self, job_id) -> Path:
+        root = gateway().directory(self.projects.state_dir / 'generation-input-snapshots')
+        return gateway().child(root, str(job_id))
+
+    def cleanup_linked_input_snapshots(self, job_id) -> None:
+        try:
+            folder = self._linked_snapshot_dir(job_id)
+            if folder.exists():
+                shutil.rmtree(folder, ignore_errors=True)
+        except (OSError, ProjectError):
+            pass
+
+    def _snapshot_single_linked_asset(self, project_id, job_id, asset, snapshot=None) -> bool:
+        if asset.effective_storage.kind != 'linked':
+            return False
+        if asset.metadata.size > _MAX_LINKED_JOB_SNAPSHOT_BYTES:
+            return False
+        folder = self._linked_snapshot_dir(job_id)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target = gateway().child(folder, f'{asset.id}.bin')
+        if target.is_file():
+            try:
+                if gateway().file_identity(target) == (asset.fingerprint, asset.metadata.size):
+                    return True
+            except OSError:
+                pass
+        stream, opened = self.assets.open_media(project_id, asset.id, snapshot=snapshot)
+        tmp = gateway().child(folder, f'.{asset.id}.{uuid4().hex}.tmp')
+        try:
+            with stream, tmp.open('wb') as dst:
+                copy_verified_asset(
+                    stream,
+                    dst,
+                    size=opened.metadata.size,
+                    fingerprint=opened.fingerprint,
+                    mismatch_code='source_changed',
+                    mismatch_message='引用素材内容在生成受理期间已变化，请确认后重试。',
+                )
+            tmp.replace(target)
+            return True
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    def _stage_linked_input_snapshots_for_spec(self, project_id, job_id, snapshot, spec) -> set[str]:
+        staged: set[str] = set()
+        if not spec.modelConfigId:
+            return staged
+        assets_by_id = {a.id: a for a in snapshot.assets}
+        if not any(a.effective_storage.kind == 'linked' for a in snapshot.assets):
+            return staged
+        try:
+            kind = 'agent' if spec.kind == 'text' else spec.kind
+            config = self.configs.resolve(str(spec.modelConfigId), kind, require_running=False)
+            public = ModelConfigPublic.from_service(config, self.availability.effective_input_rules(config))
+            _, refs = current_generation_inputs(snapshot, spec, public.inputRules)
+        except (ContractError, ProjectError, ValueError, KeyError, TypeError):
+            return staged
+        for asset_id in transmitted_assets(refs):
+            asset = assets_by_id.get(asset_id)
+            if asset is not None and asset.effective_storage.kind == 'linked':
+                try:
+                    if self._snapshot_single_linked_asset(project_id, job_id, asset, snapshot=snapshot):
+                        staged.add(str(asset.id))
+                except (ProjectError, OSError):
+                    # Authoritative availability check still runs inside accept().
+                    pass
+        return staged
+
+    def _ensure_linked_input_snapshots_for_job(self, project_id, job, *, already_staged: set[str]) -> None:
+        snapshot = self.projects.snapshot(project_id)
+        assets_by_id = {a.id: a for a in snapshot.assets}
+        for asset_id in transmitted_assets(job.inputSnapshot.references):
+            if str(asset_id) in already_staged:
+                continue
+            asset = assets_by_id.get(asset_id)
+            if asset is not None and asset.effective_storage.kind == 'linked':
+                try:
+                    self._snapshot_single_linked_asset(project_id, job.id, asset, snapshot=snapshot)
+                except (ProjectError, OSError):
+                    pass
+
+    def read_linked_input_snapshot(self, project_id, job, asset_id):
+        try:
+            folder = self._linked_snapshot_dir(job.id)
+            target = gateway().child(folder, f'{asset_id}.bin')
+            if not target.is_file():
+                return None
+            asset = self.assets.get(project_id, asset_id)
+            if gateway().file_identity(target) != (asset.fingerprint, asset.metadata.size):
+                return None
+            metadata = media_record(asset)
+            frozen = next((r for r in job.inputSnapshot.references if str(r.asset.assetId) == str(asset_id)), None)
+            if frozen and frozen.name:
+                metadata['name'] = frozen.name
+            return target.read_bytes(), metadata
+        except (OSError, ProjectError):
+            return None
 
     async def execute(self, command, *, session=None, source='ui', agent_origin=None, consent_job_id=None):
         if command.type in {'pipeline.start', 'pipeline.pause', 'pipeline.resume',

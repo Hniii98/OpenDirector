@@ -375,6 +375,12 @@ class GenerationRuntime(ABC):
                     await save()
                     if task['status'] == 'succeeded':
                         await asyncio.to_thread(cache.clear)
+                    if task['status'] in {'succeeded', 'cancelled'} or (
+                        task['status'] == 'failed' and not task.get('resumeAllowed')
+                    ):
+                        cleanup_snaps = getattr(self, 'cleanup_linked_input_snapshots', None)
+                        if cleanup_snaps is not None:
+                            await asyncio.to_thread(cleanup_snaps, task['id'])
                 except (OSError, ProjectError):
                     pass  # Original task receipt remains available for startup reconciliation.
             MODEL_JOB_CONTEXT.reset(trace_token)

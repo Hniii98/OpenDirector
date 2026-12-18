@@ -24,14 +24,20 @@ def probe(data: bytes, suffix: str, kind: str, *, include_codecs=False, include_
         return probe_file(file, kind, include_codecs=include_codecs, include_container=include_container)
 
 
-def _packet_duration(file: Path) -> float:
+def _protocol_whitelist(target) -> str:
+    if isinstance(target, str) and target.startswith('http://127.0.0.1:'):
+        return 'file,pipe,http,tcp'
+    return 'file,pipe'
+
+
+def _packet_duration(file) -> float:
     """Derive duration from demuxed packet timestamps.
 
     MediaRecorder WebM is written as a live stream and often has no duration in
     its container or stream headers. The packets still carry timestamps, so use
     the last packet end as a bounded fallback instead of rejecting valid media.
     """
-    process = subprocess.run(["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+    process = subprocess.run(["ffprobe", "-v", "error", "-protocol_whitelist", _protocol_whitelist(file),
         "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", str(file)],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, check=True)
     if len(process.stdout) > 8 * 1024 * 1024:
@@ -58,12 +64,12 @@ def _packet_duration(file: Path) -> float:
     return last + 0.001 if last is not None else 0
 
 
-def probe_file(file: Path, kind: str, *, include_container=False, include_codecs=False, verify_packets=False):
-    """Inspect an existing staged file without copying it into memory."""
+def probe_file(file, kind: str, *, include_container=False, include_codecs=False, verify_packets=False):
+    """Inspect an existing staged file or loopback HTTP stream without copying it into memory."""
     require_ffprobe()
     try:
         options = ["-count_packets"] if verify_packets else []
-        process = subprocess.run(["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", *options,
+        process = subprocess.run(["ffprobe", "-v", "error", "-protocol_whitelist", _protocol_whitelist(file), *options,
             "-show_streams", "-show_format", "-of", "json", str(file)], stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT if verify_packets else subprocess.DEVNULL, timeout=15, check=True)
         if len(process.stdout) > 1024 * 1024:

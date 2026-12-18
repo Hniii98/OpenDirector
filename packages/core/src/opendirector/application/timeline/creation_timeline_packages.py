@@ -10,7 +10,6 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
-import struct
 import tempfile
 from uuid import UUID, uuid5
 import zipfile
@@ -26,9 +25,10 @@ from opendirector.domain.creation.timeline_packages import (TimelinePackageManif
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.timeline_errors import timeline_error, timeline_error_message
 from opendirector.domain.rule_facts import TIMELINE_DURATION_EPSILON, TIMELINE_FONT_TOTAL_BYTES
-from opendirector.ports.files import CHUNK_BYTES
+from opendirector.ports.files import CHUNK_BYTES, validate_zip_directory
 from opendirector.ports.gateway import gateway
 from opendirector.installation import default_timeline_font
+from opendirector.media.filenames import MIME_EXTENSIONS as EXTENSIONS
 from opendirector.media.fonts import FONT_MIMES, require_font_characters
 
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
@@ -36,11 +36,6 @@ MAX_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_ENTRIES = 4096
 MAX_JSON_BYTES = 16 * 1024 * 1024
 LICENSE_PATH = 'licenses/NotoSansCJK-OFL.txt'
-EXTENSIONS = {'font/otf': 'otf', 'font/ttf': 'ttf', 'text/plain': 'txt', 'text/markdown': 'md',
-    'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp',
-    'image/heic': 'heic', 'image/heif': 'heif',
-    'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'audio/mp4': 'm4a',
-    'audio/wav': 'wav', 'audio/mpeg': 'mp3', 'audio/flac': 'flac', 'audio/ogg': 'ogg', 'audio/webm': 'webm'}
 
 
 def refs(data):
@@ -142,49 +137,11 @@ class CreationTimelinePackages:
 
     @staticmethod
     def _bounded_directory(path):
-        """Bound central-directory work before ZipFile allocates entry objects.
-
-        Native bundles fit ordinary single-disk EOCD limits. Per-file ZIP64
-        headers emitted by zipfile remain supported; ZIP64 directories and
-        multi-disk archives cannot be needed within our byte/entry budgets.
-        """
-        size = path.stat().st_size
-        with path.open('rb') as stream:
-            stream.seek(max(0, size - 65557))
-            tail = stream.read(65557)
-            offset = tail.rfind(b'PK\x05\x06')
-            if offset < 0 or len(tail) - offset < 22:
-                raise invalid()
-            eocd_position = max(0, size - 65557) + offset
-            # zipfile consults a locator immediately before ordinary EOCD even
-            # when ordinary fields are not ZIP64 sentinels. Reject that override,
-            # including a locator embedded in the final directory entry comment.
-            for distance, signature in ((20, b'PK\x06\x07'), (76, b'PK\x06\x06')):
-                if eocd_position >= distance:
-                    stream.seek(eocd_position - distance)
-                    if stream.read(4) == signature:
-                        raise invalid()
-            _, disk, directory_disk, disk_entries, entries, directory_size, directory_offset, comment_size = struct.unpack_from('<4s4H2LH', tail, offset)
-            if (disk or directory_disk or entries != disk_entries or entries > MAX_ENTRIES
-                    or directory_size > 8 * 1024 * 1024
-                    or directory_offset + directory_size != eocd_position
-                    or len(tail) - offset != 22 + comment_size):
-                raise invalid()
-            stream.seek(directory_offset)
-            remaining, count = directory_size, 0
-            while remaining:
-                header = stream.read(46)
-                if len(header) != 46 or header[:4] != b'PK\x01\x02':
-                    raise invalid()
-                name_size, extra_size, entry_comment_size = struct.unpack_from('<3H', header, 28)
-                record_size = 46 + name_size + extra_size + entry_comment_size
-                count += 1
-                if record_size > remaining or count > MAX_ENTRIES:
-                    raise invalid()
-                stream.seek(record_size - 46, 1)
-                remaining -= record_size
-            if count != entries:
-                raise invalid()
+        """Bound central-directory work before ZipFile allocates entry objects."""
+        try:
+            validate_zip_directory(path, max_entries=MAX_ENTRIES, allow_zip64=False)
+        except zipfile.BadZipFile:
+            raise invalid() from None
 
     def _validate(self, path, folder):
         if path.is_symlink() or path.stat().st_size > MAX_ARCHIVE_BYTES:
