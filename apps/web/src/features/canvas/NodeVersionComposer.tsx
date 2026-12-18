@@ -221,6 +221,7 @@ const MATERIAL_SOURCES = {
   edited: "edited",
   rendered: "rendered",
   imported: "imported",
+  linked: "linked",
 } as const;
 
 function MaterialVersion({ version }: { version: NodeVersion }) {

@@ -68,6 +68,13 @@ import { canvasDotGrid } from "../creationRipples.ts";
 import "../node-reference-ports.css";
 import "../control-theme.css";
 import { CreationAssetList } from "../../library/CreationAssetList.tsx";
+import {
+  DesktopImportChoiceDialog,
+  LinkedArchivePreflightDialog,
+  LinkedReplaceDialog,
+} from "../../library/LinkedMediaDialogs.tsx";
+import { LinkedReadinessDialog } from "../../library/LinkedReadinessDialog.tsx";
+import { useLinkedMediaState } from "../../library/linkedMediaState.ts";
 import { CANVAS_CREATION_TOOLS } from "../../media-tools/creationTools";
 import { EditorModal } from "../../media-tools/EditorModal";
 import { GenerationHistoryPanel } from "../GenerationHistoryPanel";
@@ -225,6 +232,16 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     end,
     endDrag,
     exportDocument,
+    archivePreflight,
+    recheckArchivePreflight,
+    confirmArchivePreflight,
+    cancelArchivePreflight,
+    desktopImportChoiceOpen,
+    setDesktopImportChoiceOpen,
+    chooseCopyImport,
+    generationReadiness,
+    confirmGenerationReadiness,
+    cancelGenerationReadiness,
     fileInput,
     fit,
     flow,
@@ -378,6 +395,21 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     zoom,
     zoomMenu,
   } = rt;
+  const hasLinkedAssetsInProject = Boolean(
+    creationClient(doc.id).snapshot?.assets.some(
+      (asset) => asset.storage?.kind === "linked",
+    ),
+  );
+  const workspaceLinkedMedia = useLinkedMediaState(
+    doc.id,
+    hasLinkedAssetsInProject || Boolean(desktopImportChoiceOpen),
+  );
+  const [replacingLinkedAsset, setReplacingLinkedAsset] = useState<{
+    assetId: string;
+    name: string;
+    availability?: string;
+    recheckArchive?: boolean;
+  } | null>(null);
 
   const [focusVideoLimit, setFocusVideoLimit] = useState(false);
   const canvasEntry = useRef<((ready: boolean) => void) | null>(null);
@@ -2542,6 +2574,94 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           ),
         )}
 
+      {desktopImportChoiceOpen && (
+        <DesktopImportChoiceDialog
+          open
+          onClose={() => setDesktopImportChoiceOpen(false)}
+          onChooseCopy={() => chooseCopyImport()}
+          onChooseLink={() => {
+            void workspaceLinkedMedia
+              .startLinkedImportFromPicker(true)
+              .then(async (started) => {
+                if (started.length > 0) {
+                  notify(
+                    t("linkedMedia.toast.importStarted", {
+                      count: started.length,
+                    }),
+                  );
+                  await creationClient(doc.id).refresh();
+                }
+              })
+              .catch((error) => notify(errorMessage(error)));
+          }}
+        />
+      )}
+      {archivePreflight && (
+        <LinkedArchivePreflightDialog
+          open
+          linkedAssets={archivePreflight.linkedAssets}
+          unavailableAssets={archivePreflight.unavailableAssets}
+          activeImports={archivePreflight.activeImports}
+          totalBytes={archivePreflight.totalBytes}
+          busy={archivePreflight.busy}
+          error={archivePreflight.error}
+          onCancel={cancelArchivePreflight}
+          onRecheck={() => void recheckArchivePreflight()}
+          onRelinkAsset={workspaceLinkedMedia.relinkAssetWithPicker}
+          onRelinkFolder={workspaceLinkedMedia.relinkFolderWithPicker}
+          onReplaceAsset={(assetId, availability) => {
+            const match =
+              archivePreflight.unavailableAssets.find(
+                (a: { assetId: string; name: string }) => a.assetId === assetId,
+              )?.name ??
+              archivePreflight.linkedAssets.find(
+                (a: { assetId: string; name: string }) => a.assetId === assetId,
+              )?.name ??
+              assetId;
+            setReplacingLinkedAsset({
+              assetId,
+              name: match,
+              availability,
+              recheckArchive: true,
+            });
+          }}
+          onConsolidateAndExport={() => void confirmArchivePreflight()}
+        />
+      )}
+      {generationReadiness && (
+        <LinkedReadinessDialog
+          open
+          initialCheck={generationReadiness.checking}
+          projectId={generationReadiness.projectId}
+          assetIds={generationReadiness.assetIds}
+          importIds={generationReadiness.importIds}
+          onRelinkAsset={workspaceLinkedMedia.relinkAssetWithPicker}
+          onRelinkFolder={workspaceLinkedMedia.relinkFolderWithPicker}
+          onReplaceAsset={(assetId, name, availability) =>
+            setReplacingLinkedAsset({ assetId, name, availability })
+          }
+          onRetryImport={workspaceLinkedMedia.retryImport}
+          onCancel={cancelGenerationReadiness}
+          onSubmit={confirmGenerationReadiness}
+        />
+      )}
+      {replacingLinkedAsset && (
+        <LinkedReplaceDialog
+          open
+          assetId={replacingLinkedAsset.assetId}
+          assetName={replacingLinkedAsset.name}
+          allowCurrentSource={replacingLinkedAsset.availability === "changed"}
+          loadPreview={workspaceLinkedMedia.previewReplaceAsset}
+          onExecuteReplace={workspaceLinkedMedia.replaceAsset}
+          onClose={() => setReplacingLinkedAsset(null)}
+          onReplaced={() => {
+            if (replacingLinkedAsset.recheckArchive) {
+              void recheckArchivePreflight();
+            }
+            void workspaceLinkedMedia.refresh(false, false);
+          }}
+        />
+      )}
       {panel === "search" && (
         <CreationAssetList
           key={`assets:${doc.id}`}
@@ -3096,7 +3216,9 @@ export function WorkspaceView({ rt, editingState, editSession }: {
       )}
       {timelineOpen && (
         <TimelineEditor
+          key={JSON.stringify([doc.id, editing.id])}
           node={editing}
+          projectId={doc.id}
           latestNode={doc.nodes.find((node) => node.id === editing.id)}
           readOnly={readOnly}
           onRefreshFromProject={() => {
@@ -3154,7 +3276,8 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           }
           onApply={(timeline) => commitEditorData({ timeline })}
           onExportEditablePackage={async (timeline) => {
-            await commitEditorData({ timeline });
+            if ((await commitEditorData({ timeline })) === false)
+              throw new Error(t("canvas.workspace.error.timelineUnsaved"));
             const session: CreationEditorSession = editorSession.current!;
             const basis = session.projection.basis;
             const item = basis.canvasItems.find(

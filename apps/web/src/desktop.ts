@@ -1,3 +1,19 @@
+export interface DesktopLinkedMediaGrant {
+  grantId: string;
+  projectId: string;
+  rootId: string;
+  scopeKind: "files" | "directory";
+  displayName: string;
+  allowedPaths: string[];
+  expiresAt?: string | null;
+}
+
+export interface DesktopLinkedMediaPickResult {
+  canceled: boolean;
+  grants: DesktopLinkedMediaGrant[];
+  error?: string;
+}
+
 /** Desktop lifecycle signals; business commands stay on the shared API. */
 export interface DesktopBridge {
   videoPlayback?(project: string, asset: string, revision: number): Promise<string | undefined>;
@@ -7,6 +23,14 @@ export interface DesktopBridge {
   updates?: DesktopUpdates;
   setExporting(active: boolean): void;
   onMigrationDone?(callback: () => void): () => void;
+  linkedMedia?: {
+    pickFiles(options: {
+      projectId: string;
+      multi?: boolean;
+      purpose?: "import" | "relink" | "replace";
+    }): Promise<DesktopLinkedMediaPickResult>;
+    pickFolder(options: { projectId: string }): Promise<DesktopLinkedMediaPickResult>;
+  };
 }
 
 export interface UpdateSnapshot {

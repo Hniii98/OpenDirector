@@ -14,8 +14,21 @@ export interface SandboxSafeAssetEntry {
   blob?: Blob;
 }
 
-const LOCAL_MOTION_API_ASSET_RE =
-  /(?:opendirector-asset:\/\/[0-9a-f-]{8,64}\/[0-9a-f-]{8,64}|blob:https?:\/\/[0-9a-zA-Z.:[\]_-]+\/[0-9a-zA-Z_-]{1,128}|\/api\/(?:creation\/projects\/[0-9a-f-]{8,64}\/assets\/[0-9a-f-]{8,64}\/(?:content|browser-image)|library\/items\/[0-9a-f-]{8,64}\/content))(?=$|["'`)\s\\?&#])/gi;
+type MotionSource = Pick<MotionWebDoc, "html" | "css" | "script">;
+
+function projectAssetPattern(id: string) {
+  return `opendirector-asset://(${id})/(${id})|/api/creation/projects/(${id})/assets/(${id})/(?:content|browser-image)`;
+}
+
+const PROJECT_ASSET_RE = new RegExp(projectAssetPattern(/[^/"'\s?#()]+/.source), "gi");
+const LOCAL_MOTION_API_ASSET_RE = new RegExp(
+  "(?:" + [
+    projectAssetPattern("[0-9a-f-]{8,64}"),
+    /blob:https?:\/\/[0-9a-zA-Z.:[\]_-]+\/[0-9a-zA-Z_-]{1,128}/.source,
+    /\/api\/library\/items\/[0-9a-f-]{8,64}\/content/.source,
+  ].join("|") + ")" + /(?=$|["'\x60)>,\s\\?&#])/.source,
+  "gi",
+);
 
 const MAX_CACHED_ASSETS = 160;
 const EMPTY_IFRAME_BLOBS: Readonly<Record<string, Blob>> = Object.freeze({});
@@ -33,29 +46,31 @@ function mayContainSandboxBlockedAssetUrl(text: string | undefined): boolean {
   );
 }
 
+function motionFields(web: MotionSource | null | undefined) {
+  return web ? [web.html, web.css, web.script] : [];
+}
+
+export function* motionProjectAssetIds(web: MotionSource | undefined, projectId: string) {
+  for (const field of motionFields(web)) {
+    if (!field) continue;
+    for (const match of field.matchAll(PROJECT_ASSET_RE)) {
+      if ((match[1] ?? match[3]).toLowerCase() === projectId.toLowerCase())
+        yield match[2] ?? match[4];
+    }
+  }
+}
+
 export function extractMotionApiAssetUrls(
-  web: Pick<MotionWebDoc, "html" | "css" | "script"> | null | undefined,
+  web: MotionSource | null | undefined,
   mediaBindings?: readonly MotionWebMediaBinding[],
 ): string[] {
   const seen = new Set<string>();
   const scan = (text: string | undefined) => {
-    if (!mayContainSandboxBlockedAssetUrl(text)) return;
-    LOCAL_MOTION_API_ASSET_RE.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = LOCAL_MOTION_API_ASSET_RE.exec(text!)) !== null) {
-      seen.add(match[0]);
-    }
+    if (!text || !mayContainSandboxBlockedAssetUrl(text)) return;
+    for (const [url] of text.matchAll(LOCAL_MOTION_API_ASSET_RE)) seen.add(url);
   };
-  if (web) {
-    scan(web.html);
-    scan(web.css);
-    scan(web.script);
-  }
-  if (mediaBindings) {
-    for (const item of mediaBindings) {
-      scan(item.src);
-    }
-  }
+  for (const field of motionFields(web)) scan(field);
+  for (const item of mediaBindings ?? []) scan(item.src);
   return Array.from(seen);
 }
 

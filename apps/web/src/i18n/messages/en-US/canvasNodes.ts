@@ -312,6 +312,7 @@ export const canvasNodes = {
   "canvasNodes.versionComposer.material.edited": "Edited file",
   "canvasNodes.versionComposer.material.rendered": "Rendered output",
   "canvasNodes.versionComposer.material.imported": "Imported file",
+  "canvasNodes.versionComposer.material.linked": "Linked in place",
   "canvasNodes.versionComposer.noRecord":
     "This version has no model generation record.",
   "canvasNodes.version.artifact.last_frame": "Final frame",

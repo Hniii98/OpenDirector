@@ -1,5 +1,6 @@
 import { getEditingState } from "../../../backend/editSession.ts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { evaluateGenerationReadiness } from "../../library/linkedMediaState.ts";
 import { errorMessage, json, storageRequest } from "../../../backend/api.ts";
 import { creationClient, creationPath } from "../../../backend/creationClient.ts";
 import { type GenerationRequest } from "../../../backend/generation.ts";
@@ -669,9 +670,42 @@ export function useWorkspaceGeneration(
     const config = backendModel(settings, backendCatalog.models);
     return presetSkillText(preset, presetImageTitles(settings, sources, config), settings.faceEmphasis === true);
   };
-  const runServiceGeneration = (node: CanvasNode, incoming: CanvasNode[]) => {
+  const generationCheck = useRef<AbortController | null>(null);
+  const [generationReadiness, setGenerationReadiness] = useState<{
+    checking: boolean;
+    controller: AbortController;
+    projectId: string;
+    assetIds: string[];
+    importIds: string[];
+    onConfirm: () => Promise<string[]>;
+  } | null>(null);
+  const cancelGenerationReadiness = () => {
+    generationCheck.current?.abort();
+    generationCheck.current = null;
+    setGenerationReadiness(null);
+  };
+  useLayoutEffect(() => {
+    cancelGenerationReadiness();
+    return () => generationCheck.current?.abort();
+  }, [doc.id, writePaused]);
+  const executeServiceGeneration = (node: CanvasNode, incoming: CanvasNode[]) => {
     const document = historyRef.current.present;
     const assets = submissionAssets();
+    if (node.type === "text") {
+      const plan = textGenerationPlan({
+        document,
+        node,
+        incoming,
+        models: backendCatalog.models,
+        assets,
+      });
+      if (plan.status === "blocked") {
+        notify(plan.message ?? t("canvas.workspace.error.agentUnavailable"));
+        return Promise.resolve<string[]>([]);
+      }
+      return runServiceTask(plan.request, plan.origin, plan.label);
+    }
+
     const plan = serviceGenerationPlan({
       document,
       node,
@@ -698,6 +732,57 @@ export function useWorkspaceGeneration(
         ),
       );
     return Promise.all(runs).then((ids) => ids.flat());
+  };
+  const runServiceGeneration = async (node: CanvasNode, incoming: CanvasNode[]): Promise<string[]> => {
+    if (writePaused || generationCheck.current) return [];
+    const document = historyRef.current.present;
+    const client = creationClient(document.id);
+    const controller = new AbortController();
+    const currentInputs = () => {
+      const current = historyRef.current.present;
+      return mounted.current && !controller.signal.aborted && current.id === document.id &&
+        getEditingState(document.id)?.mode !== "preview" &&
+        !lockedNodeIds(current.nodes).has(node.id) &&
+        sameJsonValue(current.nodes.find(item => item.id === node.id)?.data, node.data) &&
+        sameJsonValue(incomingNodes(current, node.id), incoming);
+    };
+    try {
+      const check = evaluateGenerationReadiness({
+        target: node,
+        incoming,
+        projectAssets: client.snapshot?.assets,
+        checkReadiness: (assetIds, importIds) => {
+          generationCheck.current = controller;
+          setGenerationReadiness({
+            projectId: document.id, assetIds, importIds, checking: true, controller,
+            onConfirm: () => currentInputs() ? runServiceGeneration(node, incoming) : Promise.resolve([]),
+          });
+          return client.checkLinkedReadiness(assetIds, importIds);
+        },
+      });
+      if (!check) return await executeServiceGeneration(node, incoming);
+      const gate = await check;
+      if (!currentInputs()) {
+        if (generationCheck.current === controller) cancelGenerationReadiness();
+        return [];
+      }
+      if (!gate.ready) {
+        setGenerationReadiness(pending => pending?.controller === controller
+          ? { ...pending, checking: false } : pending);
+        return [];
+      }
+      if (generationCheck.current === controller) {
+        generationCheck.current = null;
+        setGenerationReadiness(null);
+      }
+      return await executeServiceGeneration(node, incoming);
+    } catch (error) {
+      if (controller.signal.aborted) return [];
+      if (generationCheck.current === controller) cancelGenerationReadiness();
+      if (mounted.current && historyRef.current.present.id === document.id)
+        notify(errorMessage(error));
+      return [];
+    }
   };
   const cancelServiceRuns = (nodeId: string) => {
     for (const job of jobs)
@@ -752,30 +837,9 @@ export function useWorkspaceGeneration(
       return none;
     if (!node) return none;
     const incoming = incomingNodes(current, nodeId);
-    if (node.type === "text") {
-      const plan = textGenerationPlan({
-        document: current,
-        node,
-        incoming,
-        models: backendCatalog.models,
-        assets: submissionAssets(),
-      });
-      if (plan.status === "blocked") {
-        notify(plan.message ?? t("canvas.workspace.error.agentUnavailable"));
-        return none;
-      }
-      return runServiceTask(plan.request, plan.origin, plan.label);
-    }
-
+    if (node.type === "text") return runServiceGeneration(node, incoming);
     const settings = getNodeGenerationSettings(node, backendCatalog.models);
-    if (settings.modelConfigId) {
-      try {
-        return runServiceGeneration(node, incoming);
-      } catch (error) {
-        notify(errorMessage(error));
-      }
-      return none;
-    }
+    if (settings.modelConfigId) return runServiceGeneration(node, incoming);
     notify(t("canvas.workspace.error.noGenerationModel"));
     return none;
   };
@@ -1015,6 +1079,15 @@ export function useWorkspaceGeneration(
   rt.placementRetryAfter = placementRetryAfter;
   rt.submissionAssets = submissionAssets;
   rt.runServiceGeneration = runServiceGeneration;
+  rt.generationReadiness = generationReadiness;
+  rt.confirmGenerationReadiness = () => {
+    const pending = generationReadiness;
+    if (!pending || pending.checking || generationCheck.current !== pending.controller) return;
+    generationCheck.current = null;
+    setGenerationReadiness(null);
+    void pending.onConfirm();
+  };
+  rt.cancelGenerationReadiness = cancelGenerationReadiness;
   rt.cancelServiceRuns = cancelServiceRuns;
   rt.prepareGeneration = prepareGeneration;
   rt.runGroupWorkflow = runGroupWorkflow;

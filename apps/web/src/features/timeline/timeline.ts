@@ -1,3 +1,4 @@
+import { buildFormalTimelineSnapshot, hasUnresolvedStagedReferences } from "./linkedTimelineDraft.ts";
 import {
   copyResource,
   copyTimeline,
@@ -358,7 +359,10 @@ export function timelineHasTextResources(timeline: TimelineData): boolean {
   return Boolean(timeline.fonts?.length || timeline.overlays?.length);
 }
 
-export function exportTimeline(timeline: TimelineData, title: string): string {
+export function exportTimeline(draft: TimelineData, title: string): string {
+  const { formal: timeline } = buildFormalTimelineSnapshot(draft);
+  if (hasUnresolvedStagedReferences(timeline))
+    throw new Error(tNow("linkedMedia.timeline.unresolvedExport"));
   checked(timeline);
   return JSON.stringify(
     {

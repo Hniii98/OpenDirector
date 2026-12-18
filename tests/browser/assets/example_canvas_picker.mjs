@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import catalog from "../../../apps/api/src/opendirector_api/example-canvases.json" with { type: "json" };
-import { buildCanvasArchive } from "../../../apps/web/src/features/library/canvasArchive.ts";
+import { buildCanvasArchiveFixture } from "../../web/assets/canvasArchiveFixture.ts";
 import { createDocument, createNode } from "../../../apps/web/src/features/providers/model.ts";
 import { createZip } from "../../../apps/web/src/features/library/zipArchive.ts";
 
@@ -38,7 +38,7 @@ const document = {
     createNode("text", { x: 420, y: 120 }, { title: "备注", text: "另一个节点" }),
   ],
 };
-const archive = await buildCanvasArchive(document, {
+const archive = await buildCanvasArchiveFixture(document, {
   read: async () => {
     throw new Error("the fixture has no media");
   },

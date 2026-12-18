@@ -107,6 +107,7 @@ one), a catalog preset used as a prompt skill, or the
 /** A retained media snapshot. nodeId records provenance, not ownership of the source. */
 export interface CanvasResource {
   assetId?: string;
+  stagedImportId?: string;
   id: string;
   kind: "image" | "video" | "audio" | "text" | "file";
   title: string;
@@ -254,7 +255,9 @@ export interface CanvasNodeData extends Record<string, unknown> {
       | "upload"
       | "manual"
       | "agent_written"
-      | "imported";
+      | "imported"
+      | "linked";
+    importedFrom?: "generated" | "edited";
     jobId?: string;
     inputFingerprint?: string;
     editorDocumentId?: string;

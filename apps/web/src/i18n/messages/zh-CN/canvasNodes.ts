@@ -297,6 +297,7 @@ export const canvasNodes = {
   "canvasNodes.versionComposer.material.edited": "编辑文件",
   "canvasNodes.versionComposer.material.rendered": "渲染输出",
   "canvasNodes.versionComposer.material.imported": "导入文件",
+  "canvasNodes.versionComposer.material.linked": "原位链接",
   "canvasNodes.versionComposer.noRecord": "此版本没有模型生成记录。",
   "canvasNodes.version.artifact.last_frame": "尾帧",
 } as const;

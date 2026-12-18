@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setActiveLocale } from "../../../apps/web/src/i18n/messages.ts";
 import {
-  buildCanvasArchive,
   readCanvasArchive,
 } from "../../../apps/web/src/features/library/canvasArchive.ts";
+import { buildCanvasArchiveFixture } from "../assets/canvasArchiveFixture.ts";
 import { generationDefaults } from "../../../apps/web/src/features/canvas/generationCatalog.ts";
 import {
   beginTransaction,
@@ -594,7 +594,7 @@ test("placed nodes, connections, and history survive a canvas archive round trip
   });
   const moved = document.nodes.find((node) => node.id === target.id);
   assert.deepEqual(moved?.position, { x: 480, y: 40 });
-  const archive = await buildCanvasArchive(document, {
+  const archive = await buildCanvasArchiveFixture(document, {
     now: new Date("2026-11-06T00:00:00.000Z"),
   });
   const imported = await readCanvasArchive(archive.blob);

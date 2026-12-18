@@ -33,6 +33,8 @@ test("extractMotionApiAssetUrls discovers deduplicated sandbox-blocked asset URL
     { id: "b3", kind: "video", title: "Iframe Null Blob", src: "blob:null/f8066d7e-4e8a-4afb-95c0-e971e6755f67" },
   ];
 
+  const unquoted = "opendirector-asset://eee8a766-1c2b-438e-a998-f8c67738a632/d5d27d8f-2867-579b-9116-22aa87b6037c";
+  assert.deepEqual(extractMotionApiAssetUrls({ ...web, html: "<img src=" + unquoted + ">", css: "", script: "" }, []), [unquoted]);
   const urls = extractMotionApiAssetUrls(web, bindings);
   assert.deepEqual(urls, [projUrl, projBrowserImgUrl, libUrl, parentBlobUrl]);
 });

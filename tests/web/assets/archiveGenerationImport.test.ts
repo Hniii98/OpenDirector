@@ -12,6 +12,8 @@ import type {
   ObjectVersion,
   ProjectSnapshot,
 } from "../../../apps/web/src/contracts/generated.ts";
+import { readCanvasArchive, type ArchiveMedia } from "../../../apps/web/src/features/library/canvasArchive.ts";
+import { buildCanvasArchiveFixture } from "./canvasArchiveFixture.ts";
 import type { CanvasDocument } from "../../../apps/web/src/features/providers/model.ts";
 
 /** An empty project that an archive is about to be imported into. */
@@ -448,3 +450,70 @@ test("a dubbing result exposes only the subtitles it asked for", async () => {
   assert.equal(legacy.data.subtitleSrc, undefined);
   assert.equal(legacy.data.subtitleLanguage, undefined);
 });
+
+for (const host of [false, true]) {
+  for (const generatedFirst of [false, true]) {
+    test("same bytes retain distinct upload and generated origins, host=" + host + ", generatedFirst=" + generatedFirst, async () => {
+      const { client, snapshot } = emptyProject();
+      client.assetForSource = CreationClient.prototype.assetForSource.bind(client);
+      const projection = new CreationProjection(client);
+      projection.baseline = await projection.read();
+      projection.basis = snapshot;
+      const doc = archiveDocument("generation", client.id);
+      const plain = archiveDocument("asset", client.id).nodes[0]!;
+      if (generatedFirst) doc.nodes.push(plain);
+      else doc.nodes.unshift(plain);
+      const src = host ? "urn:uuid:" + crypto.randomUUID() : plain.data.src!;
+      for (const node of doc.nodes) node.data.src = src;
+      const media: ArchiveMedia | undefined = host ? {
+        preparationId: crypto.randomUUID(),
+        entries: new Map([[src, { path: "assets/hero.png", kind: "image" }]]),
+      } : undefined;
+      const calls: string[] = [];
+      const register = (origin?: string) => {
+        calls.push(origin ?? "upload");
+        const asset = snapshot.assets.find(a => a.kind === "image" && a.provenance.source === (origin ?? "upload"))!;
+        return { assetId: asset.id, kind: asset.kind, revision: asset.revision, fingerprint: asset.fingerprint };
+      };
+      client.importBlob = async (_blob, _name, _kind, _handle, origin) => register(origin);
+      client.importArchiveEntry = async (_id, _path, _kind, _handle, origin) => register(origin);
+      const { operations } = await projection.prepare(doc, media);
+      await projection.prepare(doc, media);
+      assert.deepEqual(calls.sort(), ["generated", "upload"]);
+      const shown = operations.flatMap(op => op.type === "canvas.show" ? [op.payload.item.binding] : []);
+      const material = shown.find(binding => binding?.role === "material");
+      const generation = shown.find(binding => binding?.role === "generation");
+      assert.ok(material?.role === "material" && generation?.role === "generation");
+      assert.notEqual(material.objectRef.assetId, generation.materialOverride?.assetId);
+    });
+  }
+}
+
+for (const origin of ["generated", "edited"] as const) {
+  test("re-export preserves imported " + origin + " generation binding without inventing a job", async () => {
+    const { client, snapshot } = emptyProject();
+    const fixture = JSON.parse(readFileSync(new URL("../../fixtures/creation-project.json", import.meta.url), "utf8"));
+    const item = fixture.canvasItems.find((i: { binding: { role: string } }) => i.binding.role === "generation");
+    const asset = fixture.assets.find((a: { kind: string }) => a.kind === "image");
+    // The destination project has no copy of this source project's asset.
+    asset.id = crypto.randomUUID();
+    asset.provenance = { source: "imported", importedFrom: origin };
+    item.binding.materialOverride = { assetId: asset.id, kind: asset.kind, revision: asset.revision, fingerprint: asset.fingerprint };
+    const spec = fixture.generationSpecs.find((s: { id: string }) => s.id === item.binding.objectRef.id);
+    client.install({ ...snapshot, assets: [asset], canvasItems: [item], generationSpecs: [{ ...spec, currentResultId: null }] });
+    const first = await new CreationProjection(client).read();
+    assert.equal(first.nodes[0]?.data.generationProvenance?.importedFrom, origin);
+    const { blob } = await buildCanvasArchiveFixture(first, { read: async () => new Blob(["bytes"], { type: "image/png" }) });
+    const second = await readCanvasArchive(blob);
+    const target = emptyProject();
+    const projection = new CreationProjection(target.client);
+    projection.baseline = await projection.read();
+    projection.basis = target.snapshot;
+    await projection.save(second.document);
+    assert.equal(target.uploaded[0]?.importedFrom, origin);
+    const show = target.batches[0]!.operations.find(op => op.type === "canvas.show");
+    assert.ok(show?.type === "canvas.show" && show.payload.item.binding?.role === "generation");
+    assert.equal(first.nodes[0]!.data.generationProvenance?.source, "imported");
+    assert.equal(first.nodes[0]!.data.generationProvenance?.jobId, undefined);
+  });
+}

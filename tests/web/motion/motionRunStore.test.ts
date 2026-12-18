@@ -615,7 +615,8 @@ test("motion canvas boundary, archive/clipboard URL rewriting, uncommitted edits
   const { sameNodeData, nodeResources, motionError } = await import("../../../apps/web/src/features/canvas/dataBoundary.ts");
   const { applyCommand } = await import("../../../apps/web/src/features/providers/model.ts");
   const { captureClipboardMedia, transferClipboardMedia } = await import("../../../apps/web/src/features/canvas/clipboardMedia.ts");
-  const { buildCanvasArchive, readCanvasArchive } = await import("../../../apps/web/src/features/library/canvasArchive.ts");
+  const { buildCanvasArchiveFixture } = await import("../assets/canvasArchiveFixture.ts");
+  const { readCanvasArchive } = await import("../../../apps/web/src/features/library/canvasArchive.ts");
   const { localizeToolSummary } = await import("../../../apps/web/src/features/motion/motionPresets.ts");
   const { translate } = await import("../../../apps/web/src/i18n/messages.ts");
 
@@ -729,7 +730,7 @@ test("motion canvas boundary, archive/clipboard URL rewriting, uncommitted edits
     false,
   );
 
-  const archived = await buildCanvasArchive(
+  const archived = await buildCanvasArchiveFixture(
     {
       version: 1,
       id: "doc-arch",

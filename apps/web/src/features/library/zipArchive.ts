@@ -1,6 +1,5 @@
 /** Minimal ZIP reader/writer for project archives: UTF-8 names, stored or
- * deflated entries, no ZIP64. Media bytes are already compressed by their
- * codec, so only text entries ask for deflate. */
+ * deflated entries. Large .canvas packages are streamed by the Host. */
 
 import { tNow } from "../../i18n/messages.ts";
 
@@ -129,22 +128,119 @@ export async function createZip(
 }
 
 /** Raw inflate. Archives are only read in browsers that can decompress. */
-async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
+async function inflateRaw(data: Uint8Array, expectedSize: number): Promise<Uint8Array> {
   if (typeof DecompressionStream === "undefined")
     throw new Error(tNow("errors.zip.unsupportedExtract"));
   try {
     const stream = new Blob([data as BlobPart])
       .stream()
       .pipeThrough(new DecompressionStream("deflate-raw"));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      length += value.length;
+      if (length > expectedSize) {
+        await reader.cancel();
+        throw new Error(tNow("errors.zip.damaged"));
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return bytes;
   } catch {
     throw new Error(tNow("errors.zip.damaged"));
   }
 }
 
 const END_SIGNATURE = 0x06054b50;
+const ZIP64_END_SIGNATURE = 0x06064b50;
+const ZIP64_LOCATOR_SIGNATURE = 0x07064b50;
+const ZIP64_EXTRA_ID = 0x0001;
 const CENTRAL_SIGNATURE = 0x02014b50;
 const LOCAL_SIGNATURE = 0x04034b50;
+
+function readUint64AsSafeNumber(view: DataView, offset: number): number {
+  const low = view.getUint32(offset, true);
+  const high = view.getUint32(offset + 4, true);
+  const value = high * 0x1_0000_0000 + low;
+  if (!Number.isSafeInteger(value)) throw new Error(tNow("errors.zip.zip64"));
+  return value;
+}
+
+function findEnd(view: DataView) {
+  let end = -1;
+  // The end record sits after the central directory; its comment is at most 64 KB.
+  for (
+    let index = view.byteLength - 22;
+    index >= Math.max(0, view.byteLength - 65557);
+    index--
+  )
+    if (view.getUint32(index, true) === END_SIGNATURE &&
+        index + 22 + view.getUint16(index + 20, true) === view.byteLength) {
+      end = index;
+      break;
+    }
+  if (end < 0) throw new Error(tNow("errors.zip.notCanvas"));
+  return end;
+}
+
+function nextEntry(view: DataView, offset: number) {
+  if (offset + 46 > view.byteLength || view.getUint32(offset, true) !== CENTRAL_SIGNATURE)
+    throw new Error(tNow("errors.zip.directoryDamaged"));
+  const next = offset + 46 + view.getUint16(offset + 28, true) +
+    view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true);
+  if (next > view.byteLength) throw new Error(tNow("errors.zip.directoryRange"));
+  return next;
+}
+
+// Inline imports also hold decompressed bytes, base64 and the resulting document.
+// Inspect the directory before any inflation, including highly compressed small ZIPs.
+const INLINE_LIMIT = 64 * 1024 * 1024;
+export async function needsStreamingZip(file: Blob): Promise<boolean> {
+  if (file.size > INLINE_LIMIT) return true;
+  const tail = new DataView(await file.slice(-65557).arrayBuffer());
+  const end = findEnd(tail);
+  const count = tail.getUint16(end + 10, true);
+  const size = tail.getUint32(end + 12, true);
+  const start = tail.getUint32(end + 16, true);
+  if (count === 0xffff || size === MAX_ARCHIVE_BYTES || start === MAX_ARCHIVE_BYTES ||
+      (end >= 20 && tail.getUint32(end - 20, true) === ZIP64_LOCATOR_SIGNATURE))
+    return true;
+  if (start + size > file.size - tail.byteLength + end)
+    throw new Error(tNow("errors.zip.directoryRange"));
+  const directory = new DataView(await file.slice(start, start + size).arrayBuffer());
+  const decoder = new TextDecoder();
+  let total = 0;
+  let offset = 0;
+  for (let i = 0; i < count; i++) {
+    const next = nextEntry(directory, offset);
+    // Checksums alone cannot validate media. Use the same Host probe before
+    // switching projects for small media packages as for streaming imports.
+    const nameLength = directory.getUint16(offset + 28, true);
+    const name = decoder.decode(new Uint8Array(directory.buffer, offset + 46, nameLength));
+    if (name.startsWith("assets/")) return true;
+    const method = directory.getUint16(offset + 10, true);
+    const packed = directory.getUint32(offset + 20, true);
+    const plain = directory.getUint32(offset + 24, true);
+    total += plain;
+    if (total > INLINE_LIMIT || directory.getUint16(offset + 6, true) >= 45 ||
+        packed === MAX_ARCHIVE_BYTES || directory.getUint32(offset + 42, true) === MAX_ARCHIVE_BYTES ||
+        (method === DEFLATED && typeof DecompressionStream === "undefined")) return true;
+    if (method === STORED && packed !== plain)
+      throw new Error(tNow("errors.zip.entryDamaged"));
+    offset = next;
+  }
+  if (offset !== size) throw new Error(tNow("errors.zip.directoryDamaged"));
+  return false;
+}
 
 /** Reads every file of an archive, verifying its checksum as it goes. */
 export async function readZip(
@@ -160,45 +256,86 @@ export async function readZip(
         );
   if (bytes.length < 22) throw new Error(tNow("errors.zip.notCanvas"));
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let end = -1;
-  // The end record sits after the central directory; its comment is at most 64 KB.
-  for (
-    let index = bytes.length - 22;
-    index >= Math.max(0, bytes.length - 65557);
-    index--
-  )
-    if (view.getUint32(index, true) === END_SIGNATURE) {
-      end = index;
-      break;
-    }
-  if (end < 0) throw new Error(tNow("errors.zip.notCanvas"));
-  const count = view.getUint16(end + 10, true);
-  const size = view.getUint32(end + 12, true);
-  const start = view.getUint32(end + 16, true);
+  const end = findEnd(view);
+  let count = view.getUint16(end + 10, true);
+  let size = view.getUint32(end + 12, true);
+  let start = view.getUint32(end + 16, true);
+  if (
+    count === 0xffff ||
+    size === MAX_ARCHIVE_BYTES ||
+    start === MAX_ARCHIVE_BYTES
+  ) {
+    const locatorOffset = end - 20;
+    if (
+      locatorOffset < 0 ||
+      view.getUint32(locatorOffset, true) !== ZIP64_LOCATOR_SIGNATURE
+    )
+      throw new Error(tNow("errors.zip.zip64"));
+    const eocd64Offset = readUint64AsSafeNumber(view, locatorOffset + 8);
+    if (
+      eocd64Offset + 56 > locatorOffset ||
+      view.getUint32(eocd64Offset, true) !== ZIP64_END_SIGNATURE
+    )
+      throw new Error(tNow("errors.zip.zip64"));
+    count = readUint64AsSafeNumber(view, eocd64Offset + 32);
+    size = readUint64AsSafeNumber(view, eocd64Offset + 40);
+    start = readUint64AsSafeNumber(view, eocd64Offset + 48);
+  }
   if (start + size > bytes.length) throw new Error(tNow("errors.zip.directoryRange"));
   const files = new Map<string, Uint8Array>();
   let offset = start;
   for (let index = 0; index < count; index++) {
-    if (
-      offset + 46 > bytes.length ||
-      view.getUint32(offset, true) !== CENTRAL_SIGNATURE
-    )
-      throw new Error(tNow("errors.zip.directoryDamaged"));
+    const next = nextEntry(view, offset);
     const flags = view.getUint16(offset + 8, true);
     const method = view.getUint16(offset + 10, true);
     const checksum = view.getUint32(offset + 16, true);
-    const compressedSize = view.getUint32(offset + 20, true);
-    const plainSize = view.getUint32(offset + 24, true);
+    let compressedSize = view.getUint32(offset + 20, true);
+    let plainSize = view.getUint32(offset + 24, true);
     const nameLength = view.getUint16(offset + 28, true);
     const extraLength = view.getUint16(offset + 30, true);
-    const commentLength = view.getUint16(offset + 32, true);
-    const local = view.getUint32(offset + 42, true);
+    let local = view.getUint32(offset + 42, true);
     const name = new TextDecoder().decode(
       bytes.subarray(offset + 46, offset + 46 + nameLength),
     );
+    if (files.has(name) || /[\\:\x00]/.test(name) || name.replace(/\/$/, "").split("/").some((part) => !part || part === "." || part === ".."))
+      throw new Error(tNow("errors.zip.path", { path: name }));
     if (flags & 0x0001) throw new Error(tNow("errors.zip.encrypted", { name }));
-    if (compressedSize === MAX_ARCHIVE_BYTES || plainSize === MAX_ARCHIVE_BYTES)
-      throw new Error(tNow("errors.zip.zip64"));
+    if (
+      compressedSize === MAX_ARCHIVE_BYTES ||
+      plainSize === MAX_ARCHIVE_BYTES ||
+      local === MAX_ARCHIVE_BYTES
+    ) {
+      let extraCursor = offset + 46 + nameLength;
+      const extraEnd = extraCursor + extraLength;
+      let resolvedZip64 = false;
+      while (extraCursor + 4 <= extraEnd && extraEnd <= bytes.length) {
+        const headerId = view.getUint16(extraCursor, true);
+        const dataSize = view.getUint16(extraCursor + 2, true);
+        const fieldStart = extraCursor + 4;
+        if (fieldStart + dataSize > extraEnd) break;
+        if (headerId === ZIP64_EXTRA_ID) {
+          let cursor = fieldStart;
+          if (plainSize === MAX_ARCHIVE_BYTES) {
+            if (cursor + 8 > fieldStart + dataSize) throw new Error(tNow("errors.zip.zip64"));
+            plainSize = readUint64AsSafeNumber(view, cursor);
+            cursor += 8;
+          }
+          if (compressedSize === MAX_ARCHIVE_BYTES) {
+            if (cursor + 8 > fieldStart + dataSize) throw new Error(tNow("errors.zip.zip64"));
+            compressedSize = readUint64AsSafeNumber(view, cursor);
+            cursor += 8;
+          }
+          if (local === MAX_ARCHIVE_BYTES) {
+            if (cursor + 8 > fieldStart + dataSize) throw new Error(tNow("errors.zip.zip64"));
+            local = readUint64AsSafeNumber(view, cursor);
+          }
+          resolvedZip64 = true;
+          break;
+        }
+        extraCursor = fieldStart + dataSize;
+      }
+      if (!resolvedZip64) throw new Error(tNow("errors.zip.zip64"));
+    }
     if (
       local + 30 > bytes.length ||
       view.getUint32(local, true) !== LOCAL_SIGNATURE
@@ -216,14 +353,14 @@ export async function readZip(
       method === STORED
         ? raw
         : method === DEFLATED
-          ? await inflateRaw(raw)
+          ? await inflateRaw(raw, plainSize)
           : (() => {
               throw new Error(tNow("errors.zip.unsupportedMethod", { method }));
             })();
     if (data.length !== plainSize || crc32(data) !== checksum)
       throw new Error(tNow("errors.zip.checksum", { name }));
     files.set(name, data);
-    offset += 46 + nameLength + extraLength + commentLength;
+    offset = next;
   }
   return files;
 }

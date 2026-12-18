@@ -1,5 +1,6 @@
 /** React Flow is a projection. These adapters translate typed editor/media
  * values; no browser URL is ever put into the authoritative project. */
+import { timelineResourceIdentity, type ArchiveMedia } from "../features/library/canvasArchive.ts";
 import { dataUrlToBlob } from "../features/library/downloadAssets.ts";
 import type {
   Asset,
@@ -186,8 +187,12 @@ export class CreationProjection {
     /** Archive provenance: the backend records an imported source instead of
      * treating the upload as a plain user file. */
     importedFrom?: "generated" | "edited";
-  }) {
-    const existing = resource.src && this.client.assetForSource(resource.src);
+  }, archive?: ArchiveMedia) {
+    const entry = resource.src ? archive?.entries.get(resource.src) : undefined;
+    if (entry && entry.kind !== resource.kind)
+      throw new Error(tNow("errors.archive.integrity"));
+    if (entry?.ref && !resource.fresh && !resource.identity) return entry.ref;
+    const existing = !entry && resource.src && this.client.assetForSource(resource.src);
     if (existing && !resource.fresh) return assetReference(existing);
     const retainedId = resource.assetId ?? resource.id;
     const retained =
@@ -199,13 +204,20 @@ export class CreationProjection {
       return assetReference(retained);
     // The archive source only widens the key when set: `editorData` seeds this
     // cache with `::<kind>:<src>`, so the plain form must stay byte-identical.
-    const base = `${resource.identity ?? ""}:${resource.previous?.assetId ?? ""}:${resource.kind}:${resource.motionRenderJobId ?? resource.src ?? resource.text ?? ""}`;
+    const base = `${resource.identity ?? ""}:${resource.previous?.assetId ?? ""}:${resource.kind}:${(entry ? resource.src : resource.motionRenderJobId) ?? resource.src ?? resource.text ?? ""}`;
     const key = resource.importedFrom
       ? `${base}:${resource.importedFrom}`
       : base;
     let pending = this.imported.get(key);
     if (!pending) {
       pending = (async () => {
+        if (entry && archive) {
+          const handle = this.importHandles.get(key) ?? crypto.randomUUID();
+          this.importHandles.set(key, handle);
+          return this.client.importArchiveEntry(
+            archive.preparationId, entry.path, resource.kind, handle, resource.importedFrom,
+          );
+        }
         if (resource.motionRenderJobId) {
           const name = /\.mp4$/i.test(resource.title)
             ? resource.title
@@ -226,8 +238,8 @@ export class CreationProjection {
           );
         if (!resource.src) throw new Error(tNow("errors.backend.mediaEmpty"));
         let blob: Blob;
-        if (existing) blob = await this.client.blob(existing.id);
-        else if (/^data:/i.test(resource.src)) blob = dataUrlToBlob(resource.src);
+        if (/^data:/i.test(resource.src)) blob = dataUrlToBlob(resource.src);
+        else if (existing) blob = await this.client.blob(existing.id);
         else {
           const response = await fetch(resource.src);
           if (!response.ok)
@@ -254,7 +266,8 @@ export class CreationProjection {
       this.imported.set(key, pending);
     }
     const imported = await pending;
-    if (resource.src && !resource.identity)
+    if (entry && !resource.identity) entry.ref = imported;
+    else if (resource.src && !resource.identity)
       this.client.rememberSource(resource.src, imported.assetId);
     return imported;
   }
@@ -265,6 +278,7 @@ export class CreationProjection {
   private archiveSource(node: CanvasNode): "generated" | "edited" | undefined {
     const evidence = node.data.generationProvenance;
     if (!evidence) return undefined;
+    if (evidence.source === "imported") return evidence.importedFrom;
     if (evidence.source === "generated") return "generated";
     if (evidence.source === "edited" || evidence.source === "rendered")
       return "edited";
@@ -307,6 +321,7 @@ export class CreationProjection {
     view: import("../features/providers/model.ts").TimelineTextSourceView,
     kind: "file" | "text",
     fallbackIdentity: string,
+    archive?: ArchiveMedia,
   ): Promise<AssetRef> {
     if (!view.src) throw new Error(tNow("errors.backend.mediaEmpty"));
     const current = this.client.assetForSource(view.src);
@@ -323,17 +338,7 @@ export class CreationProjection {
     }
     // URLs identify bytes, not logical sources: equal-byte font slots from
     // different original assets must remain independently editable resources.
-    const original = view.asset;
-    const identity =
-      view.importIdentity ??
-      (original
-        ? `asset:${original.kind}:${original.assetId}:${original.revision}:${original.fingerprint}`
-        : fallbackIdentity);
-    const input = JSON.stringify([kind, view.mimeType, view.src]);
-    const known = this.timelineImportSources.get(identity);
-    if (known !== undefined && known !== input)
-      throw new Error(tNow("errors.archive.identityConflict"));
-    this.timelineImportSources.set(identity, input);
+    const identity = timelineResourceIdentity(view, kind, fallbackIdentity, this.timelineImportSources);
     // A cross-project or newly imported View must register its actual bytes.
     return this.importResource({
       identity,
@@ -342,7 +347,7 @@ export class CreationProjection {
       src: view.src,
       kind,
       fileBytes: true,
-    });
+    }, archive);
   }
 
   async timelineData(doc: EditorDocument): Promise<TimelineData> {
@@ -765,6 +770,7 @@ export class CreationProjection {
           const evidence = asset.provenance;
           node.data.generationProvenance = {
             source: evidence.source,
+            ...(evidence.importedFrom ? { importedFrom: evidence.importedFrom } : {}),
             ...(evidence.jobId ? { jobId: evidence.jobId } : {}),
             ...(evidence.inputFingerprint
               ? { inputFingerprint: evidence.inputFingerprint }
@@ -1263,6 +1269,7 @@ export class CreationProjection {
     edges: CanvasDocument["edges"] = [],
     nodes: readonly CanvasNode[] = [],
     materializedAssets?: ReadonlyMap<string, AssetRef>,
+    archive?: ArchiveMedia,
   ): Promise<EditorDocumentInput> {
     // A link the domain already recorded is retained: the source may have moved
     // on since, and the snapshot deliberately keeps the original relation.
@@ -1295,7 +1302,7 @@ export class CreationProjection {
         ? pendingSourceAsset
         : liveSourceAsset
           ? assetReference(liveSourceAsset)
-          : await this.importResource(resource);
+          : await this.importResource(resource, archive);
       const connection = {
         id: edge.id,
         sourceId: edge.source,
@@ -1322,7 +1329,7 @@ export class CreationProjection {
       revision: current?.revision ?? 1,
       inputConnections,
     };
-    const ref = (resource: CanvasResource) => this.importResource(resource);
+    const ref = (resource: CanvasResource) => this.importResource(resource, archive);
     switch (kind) {
       case "character_workshop": {
         const data = node.data.workshop ?? {
@@ -1394,6 +1401,8 @@ export class CreationProjection {
         const task = node.data.taskDraft!;
         const sources = task.sourceNodeIds.map((id) => {
           const source = nodes.find((item) => item.id === id);
+          const staged = source?.data.src && archive?.entries.get(source.data.src)?.ref;
+          if (staged) return staged;
           const asset =
             source?.data.src && this.client.assetForSource(source.data.src);
           if (!asset) throw new Error(tNow("errors.backend.toolSourceMissing"));
@@ -1420,7 +1429,7 @@ export class CreationProjection {
                         kind: "image",
                         title: tNow("errors.backend.toolSelectionFile"),
                         src: selection.maskDataUrl,
-                      })
+                      }, archive)
                     : null,
                 }
               : null,
@@ -1473,6 +1482,7 @@ export class CreationProjection {
                         font,
                         "file",
                         `font:${node.id}:${font.id}`,
+                        archive,
                       ),
                     })),
                   ),
@@ -1494,6 +1504,7 @@ export class CreationProjection {
                             source,
                             "text",
                             `source:${node.id}:${overlay.id}`,
+                            archive,
                           )
                         : null,
                     })),
@@ -1522,6 +1533,26 @@ export class CreationProjection {
         return { ...common, kind, data: node.data.stack! };
       case "motion": {
         const data = node.data.motion!;
+        const inputs = await Promise.all((data.inputs ?? []).map(async (entry) => ({
+          id: entry.id,
+          title: entry.resource.title,
+          asset: slotAssets.get(entry.id) ?? (await ref(entry.resource)),
+        })));
+        const web = data.web && copyMotionWebDoc(data.web);
+        if (web && archive) {
+          // Resolve only placeholders inserted by the reader, including media
+          // embedded in the Web document without a matching input slot.
+          for (const [src, entry] of archive.entries) {
+            if (!web.html.includes(src) && !web.css.includes(src) && !web.script?.includes(src)) continue;
+            const asset = entry.ref ?? await this.importResource({
+              src, title: entry.path, kind: entry.kind, fileBytes: true,
+            }, archive);
+            const target = assetSource(this.client.id, asset.assetId);
+            web.html = web.html.replaceAll(src, target);
+            web.css = web.css.replaceAll(src, target);
+            if (web.script) web.script = web.script.replaceAll(src, target);
+          }
+        }
         return {
           ...common,
           kind,
@@ -1531,19 +1562,8 @@ export class CreationProjection {
             fps: data.fps,
             duration: data.duration,
             presetId: data.presetId ?? null,
-            ...(data.web ? { web: copyMotionWebDoc(data.web) } : {}),
-            ...(data.inputs?.length
-              ? {
-                  inputs: await Promise.all(
-                    data.inputs.map(async (entry) => ({
-                      id: entry.id,
-                      title: entry.resource.title,
-                      asset:
-                        slotAssets.get(entry.id) ?? (await ref(entry.resource)),
-                    })),
-                  ),
-                }
-              : {}),
+            ...(web ? { web } : {}),
+            ...(inputs.length ? { inputs } : {}),
             ...(data.audioVolume !== undefined && data.audioVolume !== 1
               ? { audioVolume: data.audioVolume }
               : {}),
@@ -1575,7 +1595,7 @@ export class CreationProjection {
                           data.palette.name ??
                           tNow("errors.backend.paletteSourceTitle"),
                         src: data.palette.sourceImageUri,
-                      })
+                      }, archive)
                     : null,
                 }
               : null,
@@ -1600,7 +1620,7 @@ export class CreationProjection {
               kind: "image",
               src: crop.src,
               title: node.data.title,
-            }),
+            }, archive),
             options: crop.options,
             width: crop.width,
             height: crop.height,
@@ -1631,7 +1651,7 @@ export class CreationProjection {
                           kind: "image",
                           src: layer.content.src,
                           title: layer.name,
-                        }),
+                        }, archive),
                       }
                     : layer.content,
               })),
@@ -1647,7 +1667,7 @@ export class CreationProjection {
   /** Compare the edited view to the view it was based on, then send explicit
    * operations with that basis' versions. Server events never silently grant a
    * stale form permission to overwrite newer business fields. */
-  async prepare(document: CanvasDocument) {
+  async prepare(document: CanvasDocument, archive?: ArchiveMedia) {
     if (!this.baseline || document.id !== this.client.id)
       throw new Error(tNow("errors.backend.openUnifiedProject"));
     const basis = this.basis;
@@ -1792,8 +1812,12 @@ export class CreationProjection {
                 // existing item's new picture (a crop or layer edit output, a
                 // replaced file) is an ordinary upload, and marking it as
                 // imported makes the backend reject the edit.
+                // An archive can store identical bytes once for both an upload
+                // and a generation. Use the provenance-aware import key here.
+                fresh: !item && !!node.data.src &&
+                  (archive?.entries.has(node.data.src) || /^data:/i.test(node.data.src)),
                 importedFrom: item ? undefined : this.archiveSource(node),
-              });
+              }, archive);
           if (layerEdit && source) {
             editedOutputs.set(node.id, {
               source: assetReference(source),
@@ -1911,6 +1935,7 @@ export class CreationProjection {
           document.edges,
           [...document.nodes, ...(document.hiddenNodes ?? [])],
           materializedAssets,
+          archive,
         );
         if (!current)
           operations.push({
@@ -2044,6 +2069,8 @@ export class CreationProjection {
             current,
             [],
             [...document.nodes, ...(document.hiddenNodes ?? [])],
+            materializedAssets,
+            archive,
           );
           if (current) expect("editor_document", current);
           if (item) expect("canvas_item", item);
@@ -2445,7 +2472,7 @@ export class CreationProjection {
   }
 
   viewError = "";
-  async save(document: CanvasDocument, options: { saveView?: boolean } = {}) {
+  async save(document: CanvasDocument, options: { saveView?: boolean; archive?: ArchiveMedia } = {}) {
     // Run inside the caller's save queue, after any pending acknowledgement.
     // A no-op must not advance the editing basis to unseen server changes.
     const unchanged =
@@ -2462,7 +2489,7 @@ export class CreationProjection {
       if (options.saveView !== false) await this.saveView(document);
       return false;
     }
-    const { operations, versions } = await this.prepare(document);
+    const { operations, versions } = await this.prepare(document, options.archive);
     let expected = versions;
     let committedCursor: number | undefined;
     for (let attempt = 0; ; attempt++) {

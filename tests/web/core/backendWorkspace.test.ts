@@ -12,6 +12,7 @@ import {
   cleanupUnreadableWorkspaceProjects,
   createWorkspaceProject,
   initializeWorkspace,
+  importWorkspaceDocument,
   openExampleWorkspaceProject,
   openWorkspaceProject,
   primeRoutedWorkspace,
@@ -743,5 +744,94 @@ for (const mode of ["edit", "preview"] as const) {
       client.close();
       globalThis.fetch = plain;
     }
+  });
+}
+
+
+test("archive import goes through the workspace lease, naming, save and readback only after switching", async (t) => {
+  const { performCanvasArchiveImport } = await import(
+    "../../../apps/web/src/features/canvas/workspace/workspaceArchiveTransfer.ts"
+  );
+  const { buildCanvasArchiveFixture } = await import("../assets/canvasArchiveFixture.ts");
+  const f = fixture(t);
+  const archive = (await buildCanvasArchiveFixture(createDocument("Existing"))).blob;
+  const original = await createWorkspaceProject("Existing", crypto.randomUUID());
+  await openWorkspaceProject(original);
+  const count = () => f.calls.filter((call) => call.body?.type === "project.create").length;
+  for (const action of ["busy", "save failed", "ok"]) {
+    const result = performCanvasArchiveImport({
+      archive, importWorkspaceDocument,
+      switchDocument: async (load) => {
+        assert.equal(count(), 1);
+        if (action === "busy") return false;
+        if (action === "save failed") throw new Error(action);
+        const doc = await load();
+        assert.equal(doc.title, "Existing (2)");
+        assert.notEqual(doc.id, original.id);
+        assert.equal(activeBackendProjectId(), doc.id);
+        assert.deepEqual(f.documents.get(doc.id), doc);
+        return true;
+      },
+    });
+    if (action === "save failed") await assert.rejects(result, /save failed/);
+    else assert.equal((await result).switched, action === "ok");
+    assert.equal(count(), action === "ok" ? 2 : 1);
+    assert.ok(f.projects.has(original.id));
+  }
+});
+
+for (const failure of ["lost create response", "open", "save", "readback"]) {
+  test("an import keeps a single recoverable target after " + failure, async (t) => {
+    const f = fixture(t);
+    const original = await createWorkspaceProject("Original", crypto.randomUUID());
+    await openWorkspaceProject(original);
+    const io = globalThis.fetch;
+    let receipt: Response | undefined;
+    let receiptPath: string | undefined;
+    globalThis.fetch = async (url, init) => {
+      if (receipt && url === receiptPath) return receipt;
+      const response = await io(url, init);
+      if (failure === "lost create response" && String(url).endsWith("/commands")) {
+        const command = JSON.parse(String(init?.body));
+        assert.equal(command.type, "project.create");
+        receipt = response;
+        receiptPath = "/api/creation/projects/" + command.projectId + "/receipts/" + command.commandId;
+        throw new TypeError("lost response");
+      }
+      return response;
+    };
+    const open = CreationProjection.prototype.open;
+    const save = CreationProjection.prototype.save;
+    let reads = 0;
+    CreationProjection.prototype.open = async function () {
+      if (this.client.id !== original.id) {
+        reads++;
+        if (failure === "open" || (failure === "readback" && reads === 2))
+          throw new Error("injected " + failure);
+      }
+      return open.call(this);
+    };
+    CreationProjection.prototype.save = async function (document, options) {
+      if (failure === "save") throw new Error("injected save");
+      return save.call(this, document, options);
+    };
+    const doc = createDocument("Imported");
+    doc.nodes = [createNode("text", { x: 1, y: 2 }, { text: "edit" })];
+    const result = importWorkspaceDocument(doc);
+    if (failure === "lost create response") {
+      assert.equal((await result).nodes[0]!.data.text, "edit");
+      assert.ok(receipt?.bodyUsed);
+    } else {
+      await assert.rejects(result, (error: Error) => {
+        const target = [...f.projects.keys()].find((id) => id !== original.id)!;
+        return error.message.includes(target) && error.message.includes("injected " + failure);
+      });
+    }
+    assert.equal(f.projects.size, 2);
+    assert.ok(f.projects.has(original.id));
+    const target = [...f.projects.keys()].find((id) => id !== original.id)!;
+    const saved = failure === "readback" || failure === "lost create response";
+    assert.equal(f.documents.get(target)!.nodes.length, saved ? 1 : 0);
+    assert.equal(f.calls.filter((call) => call.body?.type === "project.create").length, 2);
   });
 }

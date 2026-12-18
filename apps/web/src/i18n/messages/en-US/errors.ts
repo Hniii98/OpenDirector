@@ -3,6 +3,11 @@ export const errors = {
   "errors.rules.referenceDuration": "Each reference video or audio clip must be {minimum}–{maximum} seconds. The total for each media type cannot exceed {maximum} seconds.",
   "errors.rules.imageQualityUnsupported": "The selected model does not support this image quality. Choose Auto or another model.",
   "errors.generationFailure.policy": "The provider rejected the prompt or reference images under its content policy. Adjust the input before generating again.",
+  "errors.archive.createTarget": "Could not confirm creation of “{name}” ({id}). Check the project list before retrying. {error}",
+  "errors.archive.openTarget": "Created “{name}” ({id}) but could not open it. {error}",
+  "errors.archive.saveTarget": "Created “{name}” ({id}). Check its media and canvas before retrying the import. {error}",
+  "errors.archive.readTarget": "Saved “{name}” ({id}) but could not reload it. Reopen that project. {error}",
+  "errors.archive.registerMedia": "Could not register the archive media. {error}",
   "errors.archive.identityConflict":
     "One logical timeline resource refers to conflicting files or metadata.",
   "errors.archive.textResourceMissing":

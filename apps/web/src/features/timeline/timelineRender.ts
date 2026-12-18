@@ -3,6 +3,7 @@ import {
   AudioBufferSink,
   BlobSource,
   CanvasSink,
+  CustomSource,
   Input,
   ALL_FORMATS,
 } from "mediabunny";
@@ -21,7 +22,8 @@ import {
   drawTimelineText,
   type TimelineFontSession,
 } from "./timelineTextRenderer.ts";
-import { fetchMediaSource } from "../../backend/creationClient.ts";
+import { parseAssetSource } from "../../backend/assetSource.ts";
+import { creationClient, fetchMediaSource } from "../../backend/creationClient.ts";
 
 /** Source trims, speed, offset, mute and volume share the editor's timeline semantics. */
 export async function renderTimelineMp4(
@@ -118,18 +120,51 @@ export async function renderTimelineMp4(
       }
       let input = inputs.get(resource.src);
       if (!input) {
-        const response = await fetchMediaSource(resource.src, { signal });
-        if (!response.ok)
-          throw new Error(
-            tNow("errors.render.readFailed", {
-              title: resource.title,
-              status: response.status,
-            }),
+        const parsed = parseAssetSource(resource.src);
+        const client = parsed ? creationClient(parsed.projectId) : undefined;
+        const asset = parsed
+          ? client?.snapshot?.assets.find((item) => item.id === parsed.assetId)
+          : undefined;
+        if (parsed && client && asset?.storage?.kind === "linked") {
+          const readSession = await client.createReadSession(
+            parsed.assetId,
+            undefined,
+            signal,
           );
-        input = new Input({
-          source: new BlobSource(await response.blob()),
-          formats: ALL_FORMATS,
-        });
+          input = new Input({
+            source: new CustomSource({
+              getSize: () => readSession.size,
+              read: async (start, end) =>
+                new Uint8Array(
+                  await client.readSessionRange(
+                    readSession.sessionId,
+                    start,
+                    end,
+                    signal,
+                  ),
+                ),
+              dispose: () => {
+                void client
+                  .deleteReadSession(readSession.sessionId)
+                  .catch(() => {});
+              },
+            }),
+            formats: ALL_FORMATS,
+          });
+        } else {
+          const response = await fetchMediaSource(resource.src, { signal });
+          if (!response.ok)
+            throw new Error(
+              tNow("errors.render.readFailed", {
+                title: resource.title,
+                status: response.status,
+              }),
+            );
+          input = new Input({
+            source: new BlobSource(await response.blob()),
+            formats: ALL_FORMATS,
+          });
+        }
         inputs.set(resource.src, input);
       }
       if (resource.kind === "video") {

@@ -20,6 +20,7 @@ import { editors } from "./editors.ts";
 import { errors } from "./errors.ts";
 import { generation } from "./generation.ts";
 import { library } from "./library.ts";
+import { linkedMedia } from "./linkedMedia.ts";
 import { models } from "./models.ts";
 import { motion } from "./motion.ts";
 import { settings } from "./settings.ts";
@@ -52,6 +53,7 @@ export const enUS: Record<keyof ZhCatalog, MessageEntry> = {
   ...timeline,
   ...motion,
   ...library,
+  ...linkedMedia,
   ...assistant,
   ...models,
   ...api,

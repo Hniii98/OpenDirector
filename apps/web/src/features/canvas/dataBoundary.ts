@@ -89,10 +89,14 @@ export function isGenerationProvenance(
       "manual",
       "agent_written",
       "imported",
+      "linked",
     ].includes(String(value.source))
   )
     return false;
   return (
+    (value.importedFrom === undefined ||
+      (value.source === "imported" &&
+        (value.importedFrom === "generated" || value.importedFrom === "edited"))) &&
     optionalString(value.jobId) &&
     optionalString(value.inputFingerprint) &&
     optionalString(value.editorDocumentId) &&
@@ -255,6 +259,7 @@ export function copyResource(value: CanvasResource): CanvasResource {
     title: value.title,
     ...(value.text !== undefined ? { text: value.text } : {}),
     ...(value.assetId !== undefined ? { assetId: value.assetId } : {}),
+    ...(value.stagedImportId !== undefined ? { stagedImportId: value.stagedImportId } : {}),
     ...(value.byteSize !== undefined ? { byteSize: value.byteSize } : {}),
     ...(value.src !== undefined ? { src: value.src } : {}),
     ...(value.mimeType !== undefined ? { mimeType: value.mimeType } : {}),
@@ -994,6 +999,15 @@ export function parseNodeData(
   return { ok: true, value: result };
 }
 
+export function subjectResources(subject?: SubjectData): CanvasResource[] {
+  if (!subject) return [];
+  return [
+    subject.main,
+    ...(subject.auxiliaries ?? []),
+    subject.voice,
+  ].filter(Boolean) as CanvasResource[];
+}
+
 export function nodeResources(data: CanvasNodeData): CanvasResource[] {
   return [
     ...(data.timeline ? timelineImportedAssets(data.timeline) : []),
@@ -1022,13 +1036,7 @@ export function nodeResources(data: CanvasNodeData): CanvasResource[] {
     ...(data.timeline?.tracks.flatMap((track) =>
       track.clips.map((clip) => clip.resource),
     ) ?? []),
-    ...(data.subject
-      ? ([
-          data.subject.main,
-          ...data.subject.auxiliaries,
-          data.subject.voice,
-        ].filter(Boolean) as CanvasResource[])
-      : []),
+    ...subjectResources(data.subject),
     ...(data.motion?.inputs?.map((entry) => entry.resource) ?? []),
   ];
 }

@@ -1,9 +1,10 @@
+import type { ArchiveMedia } from "../features/library/canvasArchive.ts";
 import { type CanvasDocument } from "../features/providers/model.ts";
 import type {
   CommandReceipt,
   ProjectSnapshot,
 } from "../contracts/generated.ts";
-import { ApiError, json, request } from "./api.ts";
+import { ApiError, errorMessage, json, request } from "./api.ts";
 import {
   CreationCommandError,
   creationClient,
@@ -126,7 +127,7 @@ export async function openWorkspaceProject(project: Pick<WorkspaceProject, "id">
 
 export async function saveWorkspaceDocument(
   document: CanvasDocument,
-  options: { saveView?: boolean } = {},
+  options: { saveView?: boolean; archive?: ArchiveMedia } = {},
 ) {
   const reconciled = await workspaceProjection(document.id).save(
     document,
@@ -149,16 +150,26 @@ export async function createWorkspaceProject(name: string, id: string, defaultNa
 async function populateWorkspaceProject(
   project: WorkspaceProject,
   document: CanvasDocument,
+  archive?: ArchiveMedia,
 ) {
-  await openWorkspaceProject(project);
-  const imported = { ...document, id: project.id, title: project.name };
-  await saveWorkspaceDocument(imported);
-  // Render registered assets through their project previews after importing originals.
-  return readWorkspaceDocument(project);
+  let stage: "errors.archive.openTarget" | "errors.archive.saveTarget" | "errors.archive.readTarget" = "errors.archive.openTarget";
+  try {
+    await openWorkspaceProject(project);
+    const imported = { ...document, id: project.id, title: project.name };
+    stage = "errors.archive.saveTarget";
+    await saveWorkspaceDocument(imported, { archive });
+    stage = "errors.archive.readTarget";
+    // Render registered assets through their project previews after importing originals.
+    return await readWorkspaceDocument(project);
+  } catch (error) {
+    throw new Error(tNow(stage, {
+      name: project.name, id: project.id, error: errorMessage(error),
+    }), { cause: error });
+  }
 }
 
 /** JSON imports become independent filesystem projects. */
-export async function importWorkspaceDocument(document: CanvasDocument) {
+export async function importWorkspaceDocument(document: CanvasDocument, archive?: ArchiveMedia) {
   const { projects } = await listWorkspaceProjects();
   const occupied = new Set(
     projects.map((project) => project.name.toLocaleLowerCase()),
@@ -172,8 +183,14 @@ export async function importWorkspaceDocument(document: CanvasDocument) {
   let name = base,
     suffix = 2;
   while (occupied.has(name.toLocaleLowerCase())) name = `${base} (${suffix++})`;
-  const project = await createWorkspaceProject(name, crypto.randomUUID());
-  return populateWorkspaceProject(project, document);
+  const id = crypto.randomUUID();
+  const project = await createWorkspaceProject(name, id).catch((error) => {
+    invalidateWorkspaceProjects();
+    throw new Error(tNow("errors.archive.createTarget", {
+      name, id, error: errorMessage(error),
+    }), { cause: error });
+  });
+  return populateWorkspaceProject(project, document, archive);
 }
 
 const exampleOpenings = new Map<string, Promise<CanvasDocument>>();

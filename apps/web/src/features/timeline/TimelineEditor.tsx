@@ -2,6 +2,7 @@ import { RULE_FACTS } from "../../contracts/ruleFacts.generated.ts";
 import {
   useEffect,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent,
@@ -41,6 +42,7 @@ import {
   trimTimelineClip,
   importTimeline,
   removeTimelineAsset,
+  retainTimelineAsset,
   snapTimelineTime,
   timelineRulerStep,
   timelineLibraryResources,
@@ -62,9 +64,24 @@ import { mediaBlobDataUrl } from "../media-tools/localMediaRuntime";
 import { exportTimelineFcpxml, exportTimelinePackage } from "./timelineExport";
 import type { LinkedMediaResult } from "../canvas/linkedResults";
 import { AssetMedia } from "../library/useAssetMedia.tsx";
-import { fetchMediaSource } from "../../backend/creationClient.ts";
+import { linkedImportSource } from "../../backend/assetSource.ts";
+import { creationClient, fetchMediaSource } from "../../backend/creationClient.ts";
+import {
+  DesktopImportChoiceDialog,
+  LinkedReplaceDialog,
+} from "../library/LinkedMediaDialogs.tsx";
+import { useLinkedMediaState } from "../library/linkedMediaState.ts";
+import { LinkedReadinessDialog } from "../library/LinkedReadinessDialog.tsx";
+import {
+  collectTimelineDependencies,
+  prepareTimelineSubmission,
+  resolveStagedImportInTimeline,
+  resolveStagedImportInTimelineHistory,
+  resolveTimelineProjectId,
+} from "./linkedTimelineDraft.ts";
 
 export interface TimelineEditorProps {
+  projectId?: string;
   node: CanvasNode;
   readOnly?: boolean;
   resources?: CanvasResource[];
@@ -108,6 +125,7 @@ interface ClipDrag {
 }
 
 export function TimelineEditor({
+  projectId: explicitProjectId,
   node,
   readOnly = false,
   resources = [],
@@ -481,7 +499,7 @@ export function TimelineEditor({
     operation: (current: TimelineData) => TimelineData,
     gesture?: string,
   ) => {
-    if (readOnly) return;
+    if (readOnly || checking.current) return;
     try {
       const next = operation(timelineRef.current);
       const invalid = timelineError(next);
@@ -833,78 +851,10 @@ export function TimelineEditor({
     setPosition(Math.max(0, Math.min(duration, time)));
   };
   const exportXml = () => {
-    if (!textInputValid || gestureActive.current) return;
-    try {
-      const text = exportTimelineFcpxml(timelineRef.current, node.data.title);
-      downloadFile(
-        new Blob([text], { type: "application/xml" }),
-        `${node.data.title || "timeline"}.fcpxml`,
-      );
-      setError("");
-    } catch (error) {
-      setError(
-        error instanceof Error
-          ? error.message
-          : t("timeline.error.xmlExportFailed"),
-      );
-    }
+    void submitTimeline("exportXml");
   };
-  const exportPackage = async () => {
-    if (!textInputValid || gestureActive.current) return;
-    const controller = beginLoad(),
-      snapshot = copyTimeline(timelineRef.current);
-    setPlaying(false);
-    setPackageProgress(0);
-    try {
-      const blob = await exportTimelinePackage(
-        snapshot,
-        node.data.title,
-        controller.signal,
-        (value) => {
-          if (ownsLoad(controller)) setPackageProgress(value);
-        },
-        onReadMediaResource,
-      );
-      if (ownsLoad(controller))
-        downloadFile(blob, `${node.data.title || "timeline"}.fcpxml.zip`);
-    } catch (error) {
-      if (ownsLoad(controller))
-        setError(
-          error instanceof Error
-            ? error.message
-            : t("timeline.error.packFailed"),
-        );
-    } finally {
-      if (active.current && loading.current === controller) {
-        setBusy(false);
-        setPackageProgress(null);
-      }
-    }
-  };
-  const exportEditablePackage = async () => {
-    if (
-      !onExportEditablePackage ||
-      busy ||
-      !textInputValid ||
-      gestureActive.current
-    )
-      return;
-    setBusy(true);
-    setError("");
-    setPlaying(false);
-    try {
-      const snapshot = copyTimeline(timelineRef.current);
-      const blob = await onExportEditablePackage(snapshot);
-      baselineTimeline.current = timelineRef.current;
-      baselineSignature.current = JSON.stringify(timelineRef.current);
-      downloadFile(blob, `${node.data.title || "timeline"}.timeline.zip`);
-    } catch (reason) {
-      setError(
-        reason instanceof Error ? reason.message : t("timeline.package.failed"),
-      );
-    } finally {
-      if (active.current) setBusy(false);
-    }
+  const exportPackage = () => {
+    void submitTimeline("exportZip");
   };
   const runNativeImport = async () => {
     const pending = nativePending.current;
@@ -1003,6 +953,7 @@ export function TimelineEditor({
     return callback;
   };
   const historyStep = (direction: "undo" | "redo") => {
+    if (readOnly || busy || checking.current) return;
     const source =
         direction === "undo" ? history.current.past : history.current.future,
       next = source.pop();
@@ -1046,48 +997,196 @@ export function TimelineEditor({
       if (ownsLoad(controller)) setBusy(false);
     }
   };
+  type Submission = "apply" | "render" | "exportPackage" | "exportXml" | "exportZip";
+  const [pendingReadiness, setPendingReadiness] = useState<{
+    action: Submission;
+    controller: AbortController;
+    assetIds: string[];
+    importIds: string[];
+  } | null>(null);
+  const [replacingAsset, setReplacingAsset] = useState<{
+    assetId: string;
+    name: string;
+    availability?: string;
+  } | null>(null);
+  // Reuse the editor's load ownership. Cancelling a wait never cancels hashing.
+  const checking = useRef<AbortController | null>(null);
+  const cancelCheck = () => {
+    const controller = checking.current;
+    if (!controller) return;
+    checking.current = null;
+    controller.abort();
+    setPendingReadiness(null);
+    if (loading.current === controller) {
+      loading.current = null;
+      setBusy(false);
+    }
+  };
+  const [importChoiceOpen, setImportChoiceOpen] = useState(false);
+  const timelineProjectId = useMemo(
+    () =>
+      resolveTimelineProjectId(
+        explicitProjectId,
+        timeline,
+        resources,
+        projectResources,
+      ),
+    [explicitProjectId, projectResources, resources, timeline],
+  );
+  useLayoutEffect(() => {
+    cancelCheck();
+  }, [timelineProjectId, node.id, initialSignature, latestSignature, readOnly, node.locked, latestNode?.locked]);
+  useLayoutEffect(() => () => loading.current?.abort(), []);
+  const linkedMedia = useLinkedMediaState(
+    timelineProjectId,
+    Boolean(timelineProjectId),
+  );
+  const resolveImports = (imports: { importId: string; assetId: string }[]) => {
+    if (!timelineProjectId || !imports.length) return;
+    let updatedTimeline = timelineRef.current;
+    let changed = false;
+    for (const imp of imports) {
+      const next = resolveStagedImportInTimeline(
+        updatedTimeline,
+        imp.importId,
+        imp.assetId,
+        timelineProjectId,
+      );
+      if (next !== updatedTimeline) {
+        updatedTimeline = next;
+        changed = true;
+      }
+      history.current.past = resolveStagedImportInTimelineHistory(
+        history.current.past,
+        imp.importId,
+        imp.assetId,
+        timelineProjectId,
+      );
+      history.current.future = resolveStagedImportInTimelineHistory(
+        history.current.future,
+        imp.importId,
+        imp.assetId,
+        timelineProjectId,
+      );
+    }
+    if (changed) {
+      timelineRef.current = updatedTimeline;
+      setTimeline(updatedTimeline);
+      refreshHistory((v) => v + 1);
+    }
+  };
+  useEffect(() => {
+    if (!busy) resolveImports(linkedMedia.imports.flatMap(imp =>
+      imp.projectId === timelineProjectId && imp.status === "registered" && imp.assetId
+        ? [{ importId: imp.importId, assetId: imp.assetId }] : [],
+    ));
+  }, [busy, linkedMedia.imports, timelineProjectId]);
   const saveTimeline = async (snapshot: TimelineData) => {
     if ((await onApply(snapshot)) === false)
       throw new Error(t("timeline.error.notApplied"));
   };
-  const applyTimeline = async () => {
-    if (busy || !textInputValid || gestureActive.current) return;
-    setBusy(true);
-    setError("");
-    try {
-      await saveTimeline(copyTimeline(timelineRef.current));
-      onClose();
-    } catch (reason) {
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : t("timeline.error.saveFailed"),
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
   const renderedPublisher = useRef<
     ((result: LinkedMediaResult) => Promise<boolean>) | null
   >(null);
-  const renderVideo = async () => {
-    if (!textInputValid || gestureActive.current) return;
-    const controller = beginLoad(),
-      snapshot = copyTimeline(timelineRef.current);
+  const submitTimeline = async (action: Submission, resume?: AbortController) => {
+    if (resume ? checking.current !== resume || !ownsLoad(resume) : busy || checking.current) return;
+    const mutating = action === "apply" || action === "render" || action === "exportPackage";
+    if ((mutating && (readOnly || node.locked || latestNode?.locked)) || !textInputValid || gestureActive.current) return;
+    if (action === "exportPackage" && !onExportEditablePackage) return;
+    const controller = beginLoad();
+    checking.current = controller;
+    setPendingReadiness(null);
     setPlaying(false);
-    setRendered(null);
-    setInserted(false);
-    setDownloadStarted(false);
-    setRenderProgress(0);
+    let waiting = false;
     try {
+      const result = await prepareTimelineSubmission({
+        timeline: copyTimeline(timelineRef.current),
+        projectId: timelineProjectId,
+        projectAssets: timelineProjectId
+          ? creationClient(timelineProjectId).snapshot?.assets
+          : undefined,
+        isStale: () => !ownsLoad(controller),
+        checkReadiness: (assetIds, importIds) =>
+          creationClient(timelineProjectId!).checkLinkedReadiness(assetIds, importIds),
+      });
+      if (!ownsLoad(controller) || result.status === "cancelled") return;
+      resolveImports(result.resolvedImports);
+      if (result.status === "blocked") {
+        if (!timelineProjectId || (!result.assetIds.length && !result.importIds.length))
+          throw new Error(t("linkedMedia.timeline.unresolvedExport"));
+        waiting = true;
+        setPendingReadiness({
+          action, controller, assetIds: result.assetIds, importIds: result.importIds,
+        });
+        return;
+      }
+      checking.current = null;
+      const formal = result.formalSnapshot;
+      if (action === "exportXml") {
+        const text = exportTimelineFcpxml(formal, node.data.title);
+        downloadFile(
+          new Blob([text], { type: "application/xml" }),
+          `${node.data.title || "timeline"}.fcpxml`,
+        );
+        setError("");
+        return;
+      }
+      if (action === "exportZip") {
+        const deps = collectTimelineDependencies(formal);
+        const snapAssets = timelineProjectId
+          ? creationClient(timelineProjectId).snapshot?.assets ?? []
+          : [];
+        const assetSizes = new Map(snapAssets.map((a) => [a.id, a.metadata.size]));
+        let totalKnownBytes = 0;
+        for (const aid of deps.assetIds) {
+          const sz = assetSizes.get(aid) ?? 0;
+          if (sz > 0xffffffff) throw new Error(t("linkedMedia.timeline.zipTooLarge"));
+          totalKnownBytes += sz;
+        }
+        if (totalKnownBytes > 0xffffffff) {
+          throw new Error(t("linkedMedia.timeline.zipTooLarge"));
+        }
+        setPackageProgress(0);
+        const blob = await exportTimelinePackage(
+          formal,
+          node.data.title,
+          controller.signal,
+          (value) => {
+            if (ownsLoad(controller)) setPackageProgress(value);
+          },
+          onReadMediaResource,
+        );
+        if (ownsLoad(controller))
+          downloadFile(blob, `${node.data.title || "timeline"}.fcpxml.zip`);
+        return;
+      }
+      if (action === "apply") {
+        if (result.sessionOnlyImportIds.length)
+          throw new Error(t("linkedMedia.timeline.unresolvedStagedOnClose"));
+        await saveTimeline(formal);
+        if (ownsLoad(controller)) onClose();
+        return;
+      }
+      if (action === "exportPackage") {
+        const blob = await onExportEditablePackage!(formal);
+        if (!ownsLoad(controller)) return;
+        baselineTimeline.current = formal;
+        baselineSignature.current = JSON.stringify(formal);
+        downloadFile(blob, `${node.data.title || "timeline"}.timeline.zip`);
+        return;
+      }
+      setRendered(null);
+      setInserted(false);
+      setDownloadStarted(false);
+      setRenderProgress(0);
       const publish = onPrepareRender
-        ? await onPrepareRender(snapshot)
-        : (await saveTimeline(snapshot),
+        ? await onPrepareRender(formal)
+        : (await saveTimeline(formal),
           async (result: LinkedMediaResult) => onRender(result));
       controller.signal.throwIfAborted();
       const { renderTimelineMp4 } = await import("./timelineRender");
       const blob = await renderTimelineMp4(
-        snapshot,
+        formal,
         controller.signal,
         (value) => {
           if (ownsLoad(controller)) setRenderProgress(value);
@@ -1099,15 +1198,18 @@ export function TimelineEditor({
       }
     } catch (reason) {
       if (ownsLoad(controller))
-        setError(
-          reason instanceof Error
-            ? reason.message
-            : t("timeline.error.videoExportFailed"),
-        );
+        setError(reason instanceof Error ? reason.message : t(
+          action === "apply" ? "timeline.error.saveFailed" :
+          action === "exportPackage" ? "timeline.package.failed" :
+          action === "exportXml" ? "timeline.error.xmlExportFailed" :
+          action === "exportZip" ? "timeline.error.packFailed" : "timeline.error.videoExportFailed",
+        ));
     } finally {
-      if (active.current && loading.current === controller) {
+      if (!waiting && active.current && loading.current === controller) {
+        checking.current = null;
         setBusy(false);
         setRenderProgress(null);
+        setPackageProgress(null);
       }
     }
   };
@@ -1217,6 +1319,10 @@ export function TimelineEditor({
                 as="img"
                 src={currentVisual.clip.resource.src}
                 alt={currentVisual.clip.resource.title}
+                onResolveError={(message) => {
+                  setPlaying(false);
+                  setError(message || t("timeline.player.videoError"));
+                }}
               />
             ) : (
               <AssetMedia
@@ -1233,6 +1339,10 @@ export function TimelineEditor({
                     currentVisual.start,
                   )
                 }
+                onResolveError={(message) => {
+                  setPlaying(false);
+                  setError(message || t("timeline.player.videoError"));
+                }}
                 onError={() => {
                   setPlaying(false);
                   setError(t("timeline.player.videoError"));
@@ -1274,6 +1384,10 @@ export function TimelineEditor({
                   segment.start,
                 )
               }
+              onResolveError={(message) => {
+                setPlaying(false);
+                setError(message || t("timeline.player.audioError"));
+              }}
               onError={() => {
                 setPlaying(false);
                 setError(t("timeline.player.audioError"));
@@ -1352,8 +1466,8 @@ export function TimelineEditor({
       subtitle={t("timeline.header.subtitle")}
       className="cw-timeline-dialog cw-editing-theme"
       maximizable
-      onClose={onClose}
-      onApply={() => void applyTimeline()}
+      onClose={() => { cancelCheck(); onClose(); }}
+      onApply={() => void submitTimeline("apply")}
       disabled={readOnly || busy || node.locked || !textInputValid || gesturePending}
       error={error}
       actions={
@@ -1382,8 +1496,8 @@ export function TimelineEditor({
           )}
           {onExportEditablePackage && (
             <button
-              disabled={busy || !textInputValid || gesturePending}
-              onClick={() => void exportEditablePackage()}
+              disabled={busy || node.locked || latestNode?.locked || !textInputValid || gesturePending}
+              onClick={() => void submitTimeline("exportPackage")}
             >
               {t("timeline.package.export")}
             </button>
@@ -1413,8 +1527,8 @@ export function TimelineEditor({
             {t("timeline.action.exportZip")}
           </button>
           <button
-            disabled={busy || !duration || !textInputValid || gesturePending}
-            onClick={() => void renderVideo()}
+            disabled={busy || node.locked || latestNode?.locked || !duration || !textInputValid || gesturePending}
+            onClick={() => void submitTimeline("render")}
           >
             {t("timeline.action.renderMp4")}
           </button>
@@ -1440,6 +1554,13 @@ export function TimelineEditor({
         <p className="cw-domain-note" role="status">
           {t("timeline.text.changed")}
         </p>
+      )}
+      {busy && checking.current && !pendingReadiness && (
+        <div className="cw-render-status" role="status">
+          <progress />
+          <span>{t("linkedMedia.readiness.verifyingHint")}</span>
+          <button onClick={cancelCheck}>{t("common.cancel")}</button>
+        </div>
       )}
       {packageProgress !== null && (
         <div className="cw-render-status" role="status">
@@ -1493,6 +1614,7 @@ export function TimelineEditor({
       )}
       <fieldset
         className="cw-editor-work"
+        inert={busy}
         disabled={busy}
         onKeyDown={(event) => {
           if (event.key === "Escape" && panelDrag.current) {
@@ -1581,7 +1703,13 @@ export function TimelineEditor({
                 <h3>{t("timeline.library.title")}</h3>
                 <button
                   disabled={busy}
-                  onClick={() => fileInput.current?.click()}
+                  onClick={() => {
+                    if (timelineProjectId && window.opendirectorDesktop?.linkedMedia) {
+                      setImportChoiceOpen(true);
+                    } else {
+                      fileInput.current?.click();
+                    }
+                  }}
                 >
                   <CanvasIcon name="upload" size={14} />
                   {t("timeline.library.import")}
@@ -2322,6 +2450,84 @@ export function TimelineEditor({
           }}
         />
       </fieldset>
+      {importChoiceOpen && timelineProjectId ? (
+        <DesktopImportChoiceDialog
+          open
+          onClose={() => setImportChoiceOpen(false)}
+          onChooseCopy={() => fileInput.current?.click()}
+          onChooseLink={() => {
+            void linkedMedia
+              .startLinkedImportFromPicker(true)
+              .then((started) => {
+                if (!started.length) return;
+                change((cur) => {
+                  let next = cur;
+                  for (const imp of started) {
+                    const kind: CanvasResource["kind"] =
+                      imp.expectedKind === "image" ||
+                      imp.expectedKind === "video" ||
+                      imp.expectedKind === "audio"
+                        ? imp.expectedKind
+                        : imp.relativePath.match(/\.(mp3|wav|flac|aac|m4a|ogg|opus)$/i)
+                          ? "audio"
+                          : imp.relativePath.match(/\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i)
+                            ? "image"
+                            : "video";
+                    const title = imp.relativePath.split(/[\\/]/).pop() || imp.relativePath;
+                    const res: CanvasResource = {
+                      id: crypto.randomUUID(),
+                      stagedImportId: imp.importId,
+                      kind,
+                      title,
+                      src: linkedImportSource(timelineProjectId, imp.importId),
+                      mimeType: imp.metadata?.mimeType,
+                      byteSize: imp.metadata?.size,
+                      width: imp.metadata?.width ?? undefined,
+                      height: imp.metadata?.height ?? undefined,
+                      durationSeconds: imp.metadata?.durationSeconds ?? undefined,
+                    };
+                    next = retainTimelineAsset(next, res);
+                  }
+                  return next;
+                });
+              })
+              .catch((err) =>
+                setError(err instanceof Error ? err.message : t("timeline.error.importFailed")),
+              );
+          }}
+        />
+      ) : null}
+      {pendingReadiness && timelineProjectId ? (
+        <LinkedReadinessDialog
+          open
+          projectId={timelineProjectId}
+          assetIds={pendingReadiness.assetIds}
+          importIds={pendingReadiness.importIds}
+          onRelinkAsset={linkedMedia.relinkAssetWithPicker}
+          onRelinkFolder={linkedMedia.relinkFolderWithPicker}
+          onReplaceAsset={(assetId, name, availability) =>
+            setReplacingAsset({ assetId, name, availability })
+          }
+          onRetryImport={linkedMedia.retryImport}
+          onCancel={cancelCheck}
+          onSubmit={() => void submitTimeline(pendingReadiness.action, pendingReadiness.controller)}
+        />
+      ) : null}
+      {replacingAsset && timelineProjectId ? (
+        <LinkedReplaceDialog
+          open
+          assetId={replacingAsset.assetId}
+          assetName={replacingAsset.name}
+          allowCurrentSource={replacingAsset.availability === "changed"}
+          loadPreview={linkedMedia.previewReplaceAsset}
+          onExecuteReplace={linkedMedia.replaceAsset}
+          onClose={() => setReplacingAsset(null)}
+          onReplaced={() => {
+            cancelCheck();
+            void linkedMedia.refresh(false, false);
+          }}
+        />
+      ) : null}
     </EditorModal>
   );
 }

@@ -4,6 +4,11 @@ export const errors = {
   "errors.rules.referenceDuration": "参考视频和音频每段须为 {minimum}–{maximum} 秒，同类素材总时长不能超过 {maximum} 秒。",
   "errors.rules.imageQualityUnsupported": "当前模型不支持所选图片质量，请选择自动或切换模型。",
   "errors.generationFailure.policy": "供应商因内容政策拒绝了提示词或参考图片，请调整输入后再生成。",
+  "errors.archive.createTarget": "未能确认工程“{name}”（{id}）是否已创建。请先检查工程列表再重试。{error}",
+  "errors.archive.openTarget": "工程“{name}”（{id}）已创建，但打开失败。{error}",
+  "errors.archive.saveTarget": "已创建工程“{name}”（{id}），未能确认画布保存结果。请先检查工程中的素材和画布再重试。{error}",
+  "errors.archive.readTarget": "工程“{name}”（{id}）已保存，但回读失败。请重新打开该工程。{error}",
+  "errors.archive.registerMedia": "归档素材登记失败。{error}",
   "errors.archive.identityConflict":
     "同一时间线逻辑资源引用了冲突的文件或元数据。",
   "errors.archive.textResourceMissing":

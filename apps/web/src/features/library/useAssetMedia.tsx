@@ -8,7 +8,11 @@ import {
   type ElementType,
 } from "react";
 import type {} from "../../desktop.ts";
-import { parseAssetSource } from "../../backend/assetSource.ts";
+import { errorMessage } from "../../backend/api.ts";
+import {
+  parseAssetSource,
+  parseLinkedImportSource,
+} from "../../backend/assetSource.ts";
 import { creationClient, MEDIA_PRIORITY } from "../../backend/creationClient.ts";
 
 export type AssetMediaState = "loading" | "ready" | "failed";
@@ -51,68 +55,82 @@ export function useInViewport<T extends Element>() {
 }
 
 /** Resolves a media field for display. Inline and object URLs pass through.
+ * Staged linked imports (`opendirector-import://...`) resolve to tokenized stream URLs.
  * Leaving the viewport cancels a read nothing else is waiting for. */
 export function useAssetMedia(
   source: string | null | undefined,
   active?: boolean,
   rendition: Rendition = "original",
-): { src?: string; state: AssetMediaState; retry: (useWholeFile?: boolean) => void; streaming?: boolean } {
+): { src?: string; state: AssetMediaState; error?: string; retry: (useWholeFile?: boolean) => void; streaming?: boolean } {
   const inherited = useContext(AssetMediaActive);
   const enabled = inherited && (active ?? true);
   const asset = parseAssetSource(source);
+  const linkedImport = asset ? undefined : parseLinkedImportSource(source);
   const [loaded, setLoaded] = useState<{
     source: string;
     rendition: Rendition;
     src?: string;
+    error?: string;
     streaming?: boolean;
   }>();
   const [attempt, setAttempt] = useState(0);
   const [wholeFileSource, setWholeFileSource] = useState<string>();
-  const projectId = asset?.projectId;
-  const assetId = asset?.assetId;
+  const projectId = asset?.projectId ?? linkedImport?.projectId;
+  const targetId = asset?.assetId ?? linkedImport?.importId;
+  const targetKind = asset ? "asset" : linkedImport ? "import" : null;
   useEffect(() => {
-    if (!projectId || !assetId || !enabled) return;
+    if (!projectId || !targetId || !targetKind || !enabled) return;
     const controller = new AbortController();
     const client = creationClient(projectId);
     const signal = controller.signal;
     const desktop = window.opendirectorDesktop;
     const stream = desktop?.videoPlayback;
-    const current = rendition === "playback" && stream && wholeFileSource !== source
-      ? client.snapshot?.assets.find((value) => value.id === assetId) : undefined;
+    const current = targetKind === "asset" && rendition === "playback" && stream && wholeFileSource !== source
+      ? client.snapshot?.assets.find((value) => value.id === targetId) : undefined;
     const pinned = stream && current && current.kind === "video" &&
       current.metadata.size >= LARGE_VIDEO_BYTES &&
       ["video/mp4", "video/webm"].includes(current.metadata.mimeType) ? current : undefined;
     const read = async () => {
+      if (targetKind === "import") return { src: await client.streamUrl("import", targetId, signal) };
       if (pinned && stream) {
-        const src = await stream(projectId, assetId, pinned.revision).catch(() => undefined);
+        const src = await stream(projectId, targetId, pinned.revision).catch(() => undefined);
         signal.throwIfAborted();
         if (src) return { src, streaming: true };
       }
       const src = rendition === "canvas-thumbnail"
-        ? await client.thumbnailUrl(assetId, signal, "canvas")
-        : await client.mediaUrl(assetId, { signal, priority: MEDIA_PRIORITY.visible });
+        ? await client.thumbnailUrl(targetId, signal, "canvas")
+        : await client.mediaUrl(targetId, { signal, priority: MEDIA_PRIORITY.visible });
       return { src, streaming: false };
     };
     void read().then((value) => {
         if (!signal.aborted) setLoaded({ source: source!, rendition, ...value });
       })
       .catch((error) => {
-        if (!controller.signal.aborted && !(error instanceof DOMException && error.name === "AbortError"))
-          setLoaded({ source: source!, rendition });
+        if (
+          !controller.signal.aborted &&
+          !(error instanceof DOMException && error.name === "AbortError")
+        ) {
+          setLoaded({
+            source: source!,
+            rendition,
+            error: errorMessage(error),
+          });
+        }
       });
     return () => controller.abort();
-  }, [source, projectId, assetId, enabled, attempt, rendition, wholeFileSource]);
+  }, [source, projectId, targetId, targetKind, enabled, attempt, rendition, wholeFileSource]);
   const retry = useCallback((useWholeFile = false) => {
     if (useWholeFile && source) setWholeFileSource(source);
     setLoaded(undefined);
     setAttempt((value) => value + 1);
   }, [source]);
-  if (!asset)
+  if (!asset && !linkedImport)
     return { src: source ?? undefined, state: "ready", retry };
-  if (!loaded || loaded.source !== source || loaded.rendition !== rendition) return { state: "loading", retry };
+  if (!loaded || loaded.source !== source || loaded.rendition !== rendition)
+    return { state: "loading", retry };
   return loaded.src
     ? { src: loaded.src, state: "ready", retry, streaming: loaded.streaming }
-    : { state: "failed", retry };
+    : { state: "failed", error: loaded.error, retry };
 }
 
 export function useAssetText(source: string | null | undefined): {
@@ -151,14 +169,33 @@ export function useAssetText(source: string | null | undefined): {
 
 type MediaTag = "img" | "video" | "audio";
 
-/** A media element whose source may be a saved asset. A failed read keeps the
- * unresolvable value so the element's own error handling still runs. */
+/** A media element whose source may be a saved asset or staged linked import.
+ * Staged `opendirector-import://` URIs are never passed raw to the DOM element
+ * so the browser never attempts an unsupported custom scheme load. */
 export function AssetMedia<Tag extends MediaTag>({
   as,
   src,
+  onResolveError,
   ...props
-}: { as: Tag; src?: string } & Omit<ComponentProps<Tag>, "src">) {
+}: {
+  as: Tag;
+  src?: string;
+  onResolveError?: (message: string) => void;
+} & Omit<ComponentProps<Tag>, "src">) {
   const media = useAssetMedia(src);
+  const isStagedImport = Boolean(parseLinkedImportSource(src));
+  useEffect(() => {
+    if (media.state === "failed" && onResolveError) {
+      onResolveError(media.error ?? "");
+    }
+  }, [media.state, media.error, onResolveError]);
+  const resolvedSrc = isStagedImport
+    ? media.state === "ready"
+      ? media.src
+      : undefined
+    : media.state === "failed"
+      ? src
+      : media.src;
   const Element = as as ElementType;
-  return <Element {...props} src={media.state === "failed" ? src : media.src} />;
+  return <Element {...props} src={resolvedSrc} />;
 }

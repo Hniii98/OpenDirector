@@ -8,6 +8,10 @@ import {
 import { tNow } from "../../i18n/messages.ts";
 import { parseAssetSource } from "../../backend/assetSource.ts";
 import { fetchMediaSource } from "../../backend/creationClient.ts";
+import {
+  buildFormalTimelineSnapshot,
+  hasUnresolvedStagedReferences,
+} from "./linkedTimelineDraft.ts";
 
 export interface TimelineExportAsset {
   resource: CanvasResource;
@@ -72,8 +76,11 @@ function extension(asset: CanvasResource): string {
   );
 }
 export function timelineExportAssets(
-  timeline: TimelineData,
+  draft: TimelineData,
 ): TimelineExportAsset[] {
+  const { formal: timeline } = buildFormalTimelineSnapshot(draft);
+  if (hasUnresolvedStagedReferences(timeline))
+    throw new Error(tNow("linkedMedia.timeline.unresolvedExport"));
   const error = timelineError(timeline);
   if (error) throw new Error(error);
   const assets = new Map<string, CanvasResource>();

@@ -2069,6 +2069,43 @@ html[data-desktop-chrome] .cw-rail {
   border-radius: 8px;
   background: #ffffff08;
 }
+.cw-linked-dialog {
+  position: fixed;
+  width: min(460px, calc(100vw - 32px));
+}
+.cw-linked-dialog-body {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.cw-linked-dialog .cw-linked-list { max-height: 38vh; overflow: auto; margin: 0; padding: 0; list-style: none; }
+.cw-linked-list > * { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; }
+.cw-linked-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.cw-linked-choices { display: grid; gap: 8px; }
+.cw-linked-dialog button.cw-linked-choice {
+  text-align: left;
+  padding: 12px;
+  border: 1px solid #ffffff20;
+  background: #ffffff08;
+}
+.cw-linked-dialog label.cw-linked-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  color: #d6d6da;
+}
+.cw-linked-dialog input[type="checkbox"] {
+  width: auto;
+  padding: 0;
+  flex-shrink: 0;
+}
+.cw-linked-dialog [role="alert"] { color: #ffa9a9; }
+.cw-linked-dialog button.cw-domain-primary { background: var(--cw-control-accent, #6655b0); color: #fff; }
+.cw-linked-dialog button:focus-visible {
+  outline: 2px solid #ac9fff;
+}
 .cw-reference-source-choice button:focus-visible {
   outline: 2px solid #ac9fff;
 }

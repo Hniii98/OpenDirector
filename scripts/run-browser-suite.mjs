@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 
 const workflows = [
   { name: "large video import", script: "tests/browser/media-tools/large_video_import.mjs" },
+  { name: "linked timeline submission", script: "tests/browser/timeline/linked_submission.mjs" },
   { name: "timeline node output", script: "tests/browser/timeline/timeline_node_output.mjs" },
   {
     name: "example canvas picker",

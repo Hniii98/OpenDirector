@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import {
-  buildCanvasArchive,
   readCanvasArchive,
+  restoreCanvasArchive,
+  type ArchiveMedia,
 } from "../../../apps/web/src/features/library/canvasArchive.ts";
+import { buildCanvasArchiveFixture } from "./canvasArchiveFixture.ts";
 import { createDocument, createNode } from "../../../apps/web/src/features/providers/model.ts";
 import { crc32, createZip, readZip } from "../../../apps/web/src/features/library/zipArchive.ts";
 
@@ -75,7 +77,7 @@ const decode = (entry: Entry) => new TextDecoder().decode(entry.bytes);
 test("archive reads carry the original MIME type and propagate missing-original errors", async () => {
   const document = createDocument("HEIF");
   document.nodes = [createNode("image", undefined, { src: "blob:preview", mimeType: "image/heif" })];
-  await assert.rejects(buildCanvasArchive(document, { read: async (src, mimeType) => {
+  await assert.rejects(buildCanvasArchiveFixture(document, { read: async (src, mimeType) => {
     assert.equal(src, "blob:preview");
     assert.equal(mimeType, "image/heif");
     throw Error("original unavailable");
@@ -104,7 +106,7 @@ test("canvas archive separates media files from the document and names itself .c
   );
   document.nodes = [image, video];
   const now = new Date("2026-11-02T01:30:18.000Z");
-  const archive = await buildCanvasArchive(document, {
+  const archive = await buildCanvasArchiveFixture(document, {
     read: async (src) =>
       new Blob(
         [Uint8Array.from(atob(src.split(",")[1]!), (c) => c.charCodeAt(0))],
@@ -199,7 +201,7 @@ test("identical media bytes are stored once even under different references", as
       },
     ),
   ];
-  const archive = await buildCanvasArchive(document, {
+  const archive = await buildCanvasArchiveFixture(document, {
     read: async (src) =>
       new Blob([
         Uint8Array.from(atob(src.split(",")[1]!), (c) => c.charCodeAt(0)),
@@ -234,7 +236,7 @@ test("temporary object URLs are read once per source and never leave blob refere
     ),
   ];
   const reads: string[] = [];
-  const archive = await buildCanvasArchive(document, {
+  const archive = await buildCanvasArchiveFixture(document, {
     read: async (src) => {
       reads.push(src);
       return new Blob([new TextEncoder().encode("bytes")], {
@@ -268,7 +270,7 @@ test("an unreadable asset aborts the export instead of writing an incomplete arc
     ),
   ];
   await assert.rejects(
-    buildCanvasArchive(document, {
+    buildCanvasArchiveFixture(document, {
       read: async () => {
         throw new Error("无法读取画布素材，未导出不完整的副本。");
       },
@@ -295,7 +297,7 @@ test("adopted generation outputs are exported as asset files too", async () => {
       },
     ),
   ];
-  const archive = await buildCanvasArchive(document, {
+  const archive = await buildCanvasArchiveFixture(document, {
     read: async (src) =>
       new Blob(
         [Uint8Array.from(atob(src.split(",")[1]!), (c) => c.charCodeAt(0))],
@@ -350,7 +352,7 @@ test("an exported archive imports back with its media, settings and edges", asyn
       targetHandle: "reference",
     },
   ];
-  const archive = await buildCanvasArchive(document, {
+  const archive = await buildCanvasArchiveFixture(document, {
     read: async (src) =>
       new Blob(
         [Uint8Array.from(atob(src.split(",")[1]!), (c) => c.charCodeAt(0))],
@@ -392,7 +394,7 @@ test("a generation node keeps the provenance its picture was exported with", asy
     },
   );
   document.nodes = [generated, uploaded];
-  const archive = await buildCanvasArchive(document, {
+  const archive = await buildCanvasArchiveFixture(document, {
     read: async (src) =>
       new Blob(
         [Uint8Array.from(atob(src.split(",")[1]!), (c) => c.charCodeAt(0))],
@@ -426,7 +428,7 @@ test("a version 1 archive still imports, without inventing provenance", async ()
       },
     ),
   ];
-  const archive = await buildCanvasArchive(document, {
+  const archive = await buildCanvasArchiveFixture(document, {
     read: async (src) =>
       new Blob(
         [Uint8Array.from(atob(src.split(",")[1]!), (c) => c.charCodeAt(0))],
@@ -472,7 +474,7 @@ test("import reports missing assets, foreign archives and newer formats", async 
       },
     ),
   ];
-  const archive = await buildCanvasArchive(document, {
+  const archive = await buildCanvasArchiveFixture(document, {
     read: async () =>
       new Blob([Uint8Array.from(atob("aGVsbG8="), (c) => c.charCodeAt(0))], {
         type: "image/png",
@@ -614,7 +616,7 @@ test("text canvas v3 preserves bytes, font slots and source identities while rem
   document.nodes[0]!.data.timeline!.fonts![1]!.src = fontBlob;
   document.nodes[0]!.data.timeline!.overlays![1]!.source!.src = sourceBlob;
   try {
-    const archive = await buildCanvasArchive(document);
+    const archive = await buildCanvasArchiveFixture(document);
     const files = await readZip(archive.blob);
     const manifest = JSON.parse(
       new TextDecoder().decode(files.get("manifest.json")),
@@ -654,7 +656,7 @@ test("text canvas v3 preserves bytes, font slots and source identities while rem
 });
 
 test("canvas rejects unsupported text capabilities before document parsing and rejects unmarked text", async () => {
-  const archive = await buildCanvasArchive(textDocument());
+  const archive = await buildCanvasArchiveFixture(textDocument());
   const editManifest = (patch: object, invalidDocument = false) =>
     rebuildArchive(archive.blob, (files) => {
       const manifest = JSON.parse(
@@ -687,8 +689,8 @@ test("canvas rejects unsupported text capabilities before document parsing and r
 test("canvas text resources must have bytes and fail on missing or damaged bundled files", async () => {
   const document = textDocument();
   delete document.nodes[0]!.data.timeline!.fonts![0]!.src;
-  await assert.rejects(buildCanvasArchive(document), /字体|font/);
-  const archive = await buildCanvasArchive(textDocument());
+  await assert.rejects(buildCanvasArchiveFixture(document), /字体|font/);
+  const archive = await buildCanvasArchiveFixture(textDocument());
   const missing = await rebuildArchive(archive.blob, (files) => {
     files.delete(archive.assets[0]!);
   });
@@ -699,7 +701,8 @@ test("canvas text resources must have bytes and fail on missing or damaged bundl
   await assert.rejects(readCanvasArchive(damaged), /校验|integrity/);
 });
 
-test("restored same-byte logical sources register distinct target identities and reuse them on repeated projection", async () => {
+for (const streaming of [false, true])
+test((streaming ? "Host" : "inline") + " restored same-byte sources register distinct target identities and reuse them", async () => {
   const { readFileSync } = await import("node:fs");
   const { CreationClient } = await import("../../../apps/web/src/backend/creationClient.ts");
   const { CreationProjection } =
@@ -710,9 +713,18 @@ test("restored same-byte logical sources register distinct target identities and
     ...source.nodes[0]!.data.timeline!.fonts![0]!,
     id: "font-shared",
   });
-  const restored = (
-    await readCanvasArchive((await buildCanvasArchive(source)).blob)
-  ).document;
+  const { blob } = await buildCanvasArchiveFixture(source);
+  const files = await readZip(blob);
+  const readJson = (path: string) => JSON.parse(new TextDecoder().decode(files.get(path)));
+  const manifest = readJson("manifest.json");
+  for (const entry of manifest.assets)
+    entry.kind = entry.mimeType.startsWith("text/") ? "text" : "file";
+  const media: ArchiveMedia | undefined = streaming
+    ? { preparationId: crypto.randomUUID(), entries: new Map() }
+    : undefined;
+  const restored = (media
+    ? await restoreCanvasArchive(manifest, readJson, media)
+    : await readCanvasArchive(blob)).document;
   const snapshot = JSON.parse(
     readFileSync(
       new URL("../../fixtures/creation-project.json", import.meta.url),
@@ -739,14 +751,22 @@ test("restored same-byte logical sources register distinct target identities and
   restored.id = client.id;
   const uploads: { id: string; body: Uint8Array; kind: string }[] = [];
   let nextId = 1;
-  client.importBlob = async (blob, _name, kind) => {
+  const upload: typeof client.importBlob = async (blob, _name, kind) => {
     const id = `00000000-0000-0000-0000-${String(nextId++).padStart(12, "0")}`;
     const body = new Uint8Array(await blob.arrayBuffer());
     uploads.push({ id, body, kind });
     const fingerprint = `sha256:${createHash("sha256").update(body).digest("hex")}`;
     return { assetId: id, revision: 1, fingerprint, kind };
   };
-  const first = await projection.prepare(restored);
+  client.importBlob = async (...args) => {
+    assert.equal(streaming, false);
+    return upload(...args);
+  };
+  client.importArchiveEntry = async (id, entry, kind, handle) => {
+    assert.equal(id, media!.preparationId);
+    return upload(new Blob([files.get(entry)! as BlobPart]), entry, kind, handle);
+  };
+  const first = await projection.prepare(restored, media);
   const created = first.operations.find((op) => op.type === "editor.create")!;
   assert.equal(created.type, "editor.create");
   const timeline = created.payload.document;
@@ -769,8 +789,8 @@ test("restored same-byte logical sources register distinct target identities and
       [1, 2, 3],
     ],
   );
-  assert.doesNotMatch(JSON.stringify(timeline), /importIdentity|00000008760/);
-  await projection.prepare(restored);
+  assert.doesNotMatch(JSON.stringify(timeline), /importIdentity|00000008760|urn:uuid:|assets\//);
+  await projection.prepare(restored, media);
   assert.equal(
     uploads.length,
     4,
@@ -779,7 +799,7 @@ test("restored same-byte logical sources register distinct target identities and
   const conflict = structuredClone(restored);
   conflict.nodes[0]!.data.timeline!.fonts![0]!.src =
     "data:font/otf;base64,CQgH";
-  await assert.rejects(projection.prepare(conflict), /冲突|conflicting/);
+  await assert.rejects(projection.prepare(conflict, media), /冲突|conflicting/);
   assert.equal(
     uploads.length,
     4,
@@ -804,7 +824,7 @@ test("imported media is byte-identical at every padding and chunk boundary", asy
         title: "边界.png",
       }),
     ];
-    const archive = await buildCanvasArchive(document, {
+    const archive = await buildCanvasArchiveFixture(document, {
       read: async () => new Blob([bytes as BlobPart], { type: "image/png" }),
     });
     const contents = await readCanvasArchive(archive.blob);
@@ -820,4 +840,260 @@ test("imported media is byte-identical at every padding and chunk boundary", asy
       `${size} bytes round trip unchanged`,
     );
   }
+});
+
+test("readZip decodes valid ZIP64 headers and rejects truncated ZIP64 archives", async () => {
+  const name = new TextEncoder().encode("assets/clip.bin");
+  const payload = new TextEncoder().encode("zip64-ok");
+  const sum = crc32(payload);
+
+  const local = new Uint8Array(30 + name.length);
+  const lv = new DataView(local.buffer);
+  lv.setUint32(0, 0x04034b50, true);
+  lv.setUint16(4, 45, true);
+  lv.setUint16(6, 0x0800, true);
+  lv.setUint16(8, 0, true);
+  lv.setUint32(14, sum, true);
+  lv.setUint32(18, payload.length, true);
+  lv.setUint32(22, payload.length, true);
+  lv.setUint16(26, name.length, true);
+  local.set(name, 30);
+
+  const extra = new Uint8Array(20);
+  const ev = new DataView(extra.buffer);
+  ev.setUint16(0, 0x0001, true);
+  ev.setUint16(2, 16, true);
+  ev.setBigUint64(4, BigInt(payload.length), true);
+  ev.setBigUint64(12, BigInt(payload.length), true);
+
+  const central = new Uint8Array(46 + name.length + extra.length);
+  const cv = new DataView(central.buffer);
+  cv.setUint32(0, 0x02014b50, true);
+  cv.setUint16(4, 45, true);
+  cv.setUint16(6, 45, true);
+  cv.setUint16(8, 0x0800, true);
+  cv.setUint16(10, 0, true);
+  cv.setUint32(16, sum, true);
+  cv.setUint32(20, 0xffffffff, true);
+  cv.setUint32(24, 0xffffffff, true);
+  cv.setUint16(28, name.length, true);
+  cv.setUint16(30, extra.length, true);
+  cv.setUint32(42, 0, true);
+  central.set(name, 46);
+  central.set(extra, 46 + name.length);
+
+  const cdOffset = local.length + payload.length;
+  const eocd64Offset = cdOffset + central.length;
+  const eocd64 = new Uint8Array(56);
+  const e64v = new DataView(eocd64.buffer);
+  e64v.setUint32(0, 0x06064b50, true);
+  e64v.setBigUint64(4, 44n, true);
+  e64v.setUint16(12, 45, true);
+  e64v.setUint16(14, 45, true);
+  e64v.setBigUint64(24, 1n, true);
+  e64v.setBigUint64(32, 1n, true);
+  e64v.setBigUint64(40, BigInt(central.length), true);
+  e64v.setBigUint64(48, BigInt(cdOffset), true);
+
+  const locator = new Uint8Array(20);
+  const locv = new DataView(locator.buffer);
+  locv.setUint32(0, 0x07064b50, true);
+  locv.setBigUint64(8, BigInt(eocd64Offset), true);
+  locv.setUint32(16, 1, true);
+
+  const eocd = new Uint8Array(22);
+  const eocdv = new DataView(eocd.buffer);
+  eocdv.setUint32(0, 0x06054b50, true);
+  eocdv.setUint16(8, 0xffff, true);
+  eocdv.setUint16(10, 0xffff, true);
+  eocdv.setUint32(12, 0xffffffff, true);
+  eocdv.setUint32(16, 0xffffffff, true);
+
+  const zipBytes = new Uint8Array(
+    local.length + payload.length + central.length + eocd64.length + locator.length + eocd.length,
+  );
+  let pos = 0;
+  for (const part of [local, payload, central, eocd64, locator, eocd]) {
+    zipBytes.set(part, pos);
+    pos += part.length;
+  }
+
+  const parsed = await readZip(zipBytes);
+  assert.equal(new TextDecoder().decode(parsed.get("assets/clip.bin")), "zip64-ok");
+
+  // Missing ZIP64 extra field in central directory is still rejected cleanly
+  const bad = zipBytes.slice();
+  const badView = new DataView(bad.buffer);
+  badView.setUint16(cdOffset + 46 + name.length, 0x9999, true);
+  await assert.rejects(readZip(bad));
+});
+
+
+test("Host imports keep generation evidence and redirect embedded Motion media to the target", async () => {
+  const { createEmptyMotionWebDoc } = await import("../../../apps/web/src/features/motion/motionWebDoc.ts");
+  const { CreationClient } = await import("../../../apps/web/src/backend/creationClient.ts");
+  const { CreationProjection } = await import("../../../apps/web/src/backend/creationProjection.ts");
+  const { readFileSync } = await import("node:fs");
+  const snapshot = JSON.parse(readFileSync(new URL("../../fixtures/creation-project.json", import.meta.url), "utf8"));
+  for (const key of ["canvasItems", "editorDocuments", "generationSpecs", "references", "jobs", "results"])
+    snapshot[key] = [];
+  const client = new CreationClient(snapshot.project.id);
+  client.install(snapshot);
+  const projection = new CreationProjection(client);
+  projection.baseline = { ...createDocument(), id: client.id };
+  projection.basis = snapshot;
+  const src = "assets/hero.png";
+  const doc = createDocument("Motion");
+  const evidence = { source: "generated" as const, jobId: crypto.randomUUID(), inputFingerprint: "b".repeat(64) };
+  const image = createNode("image", { x: 0, y: 0 }, {
+    mediaRole: "generation", generationProvenance: evidence, title: "hero.png", src, mimeType: "image/png",
+  });
+  const motion = createNode("motion");
+  motion.data.motion!.web = {
+    ...createEmptyMotionWebDoc(), html: '<img src="assets/hero.png">',
+    css: '.x{background:url(assets/hero.png)}', script: 'const img = "assets/hero.png"',
+  };
+  motion.data.prompt = "Example assets/hero.png";
+  doc.nodes = [image];
+  doc.hiddenNodes = [motion];
+  const media: ArchiveMedia = { preparationId: crypto.randomUUID(), entries: new Map() };
+  const manifest = {
+    magic: "opendirector-canvas", formatVersion: 2,
+    assets: [{ path: src, mimeType: "image/png", kind: "image" as const, provenance: evidence }],
+  };
+  const result = await restoreCanvasArchive(manifest, () => doc, media);
+  assert.deepEqual(result.provenance.get(result.document.nodes[0]!.data.src!), evidence);
+  assert.equal(result.document.hiddenNodes![0]!.data.prompt, motion.data.prompt);
+  const v1 = await restoreCanvasArchive({ ...manifest, formatVersion: 1 }, () => doc, {
+    preparationId: crypto.randomUUID(), entries: new Map(),
+  });
+  assert.equal(v1.provenance.size, 0);
+  let registrations = 0;
+  const assetId = crypto.randomUUID();
+  client.importArchiveEntry = async (id, path, kind, _handle, importedFrom) => {
+    registrations++;
+    assert.equal(id, media.preparationId);
+    assert.equal(path, src);
+    assert.equal(importedFrom, "generated");
+    return { assetId, kind, revision: 1, fingerprint: "sha256:" + "c".repeat(64) };
+  };
+  result.document.id = client.id;
+  const { operations } = await projection.prepare(result.document, media);
+  const editor = operations.find(op => op.type === "editor.create")!;
+  assert.equal(editor.type, "editor.create");
+  assert.equal(registrations, 1);
+  assert.equal(JSON.stringify(editor).split("opendirector-asset://" + client.id + "/" + assetId).length, 4);
+  assert.doesNotMatch(JSON.stringify(operations), /urn:uuid:|preparationId/);
+});
+
+test("Motion restores only media positions, including unquoted HTML and CSS URLs", async () => {
+  const { createEmptyMotionWebDoc } = await import("../../../apps/web/src/features/motion/motionWebDoc.ts");
+  const doc = createDocument("Motion");
+  const motion = createNode("motion");
+  const label = '<p title="assets/README.txt">"assets/noexample.png"</p>';
+  motion.data.motion!.web = {
+    ...createEmptyMotionWebDoc(),
+    html: label + '<img src=assets/hero.png><video poster="assets/hero.png"></video>' +
+      '<style>.a { background: url(assets/hero.png) }</style>' +
+      '<div style="background:url(assets/hero.png#part)"></div>',
+    css: '.hero { background: url("assets/hero.png") }',
+    script: 'const img = "assets/hero.png"; const note = "assets/missing.txt";',
+  };
+  doc.nodes = [motion];
+  for (const files of [
+    new Map([["assets/hero.png", new Uint8Array([1])]]),
+    { preparationId: crypto.randomUUID(), entries: new Map() },
+  ]) {
+    const { document, assets } = await restoreCanvasArchive({
+      magic: "opendirector-canvas", formatVersion: 2,
+      assets: [{ path: "assets/hero.png", kind: "image", mimeType: "image/png" }],
+    }, () => structuredClone(doc), files);
+    const web = document.nodes[0]!.data.motion!.web!;
+    assert.equal(assets, 1);
+    assert.ok(web.html.startsWith(label));
+    assert.match(web.html, /#part/);
+    assert.doesNotMatch(web.html + web.css + web.script, /assets\/hero/);
+    assert.match(web.script!, /assets\/missing.txt/);
+  }
+});
+
+test("text generation evidence is not a media filename", async () => {
+  const doc = createDocument("Text");
+  doc.nodes = [createNode("text", { x: 0, y: 0 }, {
+    text: "Hello world", generationEvidence: { output: "Hello world", references: {} },
+  })];
+  const restored = await readCanvasArchive((await buildCanvasArchiveFixture(doc)).blob);
+  assert.equal(restored.document.nodes[0]!.data.generationEvidence?.output, "Hello world");
+});
+
+test("timeline slots reject wrong inspected kinds and conflicting identities before projection", async () => {
+  const { blob } = await buildCanvasArchiveFixture(textDocument());
+  const entries = await readZip(blob);
+  const json = (name: string) => JSON.parse(new TextDecoder().decode(entries.get(name)));
+  for (const bad of ["image", "text", "file", "non-font", "identity"]) {
+    const manifest = json("manifest.json");
+    const doc = json("canvas.json");
+    const timeline = doc.nodes[0].data.timeline;
+    for (const item of manifest.assets) {
+      const font = item.path === timeline.fonts[0].src;
+      if (bad === "non-font" && font) {
+        item.mimeType = "application/octet-stream";
+        for (const view of timeline.fonts) view.mimeType = item.mimeType;
+      }
+      item.kind = font ? (bad === "image" || bad === "text" ? bad : "file") : bad === "file" ? "file" : "text";
+    }
+    if (bad === "identity") {
+      timeline.fonts[1].asset = timeline.fonts[0].asset;
+      timeline.fonts[1].src = "assets/another.otf";
+      manifest.assets.push({ path: "assets/another.otf", mimeType: "font/otf", kind: "file" });
+    }
+    await assert.rejects(restoreCanvasArchive(manifest, () => doc, {
+      preparationId: crypto.randomUUID(), entries: new Map(),
+    }), /校验|冲突|integrity|conflicting/i);
+  }
+});
+
+test("technical-looking prose survives inline export while staged media is blocked", async () => {
+  const doc = createDocument("Literal examples");
+  const text = "Example opendirector-import://p/i";
+  const output = "opendirector-asset://p/i";
+  doc.nodes = [createNode("text", { x: 0, y: 0 }, {
+    text, prompt: "stream_token=example", generationEvidence: { output, references: {} },
+  })];
+  const { document } = await readCanvasArchive((await buildCanvasArchiveFixture(doc)).blob);
+  assert.equal(document.nodes[0]!.data.text, text);
+  assert.equal(document.nodes[0]!.data.prompt, "stream_token=example");
+  assert.equal(document.nodes[0]!.data.generationEvidence?.output, output);
+  doc.nodes.push(createNode("image", { x: 0, y: 0 }, { src: text }));
+  await assert.rejects(buildCanvasArchiveFixture(doc));
+});
+
+test("Motion text can show a sample URI but cross-project API media must not survive export", async () => {
+  const { createEmptyMotionWebDoc } = await import("../../../apps/web/src/features/motion/motionWebDoc.ts");
+  const doc = createDocument("Motion");
+  const motion = createNode("motion");
+  const html = "<p>Example opendirector-import://p/i</p>";
+  const web = { ...createEmptyMotionWebDoc(), html };
+  motion.data.motion!.web = web;
+  doc.nodes = [motion];
+  const restored = await readCanvasArchive((await buildCanvasArchiveFixture(doc)).blob);
+  assert.equal(restored.document.nodes[0]!.data.motion!.web!.html, html);
+  web.html += '<img src="/api/creation/projects/other/assets/id/browser-image">';
+  await assert.rejects(buildCanvasArchiveFixture(doc));
+});
+
+test("Motion srcset validates every candidate and restores archived ones", async () => {
+  const { createEmptyMotionWebDoc } = await import("../../../apps/web/src/features/motion/motionWebDoc.ts");
+  const doc = createDocument("Candidates");
+  const motion = createNode("motion");
+  const web = { ...createEmptyMotionWebDoc(), html: '<img srcset="hero.png 1x, opendirector-import://p/i 2x">' };
+  motion.data.motion!.web = web;
+  doc.nodes = [motion];
+  await assert.rejects(buildCanvasArchiveFixture(doc));
+  web.html = '<img srcset="assets/a.png 1x, assets/b.png 2x">';
+  const restored = await restoreCanvasArchive({
+    magic: "opendirector-canvas", formatVersion: 2,
+    assets: ["assets/a.png", "assets/b.png"].map(path => ({path, kind: "image", mimeType: "image/png"})),
+  }, () => structuredClone(doc), { preparationId: crypto.randomUUID(), entries: new Map() });
+  assert.match(restored.document.nodes[0]!.data.motion!.web!.html, /urn:uuid:[^ ]+ 1x, urn:uuid:[^ ]+ 2x/);
 });

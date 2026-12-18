@@ -636,6 +636,12 @@
       "note": "Compatibility entry point for voice_library.mjs, which runs in the gate with the voice fixture."
     },
     {
+      "file": "timeline/linked_submission.mjs",
+      "lanes": [
+        "gate"
+      ]
+    },
+    {
       "file": "timeline/mp4_export.mjs",
       "lanes": [
         "gate"

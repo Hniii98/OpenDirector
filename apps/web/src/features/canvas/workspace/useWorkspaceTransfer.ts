@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { errorMessage } from "../../../backend/api.ts";
 
@@ -8,7 +8,13 @@ import {
   copySubjectAsset,
   type CanvasSource,
 } from "../../../backend/canvasSources";
-import { creationClient } from "../../../backend/creationClient.ts";
+import {
+  creationClient,
+  type LinkedAssetAvailability,
+  type LinkedArchivePreflightReport,
+  type LinkedImportRecord,
+} from "../../../backend/creationClient.ts";
+import { summarizeArchivePreflight } from "../../library/linkedMediaState.ts";
 import { getEditingState } from "../../../backend/editSession.ts";
 import { fingerprint } from "../../../backend/generation.ts";
 
@@ -16,7 +22,11 @@ import {
   backUpLibrarySubject,
   copyLibrarySubjects,
 } from "../../../backend/subjectLibrary.ts";
-import { importWorkspaceDocument, prefetchWorkspaceProjects, workspaceProjection } from "../../../backend/workspace";
+import {
+  importWorkspaceDocument,
+  prefetchWorkspaceProjects,
+  workspaceProjection,
+} from "../../../backend/workspace";
 import { downloadFile, downloadFilename } from "../../library/assets";
 import { referenceIssueText, referenceIssue } from "../connectionPolicy";
 
@@ -30,11 +40,15 @@ import {
   type LibraryItem,
 } from "../../library/libraryClient";
 import { type SubjectImportChoice } from "../../library/SubjectImportDialog";
-import { applyCommand, createNode, nextNodeTitle, type CanvasCommand, type CanvasNode, type CanvasResource, type Point } from "../../providers/model";
+import { applyCommand, createNode, nextNodeTitle, type CanvasCommand, type CanvasDocument, type CanvasNode, type CanvasResource, type Point } from "../../providers/model";
 import { copySelection, cutSelection, deleteSelection, groupDescendants, groupSelection, pasteFragment, ungroupSelection, type CanvasFragment } from "../operations";
 import { createZip } from "../../library/zipArchive";
 
-import { buildCanvasArchive, readCanvasArchive } from "../../library/canvasArchive.ts";
+import {
+  canvasArchiveAssetIds,
+  performCanvasArchiveExport,
+  performCanvasArchiveImport,
+} from "./workspaceArchiveTransfer.ts";
 import {
   canvasClipboardFormats,
   canvasClipboardId,
@@ -770,31 +784,134 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
       notify(error instanceof Error ? error.message : t("canvas.workspace.toast.downloadFailed"));
     }
   };
+  const [desktopImportChoiceOpen, setDesktopImportChoiceOpen] = useState(false);
+  const [archivePreflight, setArchivePreflight] = useState<{
+    document: CanvasDocument;
+    revision: number;
+    referencedIds: string[];
+    linkedAssets: LinkedArchivePreflightReport["linkedAssets"];
+    unavailableAssets: LinkedAssetAvailability[];
+    activeImports: LinkedImportRecord[];
+    totalBytes: number;
+    busy: boolean;
+    error: string | null;
+  } | null>(null);
+  const runArchiveDownload = async (document: CanvasDocument, revision: number) => {
+    if (historyRef.current.present.id !== document.id || switchPending.current)
+      throw new Error(t("canvas.workspace.error.projectSwitched"));
+    const client = creationClient(document.id);
+    await performCanvasArchiveExport({
+      prepareExport: () => client.prepareCanvasArchiveExport(document, revision),
+      exportUrl: (exportId) => client.canvasArchiveExportUrl(exportId),
+      triggerDownload: downloadFile,
+    });
+  };
   const exportDocument = async () => {
     try {
-      const document = historyRef.current.present;
-      const archive = await buildCanvasArchive(document, {
-        read: (src, mimeType) => creationClient(document.id).originalMedia(src, mimeType),
-      });
-      downloadFile(archive.blob, archive.filename);
+      const id = historyRef.current.present.id;
+      if (!readOnly && !(await persistCurrentDocument(() => historyRef.current.present, persist)))
+        throw new Error(t("canvas.workspace.error.saveFirst"));
+      const client = creationClient(id);
+      const { snapshot } = client;
+      const document = await workspaceProjection(id).read(snapshot);
+      if (historyRef.current.present.id !== id || switchPending.current)
+        throw new Error(t("canvas.workspace.error.projectSwitched"));
+      const referenced = canvasArchiveAssetIds(document);
+      const referencedIds = [...referenced];
+      const hasLinked = snapshot.assets.some(
+        asset => asset.storage?.kind === "linked",
+      );
+      const revision = snapshot.project.revision;
+      if (hasLinked) {
+        const preflight = await client.linkedArchivePreflight(referencedIds);
+        if (historyRef.current.present.id !== id || switchPending.current)
+          throw new Error(t("canvas.workspace.error.projectSwitched"));
+        const summary = summarizeArchivePreflight(preflight);
+        if (preflight.linkedAssets.length || summary.blocked) {
+          setArchivePreflight({
+            document,
+            revision: preflight.projectRevision ?? revision,
+            referencedIds,
+            linkedAssets: preflight.linkedAssets,
+            unavailableAssets: summary.unavailableAssets,
+            activeImports: summary.activeImports,
+            totalBytes: preflight.totalBytes,
+            busy: false,
+            error: null,
+          });
+          return;
+        }
+      }
+      await runArchiveDownload(document, revision);
     } catch (error) {
       notify(errorMessage(error));
     }
   };
-  /** Reads an archive and lands it as a new project. Throws so callers can classify. */
-  const importCanvasArchive = async (archive: Blob) => {
-    const contents = await readCanvasArchive(archive);
-    const switched = await switchDocument(
-      () => importWorkspaceDocument(contents.document),
-      true,
-      true,
-    );
-    return {
-      title: contents.document.title,
-      assets: contents.assets,
-      switched,
-    };
+  const recheckArchivePreflight = async () => {
+    if (!archivePreflight || archivePreflight.busy) return;
+    setArchivePreflight((prev) => (prev ? { ...prev, busy: true, error: null } : null));
+    try {
+      const { document, revision, referencedIds } = archivePreflight;
+      const preflight = await creationClient(document.id).linkedArchivePreflight(
+        referencedIds,
+      );
+      const summary = summarizeArchivePreflight(preflight);
+      setArchivePreflight((prev) =>
+        prev
+          ? {
+              ...prev,
+              revision: preflight.projectRevision ?? revision,
+              linkedAssets: preflight.linkedAssets,
+              unavailableAssets: summary.unavailableAssets,
+              activeImports: summary.activeImports,
+              totalBytes: preflight.totalBytes,
+              busy: false,
+              error: null,
+            }
+          : null,
+      );
+    } catch (error) {
+      setArchivePreflight((prev) =>
+        prev ? { ...prev, busy: false, error: errorMessage(error) } : null,
+      );
+    }
   };
+  const confirmArchivePreflight = async () => {
+    if (
+      !archivePreflight ||
+      archivePreflight.busy ||
+      archivePreflight.unavailableAssets.length > 0 ||
+      archivePreflight.activeImports.length > 0
+    ) {
+      return;
+    }
+    setArchivePreflight((prev) => (prev ? { ...prev, busy: true, error: null } : null));
+    try {
+      const { document, revision, linkedAssets } = archivePreflight;
+      const client = creationClient(document.id);
+      if (historyRef.current.present.id !== document.id || switchPending.current)
+        throw new Error(t("canvas.workspace.error.projectSwitched"));
+      if (client.snapshot.project.revision !== revision)
+        throw new Error(t("canvas.workspace.error.editNotCommitted"));
+      await client.consolidateLinkedAssets(linkedAssets.map(item => item.assetId));
+      const refreshed = await client.refresh();
+      // Export the approved canvas, never a newer active draft. The Host verifies
+      // storage again for every referenced asset at this revision.
+      await runArchiveDownload(document, refreshed.project.revision);
+      setArchivePreflight(null);
+    } catch (error) {
+      setArchivePreflight((prev) =>
+        prev ? { ...prev, busy: false, error: errorMessage(error) } : null,
+      );
+    }
+  };
+  /** Reads an archive and lands it as a new project. Throws so callers can classify. */
+  const importCanvasArchive = async (archive: Blob) =>
+    performCanvasArchiveImport({
+      archive,
+      switchDocument,
+      importWorkspaceDocument,
+    });
   const importDocument = async (file: File) => {
     try {
       const result = await importCanvasArchive(file);
@@ -848,6 +965,10 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
     if (fileInput.current) {
       fileInput.current.multiple = plan.multiple;
       fileInput.current.accept = plan.accept;
+    }
+    if (!id && !subjectSlot && window.opendirectorDesktop?.linkedMedia) {
+      setDesktopImportChoiceOpen(true);
+      return;
     }
     fileInput.current?.click();
   };
@@ -1186,6 +1307,13 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
   rt.downloadNode = downloadNode;
   rt.downloadGroup = downloadGroup;
   rt.exportDocument = exportDocument;
+  rt.archivePreflight = archivePreflight;
+  rt.recheckArchivePreflight = recheckArchivePreflight;
+  rt.confirmArchivePreflight = confirmArchivePreflight;
+  rt.cancelArchivePreflight = () => setArchivePreflight(null);
+  rt.desktopImportChoiceOpen = desktopImportChoiceOpen;
+  rt.setDesktopImportChoiceOpen = setDesktopImportChoiceOpen;
+  rt.chooseCopyImport = () => fileInput.current?.click();
   rt.importDocument = importDocument;
   rt.importCanvasArchive = importCanvasArchive;
   rt.openFilePicker = openFilePicker;

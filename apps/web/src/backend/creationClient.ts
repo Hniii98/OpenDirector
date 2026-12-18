@@ -18,6 +18,7 @@ import type {
 import {
   ApiError,
   backgroundReads,
+  errorMessage,
   headers,
   json,
   reloadedTab,
@@ -26,7 +27,7 @@ import {
   storageRequest,
 } from "./api.ts";
 import { tNow } from "../i18n/messages.ts";
-import { parseAssetSource } from "./assetSource.ts";
+import { parseAssetSource, parseLinkedImportSource } from "./assetSource.ts";
 import { PriorityLimiter } from "./priorityLimiter.ts";
 import { abortable, resilientRead, type ReadOptions } from "./resilientRead.ts";
 
@@ -54,6 +55,146 @@ export const assetReference = (asset: Asset): AssetRef => ({
   fingerprint: asset.fingerprint,
   kind: asset.kind,
 });
+export interface LinkedImportRecord {
+  importId: string;
+  operationId?: string;
+  projectId: string;
+  grantId: string;
+  rootId?: string;
+  relativePath: string;
+  originalName?: string;
+  expectedKind?: "image" | "video" | "audio" | "text" | "file";
+  status:
+    | "probing"
+    | "hashing"
+    | "ready"
+    | "committing"
+    | "interrupted"
+    | "registered"
+    | "failed"
+    | "cancelled";
+  assetId?: string | null;
+  fingerprint?: string | null;
+  size?: number | null;
+  errorCode?: string | null;
+  bytesHashed?: number;
+  metadata?: {
+    mimeType?: string;
+    size?: number;
+    width?: number | null;
+    height?: number | null;
+    durationSeconds?: number | null;
+    frameRate?: number | null;
+    hasAudio?: boolean | null;
+  } | null;
+}
+
+export interface LinkedAssetAvailability {
+  assetId: string;
+  name: string;
+  kind: string;
+  availability:
+    | "online"
+    | "verifying"
+    | "offline"
+    | "unbound"
+    | "unauthorized"
+    | "access_denied"
+    | "changed";
+  errorCode?: string | null;
+  bindingVersion?: number | null;
+}
+
+export interface LinkedMediaStatusResponse {
+  assets: LinkedAssetAvailability[];
+  imports: LinkedImportRecord[];
+  grants: Array<{ grantId: string; displayName: string; scopeKind: "files" | "directory" }>;
+}
+
+export interface LinkedReadinessResponse {
+  overall: "ready" | "pending" | "failed";
+  ready: boolean;
+  assets: LinkedAssetAvailability[];
+  imports: LinkedImportRecord[];
+}
+
+export interface LinkedArchivePreflightReport {
+  portable: boolean;
+  hasLinkedAssets: boolean;
+  linkedAssets: Array<{ assetId: string; name: string; kind: string; size: number }>;
+  totalBytes: number;
+  projectRevision: number;
+  eventCursor: number;
+  linkedCount: number;
+  totalManagedBytes: number;
+  offlineAssets: LinkedAssetAvailability[];
+  accessDeniedAssets: LinkedAssetAvailability[];
+  changedAssets: LinkedAssetAvailability[];
+  unboundAssets: LinkedAssetAvailability[];
+  unauthorizedAssets: LinkedAssetAvailability[];
+  verifyingAssets: LinkedAssetAvailability[];
+  activeImports: LinkedImportRecord[];
+  unconsolidatedAssets: LinkedAssetAvailability[];
+}
+
+export interface LinkedReplacePreview {
+  oldAssetId: string;
+  oldAssetRevision: number;
+  previewDigest: string;
+  canvasItems: Array<{
+    itemId: string;
+    title: string;
+    kind: string;
+    locked: boolean;
+    revision: number;
+  }>;
+  pinnedReferences: Array<{
+    referenceId: string;
+    targetSpecId: string;
+    binding: string;
+    role: string;
+    revision: number;
+  }>;
+  followingReferences: Array<{
+    referenceId: string;
+    sourceItemId: string;
+    targetSpecId: string;
+    binding: string;
+    role: string;
+    revision: number;
+  }>;
+  timelines: Array<{
+    documentId: string;
+    title: string;
+    clipCount: number;
+    clipIds: string[];
+    clips: Array<{ clipId: string; trackId: string; inPoint: number; outPoint: number }>;
+    revision: number;
+  }>;
+  preservedJobs?: Array<{ jobId: string; status: string }>;
+  preservedResults?: Array<{ resultId: string; specId: string }>;
+  otherEditorDocuments: Array<{
+    documentId: string;
+    kind: string;
+    title: string;
+    revision: number;
+  }>;
+}
+
+export interface LinkedReplaceAdoptScope {
+  canvasItemIds: string[];
+  referenceIds: string[];
+  timelineDocumentIds: string[];
+}
+
+export interface LinkedReadSession {
+  sessionId: string;
+  assetId: string;
+  size: number;
+  mimeType: string;
+  revision: number;
+}
+
 export const creationPath = (id: string) => `/creation/projects/${id}`;
 
 /** Leaves browser connections free for saves, opening a canvas and live events. */
@@ -714,6 +855,13 @@ export class CreationClient {
   }
   mediaUrl(assetId: string, options: MediaReadOptions = {}) {
     options.signal?.throwIfAborted();
+    const asset = this.snapshot?.assets.find((item) => item.id === assetId);
+    if (
+      asset?.storage?.kind === "linked" &&
+      (asset.kind === "video" || asset.kind === "audio")
+    ) {
+      return this.streamUrl("asset", assetId, options.signal);
+    }
     const priority = options.priority ?? MEDIA_PRIORITY.action;
     let pending = this.media.get(assetId);
     if (pending) this.mediaReader.prioritize(assetId, priority);
@@ -936,6 +1084,23 @@ export class CreationClient {
       throw error;
     }
     return this.registerUpload(handle, name, kind, importedFrom);
+  }
+  async importArchiveEntry(
+    preparationId: string,
+    entry: string,
+    kind: Asset["kind"],
+    handle: string,
+    importedFrom?: "generated" | "edited",
+  ) {
+    try {
+      const info = await request<{ name: string }>(
+        creationPath(this.id) + "/uploads/" + handle + "/archive",
+        json("PUT", { preparationId, entry, kind }),
+      );
+      return await this.registerUpload(handle, info.name, kind, importedFrom);
+    } catch (error) {
+      throw new Error(tNow("errors.archive.registerMedia", { error: errorMessage(error) }), { cause: error });
+    }
   }
   /** Copies another project's asset on the server; no bytes pass through the page. */
   async copyAsset(
@@ -1293,6 +1458,193 @@ export class CreationClient {
       if ([...this.referenceStates.values()].includes("unknown")) this.checkReferences(this.snapshot);
     }
   }
+  async issueStreamToken(
+    targetKind: "asset" | "import",
+    targetId: string,
+    signal?: AbortSignal,
+  ): Promise<{ token: string; expiresInSeconds: number }> {
+    return request<{ token: string; expiresInSeconds: number }>(
+      `${creationPath(this.id)}/linked-media/stream-token`,
+      { ...json("POST", { targetKind, targetId }), signal },
+    );
+  }
+  async streamUrl(
+    targetKind: "asset" | "import",
+    targetId: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const { token } = await this.issueStreamToken(targetKind, targetId, signal);
+    const base =
+      targetKind === "asset"
+        ? `/api${creationPath(this.id)}/assets/${targetId}/content`
+        : `/api${creationPath(this.id)}/linked-media/imports/${targetId}/content`;
+    return `${base}?stream_token=${encodeURIComponent(token)}`;
+  }
+  async startLinkedImports(
+    items: Array<{ grantId: string; relativePaths: string[] }>,
+    operationId?: string,
+  ): Promise<LinkedImportRecord[]> {
+    const res = await request<{ imports: LinkedImportRecord[] }>(
+      `${creationPath(this.id)}/linked-media/imports`,
+      json("POST", { items, ...(operationId ? { operationId } : {}) }),
+    );
+    return res.imports;
+  }
+  async listLinkedImports(): Promise<LinkedImportRecord[]> {
+    const res = await request<{ imports: LinkedImportRecord[] }>(
+      `${creationPath(this.id)}/linked-media/imports`,
+      { headers },
+    );
+    return res.imports;
+  }
+  async cancelLinkedImport(importId: string): Promise<LinkedImportRecord> {
+    return request<LinkedImportRecord>(
+      `${creationPath(this.id)}/linked-media/imports/${importId}/cancel`,
+      json("POST", {}),
+    );
+  }
+  async retryLinkedImport(
+    importId: string,
+    body?: { grantId?: string; relativePath?: string; confirmed?: boolean },
+  ): Promise<LinkedImportRecord> {
+    return request<LinkedImportRecord>(
+      `${creationPath(this.id)}/linked-media/imports/${importId}/retry`,
+      json("POST", body ?? {}),
+    );
+  }
+  async getLinkedMediaStatus(
+    verifySync = false,
+    forceReverify = false,
+  ): Promise<LinkedMediaStatusResponse> {
+    return request<LinkedMediaStatusResponse>(
+      `${creationPath(this.id)}/linked-media/status?verify_sync=${verifySync}&force_reverify=${forceReverify}`,
+      { headers },
+    );
+  }
+  async checkLinkedReadiness(
+    assetIds: string[],
+    importIds: string[] = [],
+  ): Promise<LinkedReadinessResponse> {
+    return request<LinkedReadinessResponse>(
+      `${creationPath(this.id)}/linked-media/readiness`,
+      json("POST", { assetIds, importIds }),
+    );
+  }
+  async createReadSession(
+    assetId: string,
+    revision?: number,
+    signal?: AbortSignal,
+  ): Promise<LinkedReadSession> {
+    return request<LinkedReadSession>(
+      `${creationPath(this.id)}/linked-media/read-sessions`,
+      { ...json("POST", { assetId, ...(revision ? { revision } : {}) }), signal },
+    );
+  }
+  async readSessionRange(
+    sessionId: string,
+    start: number,
+    end: number,
+    signal?: AbortSignal,
+  ): Promise<ArrayBuffer> {
+    const res = await fetch(
+      `/api${creationPath(this.id)}/linked-media/read-sessions/${encodeURIComponent(sessionId)}/range?start=${start}&end=${end}`,
+      { headers, signal },
+    );
+    if (!res.ok) throw await responseError(res);
+    return res.arrayBuffer();
+  }
+  async deleteReadSession(sessionId: string): Promise<void> {
+    await fetch(
+      `/api${creationPath(this.id)}/linked-media/read-sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE", headers },
+    );
+  }
+  async relinkLinkedAsset(
+    assetId: string,
+    grantId: string,
+    relativePath: string,
+    expectedBindingVersion?: number,
+  ) {
+    return request<Record<string, unknown>>(
+      `${creationPath(this.id)}/linked-media/assets/${assetId}/relink`,
+      json(
+        "POST",
+        {
+          grantId,
+          relativePath,
+          ...(expectedBindingVersion ? { expectedBindingVersion } : {}),
+        },
+      ),
+    );
+  }
+  async relinkLinkedFolder(grantId: string, assetIds?: string[]) {
+    return request<{ results: Array<Record<string, unknown>> }>(
+      `${creationPath(this.id)}/linked-media/folder-relink`,
+      json("POST", { grantId, ...(assetIds ? { assetIds } : {}) }),
+    );
+  }
+  async previewReplaceLinkedAsset(assetId: string) {
+    return request<LinkedReplacePreview>(
+      `${creationPath(this.id)}/linked-media/assets/${assetId}/replace/preview`,
+      json("POST", {}),
+    );
+  }
+  async replaceLinkedAsset(
+    assetId: string,
+    body: {
+      grantId?: string;
+      relativePath?: string;
+      expectedPreviewDigest?: string;
+      adoptScope?: LinkedReplaceAdoptScope;
+    },
+  ) {
+    return request<Record<string, unknown>>(
+      `${creationPath(this.id)}/linked-media/assets/${assetId}/replace`,
+      json("POST", body),
+    );
+  }
+  async consolidateLinkedAsset(assetId: string) {
+    return request<{ assetId: string; storage: "managed"; revision: number }>(
+      `${creationPath(this.id)}/linked-media/assets/${assetId}/consolidate`,
+      json("POST", {}),
+    );
+  }
+  async consolidateLinkedAssets(assetIds: string[]) {
+    return request<{
+      results: Array<{ assetId: string; storage: "managed"; revision: number }>;
+    }>(
+      `${creationPath(this.id)}/linked-media/consolidate`,
+      json("POST", { assetIds }),
+    );
+  }
+  async linkedArchivePreflight(assetIds?: readonly string[]) {
+    const query =
+      assetIds && assetIds.length > 0
+        ? "?" + assetIds.map((id) => `asset_id=${encodeURIComponent(id)}`).join("&")
+        : "";
+    return request<LinkedArchivePreflightReport>(
+      `${creationPath(this.id)}/linked-media/archive-preflight${query}`,
+      { headers },
+    );
+  }
+  async prepareCanvasArchiveExport(document: unknown, expectedRevision?: number) {
+    return request<{
+      exportId: string;
+      filename: string;
+      size: number;
+      assetCount: number;
+      projectRevision: number;
+    }>(
+      `${creationPath(this.id)}/canvas-archive/export/prepare`,
+      json("POST", {
+        document,
+        ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+      }),
+    );
+  }
+  canvasArchiveExportUrl(exportId: string): string {
+    return `/api${creationPath(this.id)}/canvas-archive/export?export_id=${encodeURIComponent(exportId)}`;
+  }
   close() {
     this.stopSubscription();
     this.subscription = undefined;
@@ -1325,6 +1677,10 @@ export const creationClient = (id: string) => {
 
 /** The browser URL for a media field. Inline and object URLs are returned as is. */
 export async function resolveMediaSource(src: string, signal?: AbortSignal) {
+  const imp = parseLinkedImportSource(src);
+  if (imp) {
+    return creationClient(imp.projectId).streamUrl("import", imp.importId, signal);
+  }
   const source = parseAssetSource(src);
   return source
     ? creationClient(source.projectId).mediaUrl(source.assetId, { signal })

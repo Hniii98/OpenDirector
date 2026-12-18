@@ -27,6 +27,16 @@ import {
 } from "./CreationAssetPreview.tsx";
 import "./creation-assets.css";
 import { useT } from "../../i18n/I18nProvider.tsx";
+import {
+  DesktopImportChoiceDialog,
+  LinkedReplaceDialog,
+} from "./LinkedMediaDialogs.tsx";
+import {
+  classifyAssetAvailability,
+  linkedStatusKey,
+  classifyImportStatus,
+  useLinkedMediaState,
+} from "./linkedMediaState.ts";
 import { PREVIEW_LABEL_KEYS } from "../canvas/creationPreviewText.ts";
 import type { MessageKey } from "../../i18n/types.ts";
 
@@ -192,6 +202,19 @@ export function CreationAssetList({
     [error, setError] = useState("");
   const [actionError, setActionError] = useState("");
   const [importing, setImporting] = useState(false);
+  const [importChoiceOpen, setImportChoiceOpen] = useState(false);
+  const [replacingAsset, setReplacingAsset] = useState<{
+    assetId: string;
+    name: string;
+    availability?: string;
+  } | null>(null);
+  const hasLinkedAssets = Boolean(
+    loaded?.items.some((row) => row.asset.storage?.kind === "linked"),
+  );
+  const linkedMedia = useLinkedMediaState(
+    projectId,
+    hasLinkedAssets || Boolean(window.opendirectorDesktop?.linkedMedia),
+  );
   const [revision, setRevision] = useState(0);
   // The project whose complete list is on screen, and whether it changed
   // again while a load was already running.
@@ -634,11 +657,29 @@ export function CreationAssetList({
           </>
         ) : (
           <>
-            {actions.kind === "chat" && (
+            {(actions.kind === "chat" || actions.kind === "canvas") && (
               <div className="cw-project-asset-actions">
-                <button disabled={busy} onClick={() => fileInput.current?.click()}>
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    if (window.opendirectorDesktop?.linkedMedia) {
+                      setImportChoiceOpen(true);
+                    } else {
+                      fileInput.current?.click();
+                    }
+                  }}
+                >
                   {t(importing ? "workspaceModes.importingMedia" : "workspaceModes.importMedia")}
                 </button>
+                <DesktopImportChoiceDialog
+                  open={importChoiceOpen}
+                  onClose={() => setImportChoiceOpen(false)}
+                  onChooseCopy={() => fileInput.current?.click()}
+                  onChooseLink={() => void perform(async () => {
+                    await linkedMedia.startLinkedImportFromPicker(true);
+                    setRevision((n) => n + 1);
+                  })}
+                />
                 <input ref={fileInput} hidden type="file" multiple data-project-import
                   accept="image/*,.heic,.heif,video/*,audio/*,text/*,.md,.txt"
                   aria-label={t("workspaceModes.importMedia")}
@@ -648,16 +689,101 @@ export function CreationAssetList({
                     if (files.length) void perform(() => importFiles(files));
                   }}
                 />
-                <button disabled={busy} data-create-timeline onClick={() => void perform(async () => {
-                  const itemId = createdTimelineId ?? await actions.onCreateTimeline();
-                  if (!alive.current) return;
-                  // Creation has committed. An opening failure must retry this item.
-                  setCreatedTimelineId(itemId);
-                  await actions.onOpenTimeline(itemId);
-                  onClose();
-                })}>
-                  {t(createdTimelineId ? "workspaceModes.retryOpenTimeline" : "workspaceModes.createTimeline")}
-                </button>
+                {actions.kind === "chat" && (
+                  <button disabled={busy} data-create-timeline onClick={() => void perform(async () => {
+                    const itemId = createdTimelineId ?? await actions.onCreateTimeline();
+                    if (!alive.current) return;
+                    // Creation has committed. An opening failure must retry this item.
+                    setCreatedTimelineId(itemId);
+                    await actions.onOpenTimeline(itemId);
+                    onClose();
+                  })}>
+                    {t(createdTimelineId ? "workspaceModes.retryOpenTimeline" : "workspaceModes.createTimeline")}
+                  </button>
+                )}
+                {(() => {
+                  const unavailableLinkedIds = Object.values(linkedMedia.availabilityByAssetId)
+                    .filter((item) => {
+                      const cls = classifyAssetAvailability(item.availability);
+                      return cls === "failed" && item.availability !== "changed";
+                    })
+                    .map((item) => item.assetId);
+                  return unavailableLinkedIds.length > 0 && window.opendirectorDesktop?.linkedMedia ? (
+                    <button
+                      type="button"
+                      disabled={busy || linkedMedia.busy}
+                      onClick={() =>
+                        void perform(async () => {
+                          await linkedMedia.relinkFolderWithPicker(unavailableLinkedIds);
+                          setRevision((n) => n + 1);
+                        })
+                      }
+                    >
+                      {t("linkedMedia.actions.folderRelink")}
+                    </button>
+                  ) : null;
+                })()}
+              </div>
+            )}
+            {linkedMedia.imports.some((imp) => imp.status !== "registered") && (
+              <div className="cw-linked-list" aria-live="polite">
+                {linkedMedia.imports
+                  .filter((imp) => imp.status !== "registered")
+                  .map((imp) => {
+                    const cls = classifyImportStatus(imp.status);
+                    return (
+                      <div key={imp.importId}>
+                        <span>
+                          {imp.relativePath} —{" "}
+                          {cls === "pending"
+                            ? t("linkedMedia.readiness.verifyingBadge")
+                            : t(
+                                imp.status === "interrupted"
+                                  ? "linkedMedia.status.interrupted"
+                                  : imp.status === "cancelled"
+                                    ? "linkedMedia.status.cancelled"
+                                    : "linkedMedia.status.failed",
+                              )}
+                        </span>
+                        <span className="cw-linked-actions">
+                          {cls === "pending" ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                void perform(() => linkedMedia.cancelImport(imp.importId))
+                              }
+                            >
+                              {t("linkedMedia.actions.cancelImport")}
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void perform(() => linkedMedia.retryImport(imp.importId, false))
+                                }
+                              >
+                                {t("linkedMedia.actions.retry")}
+                              </button>
+                              {window.opendirectorDesktop?.linkedMedia ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void perform(() => linkedMedia.retryImport(imp.importId, true))
+                                  }
+                                >
+                                  {t("linkedMedia.actions.reselect")}
+                                </button>
+                              ) : null}
+                            </>
+                          )}
+                        </span>
+                      </div>
+                    );
+                  })}
               </div>
             )}
             <div className="cw-creation-asset-filters">
@@ -818,6 +944,12 @@ export function CreationAssetList({
                 const owner =
                   row.owners.find((owner) => owner.visible) ?? row.owners[0];
                 const name = owner?.title.trim() || row.asset.name;
+                const isLinked = row.asset.storage?.kind === "linked";
+                const linkedStatus = isLinked
+                  ? linkedMedia.availabilityByAssetId[row.asset.id]
+                  : undefined;
+                const linkedAvailability = linkedStatus?.availability ?? "online";
+                const linkedClass = classifyAssetAvailability(linkedAvailability);
                 return (
                   <div key={row.asset.id} className="cw-creation-asset-row">
                     {actions.kind === "canvas" && <input
@@ -894,17 +1026,80 @@ export function CreationAssetList({
                         {name}
                       </span>
                       <small>
-                        {actions.kind === "preview"
-                          ? t("assistant.result.preview")
-                          : actions.kind === "chat"
-                          ? t("workspaceModes.referenceAsset")
-                          : owner?.visible
-                          ? t("canvasNodes.assets.locate")
-                          : owner
-                            ? t("canvasNodes.assets.restore")
-                            : t("canvasNodes.assets.show")}
+                        {isLinked
+                          ? linkedClass === "ready"
+                            ? t("linkedMedia.badge.linked")
+                            : t(linkedStatusKey(linkedAvailability))
+                          : actions.kind === "preview"
+                            ? t("assistant.result.preview")
+                            : actions.kind === "chat"
+                              ? t("workspaceModes.referenceAsset")
+                              : owner?.visible
+                                ? t("canvasNodes.assets.locate")
+                                : owner
+                                  ? t("canvasNodes.assets.restore")
+                                  : t("canvasNodes.assets.show")}
                       </small>
                     </button>
+                    {isLinked && actions.kind !== "preview" && (
+                      <div className="cw-linked-actions">
+                        {linkedAvailability === "access_denied" ? (
+                          <button
+                            type="button"
+                            disabled={busy || linkedMedia.busy}
+                            onClick={() => void perform(() => linkedMedia.refresh(false, true))}
+                          >
+                            {t("linkedMedia.actions.recheck")}
+                          </button>
+                        ) : null}
+                        {linkedClass === "failed" && window.opendirectorDesktop?.linkedMedia ? (
+                          <button
+                            type="button"
+                            disabled={busy || linkedMedia.busy}
+                            onClick={() =>
+                              void perform(async () => {
+                                await linkedMedia.relinkAssetWithPicker(
+                                  row.asset.id,
+                                  linkedStatus?.bindingVersion,
+                                );
+                                setRevision((n) => n + 1);
+                              })
+                            }
+                          >
+                            {t("linkedMedia.actions.relink")}
+                          </button>
+                        ) : null}
+                        {linkedAvailability === "changed" ? (
+                          <button
+                            type="button"
+                            disabled={busy || linkedMedia.busy}
+                            onClick={() =>
+                              setReplacingAsset({
+                                assetId: row.asset.id,
+                                name,
+                                availability: linkedAvailability,
+                              })
+                            }
+                          >
+                            {t("linkedMedia.actions.replace")}
+                          </button>
+                        ) : null}
+                        {linkedClass === "ready" ? (
+                          <button
+                            type="button"
+                            disabled={busy || linkedMedia.busy}
+                            onClick={() =>
+                              void perform(async () => {
+                                await linkedMedia.consolidateAsset(row.asset.id);
+                                setRevision((n) => n + 1);
+                              })
+                            }
+                          >
+                            {t("linkedMedia.actions.consolidate")}
+                          </button>
+                        ) : null}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -968,6 +1163,18 @@ export function CreationAssetList({
           key={preview.id}
           projectId={projectId}
           preview={preview}
+        />
+      )}
+      {replacingAsset && (
+        <LinkedReplaceDialog
+          open
+          assetId={replacingAsset.assetId}
+          assetName={replacingAsset.name}
+          allowCurrentSource={replacingAsset.availability === "changed"}
+          loadPreview={linkedMedia.previewReplaceAsset}
+          onExecuteReplace={linkedMedia.replaceAsset}
+          onClose={() => setReplacingAsset(null)}
+          onReplaced={() => setRevision((n) => n + 1)}
         />
       )}
     </>
