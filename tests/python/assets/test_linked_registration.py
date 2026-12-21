@@ -15,6 +15,7 @@ from opendirector.infrastructure.local_projects import LocalProjects
 from project_paths import project_dir
 
 pytestmark = pytest.mark.cpu
+DEEPLY_NESTED_JSON = b'[' * 10000 + b']' * 10000
 
 
 def command(pid, kind, **payload):
@@ -85,6 +86,7 @@ def test_noop_rejection_and_conflict_preserve_existing_link(linked):
 
 
 @pytest.mark.parametrize('corrupt', [b'', b'{', b'{}', b'{"schemaVersion":2,"assets":{}}',
+                                     pytest.param(DEEPLY_NESTED_JSON, id='deeply-nested'),
                                      json.dumps(dict(schemaVersion=1, projectId=str(uuid4()), assets={})).encode()])
 def test_damaged_sidecar_stays_untouched(linked, corrupt):
     store, session, cmd, record, side = linked
@@ -161,6 +163,18 @@ def delete_asset(store, session, asset):
         expectedVersions=[dict(objectType='asset', id=asset.id, revision=asset.revision)],
         expectedPreview=preview['fingerprint'], payload=dict(assetIds=[asset.id], clearHistory=True)))
     return store.execute(remove, session=session)
+
+
+def test_deeply_nested_sidecar_cannot_hide_published_delete_receipt(linked):
+    store, session, cmd, record, side = linked
+    CreationAssets(store).register_linked(cmd, record, session=session)
+    asset, = store.snapshot(cmd.projectId).assets
+    side.write_bytes(DEEPLY_NESTED_JSON)
+    receipt = delete_asset(store, session, asset)
+    assert receipt.status == 'applied'
+    assert store.receipt(cmd.projectId, receipt.commandId) == receipt
+    assert not store.snapshot(cmd.projectId).assets
+    assert side.read_bytes() == DEEPLY_NESTED_JSON
 
 
 def test_delete_only_removes_matching_link_and_old_declarations_cannot_revive(linked):

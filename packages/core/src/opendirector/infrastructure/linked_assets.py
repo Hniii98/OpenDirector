@@ -39,7 +39,7 @@ class LinkedAssets(Contract):
             return links
         except FileNotFoundError:
             return cls(schemaVersion=1, projectId=project_id, assets={})
-        except (ValueError, OSError, ProjectError) as error:
+        except (ValueError, RecursionError, OSError, ProjectError) as error:
             raise ProjectError('工程素材引用记录不可用，原文件已保留。', 409, code='storage_unavailable') from error
 
     def published(self, records):
