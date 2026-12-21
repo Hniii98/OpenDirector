@@ -182,6 +182,82 @@ def test_explicit_activation_retry_never_resubmits(linked, tmp_path, monkeypatch
         imports.close()
 
 
+def test_cli_linked_selection_uses_desktop_grant_and_rejects_raw_paths(linked, tmp_path, monkeypatch):
+    import httpx
+    import json
+    from opendirector import cli
+    from typer.testing import CliRunner
+    store, session, cmd, _, _ = linked
+    pid = cmd.projectId
+    source = tmp_path / 'frame.png'
+    calls = []
+
+    async def pick(action):
+        calls.append(action)
+        return [str(source)]
+
+    monkeypatch.setenv('OPENDIRECTOR_API_URL', 'http://testserver')
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session}
+    desktop = create_app(store.local, desktop_media=(tmp_path / 'profile', 'a' * 64), pick_media=pick)
+    with TestClient(desktop, headers=headers) as api:
+        base = f'/api/creation/projects/{pid}'
+        assert api.post(base + '/linked-media/actions', json=dict(action='select', files=[str(source)])).status_code == 422
+        assert not calls
+        original_client = httpx.Client
+
+        def forward(request):
+            response = api.request(request.method, str(request.url), headers=dict(request.headers), content=request.read())
+            return httpx.Response(response.status_code, headers=response.headers, content=response.content)
+
+        monkeypatch.setattr(cli.httpx, 'Client', lambda **kwargs: original_client(**kwargs, transport=httpx.MockTransport(forward)))
+        prefix = ['--project', str(pid), '--session', session, 'asset', 'linked']
+        selected = CliRunner().invoke(cli.app, prefix + ['select'])
+        assert selected.exit_code == 0, (selected.exception, selected.output)
+        task, = json.loads(selected.output)['tasks']
+        assert calls == ['select'] and str(tmp_path) not in selected.output
+        wait_for(api, base + '/linked-imports/' + task['importId'], 'completed')
+        status = CliRunner().invoke(cli.app, prefix + ['status'])
+        assert status.exit_code == 0, status.exception
+        assert json.loads(status.output)['links'][0]['assetId'] == task['assetId']
+        # An invocation-owned lease must remain CLI while polling. The browser
+        # heartbeat tries to change its kind and the session store rejects it.
+        own = CliRunner().invoke(cli.app, ['--project', str(pid), 'asset', 'linked', 'select'])
+        assert own.exit_code == 0, (own.exception, own.output)
+        assert json.loads(own.output)['tasks'][0]['status'] == 'completed'
+
+
+def test_relink_needs_native_grant_and_consolidation_uses_existing_binding(linked, tmp_path):
+    store, session, cmd, _, side = linked
+    pid = cmd.projectId
+    base = f'/api/creation/projects/{pid}'
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session}
+    native = {'X-OpenDirector-Media': 'e' * 64}
+    source = tmp_path / 'frame.png'
+    app = create_app(store.local, desktop_media=(tmp_path / 'profile', 'e' * 64))
+    with TestClient(app, headers=headers) as client:
+        task, = client.post(base + '/linked-imports', json={'files': [str(source)]}, headers=native).json()
+        wait_for(client, base + '/linked-imports/' + task['importId'], 'completed')
+        url = base + '/linked-media'
+        moved = source.rename(source.with_name('moved.png'))
+        state, = client.get(url).json()
+        assert state.pop('status') == 'offline'
+        payload = {**state, 'operationId': str(uuid4()), 'candidate': str(moved)}
+        assert client.post(url + '/relink', json=payload).status_code == 404
+        response = client.post(url + '/relink', json=payload, headers=native)
+        assert response.status_code == 200 and str(moved.name) not in response.text
+        result = wait_for(client, url + '/operations/' + payload['operationId'], 'succeeded')
+        assert result['receipt']['bindingVersion'] == 2
+        state, = client.get(url).json()
+        assert state.pop('status') == 'online'
+        payload = {**state, 'operationId': str(uuid4())}
+        assert client.post(url + '/consolidate', json=payload).status_code == 200
+        result = wait_for(client, url + '/operations/' + payload['operationId'], 'succeeded')
+        assert result['receipt']['storage'] == 'managed'
+        assert client.get(url).json() == []
+        assert not side.exists()
+        assert (side.parent / 'assets' / task['assetId']).read_bytes() == moved.read_bytes()
+
+
 def test_closing_temporary_range_stops_cleanly_without_truncating_fixed_length():
     import asyncio
     from io import BytesIO
@@ -212,3 +288,64 @@ def test_closing_temporary_range_stops_cleanly_without_truncating_fixed_length()
         assert normal.headers['content-length'] == '5'
 
     asyncio.run(consume())
+
+
+def test_agent_requests_native_picker_and_reuses_storage_operations(linked, tmp_path):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from opendirector.agent.tools import AgentTools
+    from opendirector.application.library.linked_imports import LinkedImports
+    from opendirector.infrastructure.model_configs import ModelConfigs
+    from opendirector.infrastructure.linked_bindings import MediaBindings
+    from pydantic import ValidationError
+
+    store, session, cmd, _, side = linked
+    pid = cmd.projectId
+    store.media_bindings = MediaBindings(store, tmp_path / 'profile')
+    source = tmp_path / 'frame.png'
+    selections = []
+
+    async def pick(action):
+        selections.append(action)
+        return [str(source)]
+
+    imports = LinkedImports(store, lambda _: None, pick=pick)
+    tools = AgentTools(store, SimpleNamespace(linked_imports=imports), ModelConfigs(tmp_path))
+    turn = uuid4()
+
+    async def call(action, **kwargs):
+        return await tools.execute(pid, turn, session, str(uuid4()), 'linked_media', dict(action=action, **kwargs), [], None)
+
+    async def exercise():
+        with pytest.raises(ValidationError):
+            await call('select', path=str(source))
+        assert not selections
+        selected = await call('select')
+        assert str(tmp_path) not in json.dumps(selected)
+        task, = selected['tasks']
+        for _ in range(100):
+            state = await call('status')
+            if state['tasks'][0]['status'] == 'completed':
+                break
+            await asyncio.sleep(.05)
+        item, = state['links']
+        assert item.pop('status') == 'online' and item['assetId'] == task['assetId']
+        for action in ('relink', 'consolidate'):
+            operation = str(uuid4())
+            await call(action, targets=[dict(item, operationId=operation)])
+            for _ in range(100):
+                result = await call('operation', operationId=operation)
+                if result['status'] == 'succeeded':
+                    break
+                await asyncio.sleep(.05)
+            assert result['status'] == 'succeeded'
+            item['bindingVersion'] = 2
+        assert not (await call('status'))['links']
+        assert selections == ['select', 'relink']
+        assert (side.parent / 'assets' / task['assetId']).read_bytes() == source.read_bytes()
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        imports.close()
