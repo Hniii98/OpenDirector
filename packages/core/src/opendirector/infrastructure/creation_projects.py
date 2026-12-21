@@ -546,6 +546,8 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                 raise ProjectError(str(error), 409, code='storage_unavailable') from error
             with self.local.lease_db_write() as db:
                 self.local.bump_project_fence(db, command.projectId, '', state='active')
+            if self.media_bindings:
+                self.media_bindings.forget_project(command.projectId)
             if not recoverable:
                 remove_project_work(self.local.state_dir / 'agent-work', command.projectId)
             return receipt

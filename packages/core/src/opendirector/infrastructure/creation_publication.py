@@ -229,6 +229,12 @@ class CommitPublication:
                     with self.local.lease_db_write() as lease_db:
                         self._lease(lease_db, command.projectId, path, session)
                         links.published((record, *records)).save(path)
+                    if self.media_bindings:
+                        for aid in removed:
+                            binding = self.media_bindings.binding(command.projectId, aid)
+                            if binding and binding.command_id == links.assets[aid].commandId:
+                                self.media_bindings.forget(command.projectId, aid, binding.command_id,
+                                                           binding.binding_version)
             except (ProjectError, OSError, sqlite3.Error):
                 pass
         return receipt
