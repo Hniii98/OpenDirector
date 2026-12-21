@@ -177,6 +177,29 @@ def test_deeply_nested_sidecar_cannot_hide_published_delete_receipt(linked):
     assert side.read_bytes() == DEEPLY_NESTED_JSON
 
 
+def test_busy_lease_db_during_sidecar_cleanup_preserves_delete_receipt(linked, monkeypatch):
+    store, session, cmd, record, side = linked
+    CreationAssets(store).register_linked(cmd, record, session=session)
+    asset, = store.snapshot(cmd.projectId).assets
+    original = side.read_bytes()
+    blocker = store.local._connect_db(readonly=False, timeout=1)
+
+    def hold_writer(stage):
+        if stage == 'finished':
+            blocker.execute('BEGIN IMMEDIATE')
+
+    monkeypatch.setattr(store, '_checkpoint', hold_writer)
+    try:
+        receipt = delete_asset(store, session, asset)
+        assert blocker.in_transaction
+    finally:
+        blocker.close()
+    assert receipt.status == 'applied'
+    assert store.receipt(cmd.projectId, receipt.commandId) == receipt
+    assert not store.snapshot(cmd.projectId).assets
+    assert side.read_bytes() == original and store.linked_command_id(asset) is None
+
+
 def test_delete_only_removes_matching_link_and_old_declarations_cannot_revive(linked):
     store, session, cmd, record, side = linked
     service = CreationAssets(store)

@@ -6,6 +6,7 @@ abandoned intents, and directory-changing commands keep catalog coordination.
 """
 from collections.abc import Callable
 import os
+import sqlite3
 import time
 from uuid import UUID
 
@@ -228,7 +229,7 @@ class CommitPublication:
                     with self.local.lease_db_write() as lease_db:
                         self._lease(lease_db, command.projectId, path, session)
                         links.published((record, *records)).save(path)
-            except (ProjectError, OSError):
+            except (ProjectError, OSError, sqlite3.Error):
                 pass
         return receipt
 
