@@ -62,6 +62,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
 
     def __init__(self, local: LocalProjects):
         self.local = local
+        self.media_bindings = None
         self.root = local.root
         self.state_dir = directory(local.state_dir)
         self.library_state_dir = directory(local.repository / ".opendirector")
