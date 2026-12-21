@@ -96,6 +96,50 @@ def test_cancelled_hash_cannot_publish_or_reopen_a_preview(linked, tmp_path, mon
     assert not store.snapshot(pid).assets and not side.exists()
 
 
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='requires FFmpeg')
+def test_mixed_import_and_restart_seek_real_originals(linked, tmp_path, monkeypatch):
+    store, session, cmd, _, side = linked
+    pid = cmd.projectId
+    base = f'/api/creation/projects/{pid}'
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session}
+    profile = tmp_path / 'profile'
+    sources = [tmp_path / name for name in ('external.mkv', 'external.mp4', 'sound.wav', 'frame.png')]
+    for source in sources[:3]:
+        signal = 'sine=frequency=300' if source.suffix == '.wav' else 'color=c=blue:s=64x48:r=10'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', signal, '-t', '0.5', str(source)],
+                       check=True, timeout=20)
+
+    def desktop():
+        return TestClient(create_app(store.local, desktop_media=(profile, 'd' * 64)), headers=headers)
+
+    with desktop() as client:
+        response = client.post(base + '/linked-imports', json={'files': list(map(str, sources))},
+                               headers={'X-OpenDirector-Media': 'd' * 64})
+        assert response.status_code == 200, response.text
+        tasks = [wait_for(client, base + '/linked-imports/' + task['importId'], 'completed')
+                 for task in response.json()]
+        assert [task['kind'] for task in tasks] == ['video', 'video', 'audio', 'image']
+        assert tasks[0]['metadata']['mimeType'] == 'video/x-matroska'
+        assert not list((side.parent / 'assets').glob('*'))
+
+    from opendirector.infrastructure import linked_bindings
+    monkeypatch.setattr(linked_bindings, 'stream_identity', lambda stream: pytest.fail('unexpected full reread'))
+    with desktop() as client:
+        for task, source in zip(tasks, sources):
+            url = base + '/assets/' + task['assetId'] + '/content?revision=1'
+            data = source.read_bytes()
+            for start in (0, len(data) // 2, len(data) - 9):
+                response = client.get(url, headers={'Range': f'bytes={start}-{start+8}'})
+                assert response.status_code == 206, response.text[:180]
+                assert response.content == data[start:start+9]
+            assert client.get(url, headers={'If-None-Match': response.headers['etag']}).status_code == 304
+        sources[-1].unlink()
+        assert client.get(url).status_code == 409
+    with TestClient(create_app(store.local), headers=headers) as web:
+        url = base + '/assets/' + tasks[0]['assetId'] + '/content'
+        assert web.get(url).status_code == 409
+
+
 def test_explicit_activation_retry_never_resubmits(linked, tmp_path, monkeypatch):
     from opendirector.application.library.linked_imports import LinkedImports
     from opendirector.infrastructure.linked_bindings import MediaBindings

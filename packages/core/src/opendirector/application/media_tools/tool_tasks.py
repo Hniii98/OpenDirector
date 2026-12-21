@@ -217,7 +217,7 @@ class ToolTasks(ToolTaskLifecycle):
             records = self.assets._records(directory, project_id)
             if source_id not in records or records[source_id]['kind'] != 'image':
                 raise ProjectError('来源图片不存在，请重新上传。', 409)
-            return media.open_image(self.assets.read_bytes(project_id, source_id))
+            return media.open_image(self.assets.read_bytes(project_id, source_id, local=False))
 
         image = await asyncio.to_thread(read)
         config, adapter = self._model('image.segment', value.get('modelConfigId'))
@@ -571,7 +571,8 @@ class ToolTasks(ToolTaskLifecycle):
 
                 def read(asset_id):
                     record = records[asset_id]
-                    return Source(record['kind'], self.assets.read_bytes(task['projectId'], asset_id), record['name'])
+                    data = self.assets.read_bytes(task['projectId'], asset_id, local=not task['modelConfigIds'])
+                    return Source(record['kind'], data, record['name'])
                 sources = await blocking(lambda: [read(item) for item in task['sourceAssetIds']])
                 mask = (await blocking(read, task['maskAssetId'])).data if task['maskAssetId'] else None
                 annotation = (await blocking(read, task['annotationAssetId'])).data if task.get('annotationAssetId') else None

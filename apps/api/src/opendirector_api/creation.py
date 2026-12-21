@@ -691,7 +691,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
     def content(project_id: UUID, asset_id: UUID, revision: int | None = Query(default=None, ge=1),
                 range_header: str | None = Header(default=None, alias='Range'),
                 if_none_match: str | None = Header(default=None, alias='If-None-Match')):
-        stream, asset = assets.open_media(project_id, asset_id, revision=revision)
+        stream, asset = assets.open_media(project_id, asset_id, revision=revision, purpose='display')
         etag = '"' + asset.fingerprint + '"'
         headers = {'Accept-Ranges': 'bytes', 'ETag': etag, 'Cache-Control': 'private, no-cache',
                    'X-Content-Type-Options': 'nosniff', ASSET_REVISION_HEADER: str(asset.revision),

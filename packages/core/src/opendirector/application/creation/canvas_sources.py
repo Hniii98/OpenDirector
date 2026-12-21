@@ -53,9 +53,7 @@ class CanvasSources:
         def read(value):
             # The snapshot above already pins this read; reloading the chain per
             # media request made a grid of thumbnails wait seconds for nothing.
-            stream, _ = CreationAssets(self.projects).open_media(project_id, value['assetId'], snapshot=snapshot)
-            with stream:
-                return stream.read()
+            return CreationAssets(self.projects).read_input(project_id, value['assetId'], snapshot=snapshot)
         rows = []
         visible = visible_item_ids(snapshot)
         for item in snapshot.canvasItems:
@@ -125,12 +123,12 @@ class CanvasSources:
         media = []
         total = 0
         for destination, value in resources.items():
+            if value['size'] > 50 * 1024 * 1024:
+                raise ProjectError('来源素材超过大小限制。', 413)
             payload = read(value)
             total += len(payload)
             if total > 256 * 1024 * 1024:
                 raise ProjectError('来源素材总量超过限制。', 413)
-            if len(payload) > 50 * 1024 * 1024:
-                raise ProjectError('来源素材超过大小限制。', 413)
             with tempfile.TemporaryDirectory(prefix='opendirector-source-') as folder:
                 path = Path(folder) / 'media'
                 path.write_bytes(payload)
