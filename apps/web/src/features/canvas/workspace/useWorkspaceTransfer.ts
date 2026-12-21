@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { flushSync } from "react-dom";
-import { errorMessage } from "../../../backend/api.ts";
+import { errorMessage, request, sessionId } from "../../../backend/api.ts";
+import { desktopExportStarted } from "../../../desktop.ts";
 
 import {
   canvasSources,
@@ -34,7 +35,7 @@ import { applyCommand, createNode, nextNodeTitle, type CanvasCommand, type Canva
 import { copySelection, cutSelection, deleteSelection, groupDescendants, groupSelection, pasteFragment, ungroupSelection, type CanvasFragment } from "../operations";
 import { createZip } from "../../library/zipArchive";
 
-import { buildCanvasArchive, readCanvasArchive } from "../../library/canvasArchive.ts";
+import { buildCanvasArchive, planCanvasArchive, readCanvasArchive } from "../../library/canvasArchive.ts";
 import {
   canvasClipboardFormats,
   canvasClipboardId,
@@ -778,29 +779,55 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
     }
   };
   const exportDocument = async () => {
+    const finish = desktopExportStarted();
     try {
       const document = historyRef.current.present;
-      const archive = await buildCanvasArchive(document, {
-        read: (src, mimeType) => creationClient(document.id).originalMedia(src, mimeType),
-      });
+      const client = creationClient(document.id);
+      const read = (src: string, mimeType?: string) => client.originalMedia(src, mimeType);
+      const save = window.opendirectorDesktop?.saveCanvas;
+      if (save) {
+        const plan = await planCanvasArchive(document, { read }, (src) => {
+          const api = /^\/api\/creation\/projects\/([^/]+)\/assets\/([^/]+)\/(content|browser-image)$/.exec(src);
+          const asset = client.assetForSource(api ? assetSource(api[1]!, api[2]!) : src);
+          if (!asset) {
+            if (api || parseAssetSource(src)) throw new Error(t("errors.archive.readMedia"));
+            return;
+          }
+          return { assetId: asset.id, sha256: asset.fingerprint.slice(7),
+            byteSize: asset.metadata.size, mimeType: asset.metadata.mimeType };
+        });
+        const result = await save({ project: document.id, session: sessionId }, plan);
+        if (!result || result.errorCode) throw new Error(result?.message || t("errors.archive.readMedia"));
+        return;
+      }
+      const archive = await buildCanvasArchive(document, { read });
       downloadFile(archive.blob, archive.filename);
     } catch (error) {
       notify(errorMessage(error));
+    } finally {
+      finish();
     }
   };
   /** Reads an archive and lands it as a new project. Throws so callers can classify. */
   const importCanvasArchive = async (archive: Blob) => {
-    const contents = await readCanvasArchive(archive);
-    const switched = await switchDocument(
-      () => importWorkspaceDocument(contents.document),
-      true,
-      true,
-    );
-    return {
-      title: contents.document.title,
-      assets: contents.assets,
-      switched,
-    };
+    const project = historyRef.current.present.id;
+    const staged = archive instanceof File && /\.canvas$/i.test(archive.name)
+      ? await window.opendirectorDesktop?.openCanvas?.({ project, session: sessionId }, archive)
+      : undefined;
+    if (staged && "errorCode" in staged)
+      throw new Error(staged.message || t("errors.archive.integrity"));
+    try {
+      const contents = await readCanvasArchive(staged ?? archive);
+      const switched = await switchDocument(
+        () => importWorkspaceDocument(contents.document),
+        true,
+        true,
+      );
+      return { title: contents.document.title, assets: contents.assets, switched };
+    } finally {
+      if (staged) await request(`/creation/projects/${project}/canvas-archives/${staged.operationId}`,
+        { method: "DELETE" }).catch(() => {});
+    }
   };
   const importDocument = async (file: File) => {
     try {

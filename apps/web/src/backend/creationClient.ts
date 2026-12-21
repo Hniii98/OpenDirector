@@ -990,6 +990,12 @@ export class CreationClient {
     );
     return this.registerUpload(handle, info.name || name, info.kind || "video");
   }
+  async importArchiveEntry(operation: string, token: string, handle: string,
+    name: string, kind: Asset["kind"], importedFrom?: "generated" | "edited") {
+    await storageRequest(`${creationPath(this.id)}/canvas-archives/${operation}/uploads/${handle}`,
+      json("PUT", { token, name, kind }));
+    return this.registerUpload(handle, name, kind, importedFrom);
+  }
   private async registerUpload(
     handle: string,
     name: string,

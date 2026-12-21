@@ -56,7 +56,7 @@ import {
   classifyImportFile,
   readEditorResource,
 } from "../features/media-tools/editorMedia.ts";
-import { copyMotionWebDoc, type MotionWebDoc } from "../features/motion/motionWebDoc.ts";
+import { copyMotionWebDoc, rewriteMotionMedia, type MotionWebDoc } from "../features/motion/motionWebDoc.ts";
 import { sanitizeMotionChatHistory } from "../features/motion/motionPresets.ts";
 
 /** Every comparison here is over a document that carries its media inline, so
@@ -187,7 +187,9 @@ export class CreationProjection {
      * treating the upload as a plain user file. */
     importedFrom?: "generated" | "edited";
   }) {
-    const existing = resource.src && this.client.assetForSource(resource.src);
+    // One ZIP entry can represent several independently editable source assets.
+    const stagedId = resource.src?.startsWith("opendirector-archive://") && resource.assetId;
+    const existing = !stagedId && resource.src && this.client.assetForSource(resource.src);
     if (existing && !resource.fresh) return assetReference(existing);
     const retainedId = resource.assetId ?? resource.id;
     const retained =
@@ -199,7 +201,8 @@ export class CreationProjection {
       return assetReference(retained);
     // The archive source only widens the key when set: `editorData` seeds this
     // cache with `::<kind>:<src>`, so the plain form must stay byte-identical.
-    const base = `${resource.identity ?? ""}:${resource.previous?.assetId ?? ""}:${resource.kind}:${resource.motionRenderJobId ?? resource.src ?? resource.text ?? ""}`;
+    const identity = resource.identity ?? (stagedId ? `asset:${stagedId}` : "");
+    const base = `${identity}:${resource.previous?.assetId ?? ""}:${resource.kind}:${resource.motionRenderJobId ?? resource.src ?? resource.text ?? ""}`;
     const key = resource.importedFrom
       ? `${base}:${resource.importedFrom}`
       : base;
@@ -225,6 +228,15 @@ export class CreationProjection {
             resource.previous,
           );
         if (!resource.src) throw new Error(tNow("errors.backend.mediaEmpty"));
+        const staged = /^opendirector-archive:\/\/([a-f0-9-]{36})\/([a-f0-9-]{36})\/([^/]+)$/.exec(resource.src);
+        if (staged) {
+          const mime = decodeURIComponent(staged[3]!);
+          const suffix = extension[mime] ?? mime.split("/")[1] ?? "bin";
+          const name = /\.[\w]+$/.test(resource.title) ? resource.title : resource.title + "." + suffix;
+          const handle = this.importHandles.get(key) ?? crypto.randomUUID();
+          this.importHandles.set(key, handle);
+          return this.client.importArchiveEntry(staged[1]!, staged[2]!, handle, name, resource.kind, resource.importedFrom);
+        }
         let blob: Blob;
         if (existing) blob = await this.client.blob(existing.id);
         else if (/^data:/i.test(resource.src)) blob = dataUrlToBlob(resource.src);
@@ -254,7 +266,7 @@ export class CreationProjection {
       this.imported.set(key, pending);
     }
     const imported = await pending;
-    if (resource.src && !resource.identity)
+    if (resource.src && !identity)
       this.client.rememberSource(resource.src, imported.assetId);
     return imported;
   }
@@ -1528,6 +1540,20 @@ export class CreationProjection {
         return { ...common, kind, data: node.data.stack! };
       case "motion": {
         const data = node.data.motion!;
+        const sources = new Map<string, string>();
+        const inputs = await Promise.all((data.inputs ?? []).map(async (entry) => {
+          const asset = slotAssets.get(entry.id) ?? (await ref(entry.resource));
+          const src = entry.resource.src;
+          if (src?.startsWith("opendirector-archive://"))
+            sources.set(src, assetSource(this.client.id, asset.assetId));
+          return { id: entry.id, title: entry.resource.title, asset };
+        }));
+        const web = data.web && copyMotionWebDoc(data.web);
+        if (web) {
+          rewriteMotionMedia(web, sources);
+          if ([web.html, web.css, web.script].some((text) => text?.includes("opendirector-archive://")))
+            throw new Error(tNow("errors.archive.transientMedia"));
+        }
         return {
           ...common,
           kind,
@@ -1537,19 +1563,8 @@ export class CreationProjection {
             fps: data.fps,
             duration: data.duration,
             presetId: data.presetId ?? null,
-            ...(data.web ? { web: copyMotionWebDoc(data.web) } : {}),
-            ...(data.inputs?.length
-              ? {
-                  inputs: await Promise.all(
-                    data.inputs.map(async (entry) => ({
-                      id: entry.id,
-                      title: entry.resource.title,
-                      asset:
-                        slotAssets.get(entry.id) ?? (await ref(entry.resource)),
-                    })),
-                  ),
-                }
-              : {}),
+            ...(web ? { web } : {}),
+            ...(inputs.length ? { inputs } : {}),
             ...(data.audioVolume !== undefined && data.audioVolume !== 1
               ? { audioVolume: data.audioVolume }
               : {}),
@@ -1782,6 +1797,7 @@ export class CreationProjection {
             : await this.importResource({
                 kind: node.type as Asset["kind"],
                 title: node.data.title,
+                assetId: node.data.src?.startsWith("opendirector-archive://") ? node.data.backendAssetId : undefined,
                 src: node.data.src,
                 text: node.data.text,
                 identity: layerEdit

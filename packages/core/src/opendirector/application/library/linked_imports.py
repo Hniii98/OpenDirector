@@ -51,6 +51,7 @@ class LinkedImports:
         self.bindings.renders = TimelineRenders(projects)
         self.assets = CreationAssets(projects)
         self.changes = LinkedChanges(projects)
+        self.archives = None
         self.publish = publish
         self.lock = RLock()
         self.tasks = {}
@@ -268,6 +269,8 @@ class LinkedImports:
             return sum(t.status in {'preparing', 'ready'} for t in self.tasks.values())
 
     def release(self, session=None):
+        if self.archives:
+            self.archives.release(session)
         self.bindings.renders.release(session)
         self.changes.release(session)
         with self.lock:

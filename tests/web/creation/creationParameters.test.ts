@@ -1280,3 +1280,18 @@ import projectFixture from "../../fixtures/creation-project.json" with { type: "
     assert.equal(linkedEdge.intent, "post_edit_result");
   });
 }
+
+test("desktop archive restores motion HTML, CSS and script to project media", async (t) => {
+  const project = crypto.randomUUID(), assetId = crypto.randomUUID();
+  const token = `opendirector-archive://${crypto.randomUUID()}/${crypto.randomUUID()}/image%2Fpng`;
+  const projection = new CreationProjection(new CreationClient(project));
+  t.mock.method(projection, "importResource", async () => ({ assetId, kind: "image" }));
+  const web = { html: `<img src="${token}">`, css: `background:url("${token}")`, script: `load("${token}")` };
+  const motion = { web, inputs: [{ id: "photo", resource: { src: token, kind: "image", title: "A" } }] };
+  const input = await projection["editorInput"]({ data: { motion } } as never, "motion");
+  assert.equal(input.kind, "motion");
+  if (input.kind !== "motion") return;
+  for (const field of ["html", "css", "script"] as const)
+    assert.equal(input.data.web?.[field], web[field].replace(token, `opendirector-asset://${project}/${assetId}`));
+  assert.ok(!JSON.stringify(input).includes("opendirector-archive://"));
+});

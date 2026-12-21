@@ -8,6 +8,7 @@ import { parseDocument } from "../canvas/storage.ts";
 import { createZip, readZip, type ZipEntry } from "./zipArchive.ts";
 import { tNow } from "../../i18n/messages.ts";
 import { parseAssetSource } from "../../backend/assetSource.ts";
+import { rewriteMotionMedia } from "../motion/motionWebDoc.ts";
 
 /** A `.canvas` file is a ZIP archive: `manifest.json` describes the export,
  * `canvas.json` is the document and `assets/` holds the media bytes. Keeps the
@@ -165,10 +166,58 @@ function asProvenance(value: unknown): ArchiveProvenance | undefined {
 }
 
 /** Media lives in `assets/`; the document keeps a relative reference to it. */
+export interface ArchiveMedia {
+  assetId: string;
+  byteSize: number;
+  mimeType: string;
+  sha256: string;
+}
+
+export interface CanvasPlan {
+  filename: string;
+  canvas: string;
+  manifest: ArchiveManifest;
+  sources: Record<string, ({ assetId: string } | { inline: string })[]>;
+}
+
 export async function buildCanvasArchive(
   document: CanvasDocument,
   options: CanvasArchiveOptions = {},
 ): Promise<CanvasArchive> {
+  const { assets, manifest, canvasJson, filename } = await collectCanvas(document, options);
+  const entries: ZipEntry[] = [
+    {
+      path: "manifest.json",
+      data: new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`),
+      compress: true,
+    },
+    {
+      path: CANVAS_DOCUMENT_ENTRY,
+      data: new TextEncoder().encode(canvasJson),
+      compress: true,
+    },
+    ...assets.map((asset) => ({ path: asset.path, data: asset.data })),
+  ];
+  return {
+    blob: await createZip(entries, options.now ?? new Date()),
+    filename,
+    assets: assets.map((asset) => asset.path),
+  };
+}
+
+export async function planCanvasArchive(
+  document: CanvasDocument, options: CanvasArchiveOptions,
+  resolve: (src: string) => ArchiveMedia | undefined,
+): Promise<CanvasPlan> {
+  const { sources, filename, canvasJson, manifest } = await collectCanvas(document, options, resolve);
+  return { sources, filename, canvas: canvasJson, manifest };
+}
+
+async function collectCanvas(
+  document: CanvasDocument, options: CanvasArchiveOptions,
+  resolve?: (src: string) => ArchiveMedia | undefined,
+) {
+  const sources: CanvasPlan["sources"] = {};
   const read = options.read ?? readMedia;
   const copy = structuredClone(document);
   const paths = new Map<string, Promise<string>>();
@@ -185,18 +234,26 @@ export async function buildCanvasArchive(
     const known = paths.get(src);
     if (known) return known;
     const pending = (async () => {
-      const blob = await read(src, mimeType);
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      const type = blob.type || mimeType;
-      const digest = await sha256(bytes);
+      const media = resolve?.(src);
+      const blob = media ? undefined : await read(src, mimeType);
+      const bytes = blob ? new Uint8Array(await blob.arrayBuffer()) : new Uint8Array();
+      const type = media?.mimeType || blob?.type || mimeType;
+      const digest = media?.sha256 ?? await sha256(bytes);
       const shared = digest ? byDigest.get(digest) : undefined;
+      const path = shared ?? `${CANVAS_ASSET_DIRECTORY}/${uniquePath(title, type, taken)}`;
+      if (resolve) {
+        const list = (sources[path] ??= []);
+        if (media) {
+          if (!list.some((s) => "assetId" in s && s.assetId === media.assetId))
+            list.push({ assetId: media.assetId });
+        } else if (!shared) list.push({ inline: base64(bytes) });
+      }
       if (shared) return shared;
-      const path = `${CANVAS_ASSET_DIRECTORY}/${uniquePath(title, type, taken)}`;
       assets.push({
         path,
         data: bytes,
         mimeType: type,
-        byteSize: bytes.length,
+        byteSize: media?.byteSize ?? bytes.length,
         sha256: digest,
         provenance,
       });
@@ -270,20 +327,9 @@ export async function buildCanvasArchive(
         }
       } catch {}
     }
-    const rewriteWeb = (s: string) => {
-      let cur = s;
-      for (const [oldU, newU] of exportMap) {
-        if (cur.includes(oldU)) cur = cur.split(oldU).join(newU);
-      }
-      return cur;
-    };
     for (const node of [...copy.nodes, ...(copy.hiddenNodes ?? [])]) {
       const web = node.data.motion?.web;
-      if (web) {
-        web.html = rewriteWeb(web.html);
-        web.css = rewriteWeb(web.css);
-        if (web.script) web.script = rewriteWeb(web.script);
-      }
+      if (web) rewriteMotionMedia(web, exportMap);
     }
   }
 
@@ -308,23 +354,9 @@ export async function buildCanvasArchive(
       ...(asset.provenance ? { provenance: asset.provenance } : {}),
     })),
   };
-  const entries: ZipEntry[] = [
-    {
-      path: "manifest.json",
-      data: new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`),
-      compress: true,
-    },
-    {
-      path: CANVAS_DOCUMENT_ENTRY,
-      data: new TextEncoder().encode(canvasJson),
-      compress: true,
-    },
-    ...assets.map((asset) => ({ path: asset.path, data: asset.data })),
-  ];
   return {
-    blob: await createZip(entries, options.now ?? new Date()),
+    sources, assets, manifest, canvasJson,
     filename: `${fileName(document.title, tNow("errors.archive.canvasFallback"))}.canvas`,
-    assets: assets.map((asset) => asset.path),
   };
 }
 
@@ -392,10 +424,24 @@ function base64(bytes: Uint8Array): string {
 
 /** Reads a `.canvas` archive back into a document whose media is inline again.
  * The exporter stores relative paths, so importing needs no project history. */
+export interface StagedCanvas {
+  operationId: string;
+  manifest: ArchiveManifest;
+  canvas: string;
+  media: Record<string, { token: string; byteSize: number; sha256: string }>;
+}
+
 export async function readCanvasArchive(
-  file: Blob,
+  file: Blob | StagedCanvas,
 ): Promise<CanvasArchiveContents> {
-  const files = await readZip(file);
+  const staged = "operationId" in file ? file : undefined;
+  const files = "operationId" in file
+    ? new Map([
+        ["manifest.json", new TextEncoder().encode(JSON.stringify(file.manifest))],
+        [CANVAS_DOCUMENT_ENTRY, new TextEncoder().encode(file.canvas)],
+      ])
+    : await readZip(file);
+  const media = new Map(Object.entries(staged?.media ?? {}));
   const manifestEntry = files.get("manifest.json");
   if (!manifestEntry) throw new Error(tNow("errors.archive.noManifest"));
   let manifest: ArchiveManifest;
@@ -458,16 +504,17 @@ export async function readCanvasArchive(
   for (const asset of manifest.assets ?? [])
     if (typeof asset?.path === "string" && typeof asset.mimeType === "string") {
       const bytes = files.get(asset.path);
-      if (!bytes)
+      const entry = media.get(asset.path);
+      if (!bytes && !entry)
         throw new Error(
           tNow("errors.archive.missingMedia", { entry: asset.path }),
         );
       if (
-        (asset.byteSize !== undefined && asset.byteSize !== bytes.length) ||
+        (asset.byteSize !== undefined && asset.byteSize !== (entry?.byteSize ?? bytes!.length)) ||
         (asset.sha256 !== undefined &&
           (typeof asset.sha256 !== "string" ||
             !/^[a-f0-9]{64}$/.test(asset.sha256) ||
-            (await sha256(bytes)) !== asset.sha256))
+            (entry?.sha256 ?? await sha256(bytes!)) !== asset.sha256))
       )
         throw new Error(tNow("errors.archive.integrity"));
       mimeTypes.set(asset.path, asset.mimeType);
@@ -491,10 +538,13 @@ export async function readCanvasArchive(
       if (/^blob:/i.test(entry))
         throw new Error(tNow("errors.archive.transientReference"));
       const bytes = files.get(entry);
-      if (!bytes)
+      const stagedAsset = media.get(entry);
+      if (staged ? !stagedAsset : !bytes)
         throw new Error(tNow("errors.archive.missingMedia", { entry }));
       const type = mimeTypes.get(entry) || "application/octet-stream";
-      const url = `data:${type};base64,${base64(bytes)}`;
+      const url = staged && stagedAsset
+        ? `opendirector-archive://${staged.operationId}/${stagedAsset.token}/${encodeURIComponent(type)}`
+        : `data:${type};base64,${base64(bytes!)}`;
       record[key] = url;
       restored.add(entry);
       restoredUrls.set(entry, url);
@@ -504,24 +554,13 @@ export async function readCanvasArchive(
   };
   const bundledViews = textResources(document).filter(
     ({ view }) =>
-      view.src?.startsWith(`${CANVAS_ASSET_DIRECTORY}/`) && files.has(view.src),
+      view.src?.startsWith(`${CANVAS_ASSET_DIRECTORY}/`) && (files.has(view.src) || media.has(view.src)),
   );
   visit(document);
   if (restoredUrls.size > 0) {
-    const rewriteRestored = (s: string) => {
-      let cur = s;
-      for (const [archivePath, dataUrl] of restoredUrls) {
-        if (cur.includes(archivePath)) cur = cur.split(archivePath).join(dataUrl);
-      }
-      return cur;
-    };
     for (const node of [...document.nodes, ...(document.hiddenNodes ?? [])]) {
       const web = node.data.motion?.web;
-      if (web) {
-        web.html = rewriteRestored(web.html);
-        web.css = rewriteRestored(web.css);
-        if (web.script) web.script = rewriteRestored(web.script);
-      }
+      if (web) rewriteMotionMedia(web, restoredUrls);
     }
   }
   for (const { view, identity } of bundledViews) {

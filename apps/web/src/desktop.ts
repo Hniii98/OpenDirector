@@ -1,5 +1,9 @@
 /** Desktop lifecycle signals; business commands stay on the shared API. */
 export interface DesktopBridge {
+  saveCanvas?(context: { project: string; session: string },
+    plan: import("./features/library/canvasArchive.ts").CanvasPlan): Promise<{ saved?: boolean; errorCode?: string; message?: string }>;
+  openCanvas?(context: { project: string; session: string }, file: File): Promise<
+    import("./features/library/canvasArchive.ts").StagedCanvas | { errorCode: string; message?: string } | undefined>;
   confirmMedia?(request: { project: string; session: string; command: unknown }): Promise<boolean>;
   videoPlayback?(project: string, asset: string, revision: number): Promise<string | undefined>;
   registerSession(id: string): void;
