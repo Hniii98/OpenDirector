@@ -11,6 +11,13 @@ from opendirector.infrastructure.directories import sync_directory
 from opendirector.infrastructure.local_projects import child, read_json
 
 
+def _unique_pairs(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('Duplicate JSON key')
+    return result
+
+
 class LinkedAsset(Contract):
     fingerprint: Fingerprint = Field(description='Verified content fingerprint.')
     commandId: UUID = Field(description='Import command that created this asset.')
@@ -24,7 +31,7 @@ class LinkedAssets(Contract):
     @classmethod
     def load(cls, path, project_id):
         try:
-            data = read_json(child(path, 'linked-assets.json'))
+            data = read_json(child(path, 'linked-assets.json'), object_pairs_hook=_unique_pairs)
             links = cls.model_validate(data)
             if (links.projectId != project_id or type(data['schemaVersion']) is not int
                     or len(links.assets) != len(data['assets'])):

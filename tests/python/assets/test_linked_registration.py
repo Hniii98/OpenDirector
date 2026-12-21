@@ -95,6 +95,33 @@ def test_damaged_sidecar_stays_untouched(linked, corrupt):
     assert side.read_bytes() == corrupt and not store.snapshot(cmd.projectId).assets
 
 
+@pytest.mark.parametrize('duplicate', ['assets', 'asset_id', 'command_id'])
+def test_duplicate_sidecar_keys_block_registration_without_losing_links(linked, duplicate):
+    store, session, cmd, record, side = linked
+    service = CreationAssets(store)
+    assert service.register_linked(cmd, record, session=session).status == 'applied'
+    before = store.snapshot(cmd.projectId)
+    manifest = side.parent / 'project.json'
+    original = manifest.read_bytes()
+    asset, = before.assets
+    data = json.dumps(json.loads(side.read_bytes()))
+    if duplicate == 'assets':
+        data = data[:-1] + ',"assets":{}}'
+    elif duplicate == 'asset_id':
+        data = data.replace(f'"{asset.id}":', f'"{asset.id}":null,"{asset.id}":')
+    else:
+        data = data.replace('"commandId":', '"commandId":null,"commandId":')
+    side.write_bytes(data.encode())
+
+    other = command(cmd.projectId, 'asset.import', uploadHandle=uuid4(), name='other.png', expectedKind='image')
+    with pytest.raises(ProjectError) as error:
+        service.register_linked(other, record, session=session)
+    assert error.value.code == 'storage_unavailable'
+    assert side.read_bytes() == data.encode()
+    assert manifest.read_bytes() == original
+    assert store.snapshot(cmd.projectId) == before
+
+
 @pytest.mark.parametrize('stage', ['before_intent', 'journaled', 'bundle_written', 'published', 'finished'])
 def test_linked_interrupted_import_uses_original_journal(linked, stage, monkeypatch):
     store, session, cmd, record, side = linked
