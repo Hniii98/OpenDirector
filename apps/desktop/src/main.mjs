@@ -107,6 +107,96 @@ ipcMain.on('desktop:session', (event, value) => {
 ipcMain.handle('desktop:video-playback', (event, project, asset, revision) => {
   if (trusted(event)) return playback.issue(project, asset, revision);
 });
+ipcMain.handle('desktop:import-preview', (event, project, sessionId, task) => {
+  if (trusted(event)) return playback.issueImport(project, sessionId, task);
+});
+const mediaSelection = z.strictObject({
+  project: z.uuid(), session: z.uuid(), expectedKind: z.enum(['image', 'audio', 'video']).optional(),
+  multiple: z.boolean(),
+});
+async function pickMedia(action) {
+  const owner = liveWindow();
+  if (!owner) return [];
+  const choice = await dialog.showOpenDialog(owner, {
+    properties: action === 'select' ? ['openFile', 'multiSelections'] :
+      [action === 'folder' ? 'openDirectory' : 'openFile'],
+  });
+  return choice.canceled || owner !== liveWindow() ? [] : choice.filePaths;
+}
+ipcMain.handle('desktop:linked-import', async (event, input, dropped) => {
+  const parsed = mediaSelection.safeParse(input);
+  if (!trusted(event) || !parsed.success) return;
+  const request = parsed.data;
+  let files = dropped;
+  if (files === undefined) {
+    files = await pickMedia(request.multiple ? 'select' : 'relink');
+    if (!trusted(event) || !files.length) return { tasks: [] };
+  }
+  if (!Array.isArray(files) || !files.length || (!request.multiple && files.length !== 1) ||
+      !files.every(value => typeof value === 'string')) return { errorCode: 'invalid_input' };
+  return host.importLinked(request, files);
+});
+const relinkTarget = z.strictObject({
+  operationId: z.uuid(), assetId: z.uuid(), commandId: z.uuid(),
+  bindingVersion: z.number().int().positive().nullable(),
+});
+const relinkContext = { project: z.uuid(), session: z.uuid() };
+ipcMain.handle('desktop:save-canvas', async (event, input, plan) => {
+  const request = z.strictObject(relinkContext).safeParse(input);
+  if (!trusted(event) || !request.success || typeof plan?.filename !== 'string' ||
+      !/^[^\\/:*?"<>|]+\.canvas$/i.test(plan.filename)) return;
+  const choice = await dialog.showSaveDialog(liveWindow(), {
+    defaultPath: plan.filename, filters: [{ name: 'OpenDirector', extensions: ['canvas'] }],
+  });
+  if (!trusted(event) || choice.canceled || !choice.filePath) return { saved: false };
+  return host.archive({ ...request.data, locale }, 'export', choice.filePath,
+    { manifest: plan.manifest, canvas: plan.canvas, sources: plan.sources });
+});
+ipcMain.handle('desktop:open-canvas', async (event, input, path) => {
+  const request = z.strictObject(relinkContext).safeParse(input);
+  if (!trusted(event) || !request.success || typeof path !== 'string' || !/\.canvas$/i.test(path)) return;
+  return host.archive({ ...request.data, locale }, 'open', path);
+});
+const disclosure = z.strictObject({ ...relinkContext, command: z.looseObject({
+  type: z.enum(['generation.submit', 'pipeline.start', 'pipeline.resume', 'pipeline.retry', 'job.recover']),
+  projectId: z.uuid(), commandId: z.uuid(),
+}) });
+ipcMain.handle('desktop:media-disclosure', async (event, input) => {
+  const parsed = disclosure.safeParse(input);
+  if (!trusted(event) || !parsed.success || input.command.projectId !== input.project) return false;
+  const { scope } = await host.mediaDisclosure(parsed.data);
+  if (!trusted(event) || !scope) return false;
+  if (!await confirmMedia(scope) || !trusted(event)) return false;
+  const grant = await host.mediaDisclosure(parsed.data, scope);
+  return grant.confirmed === true;
+});
+async function confirmMedia(scope) {
+  if (!liveWindow()) return false;
+  const destinations = (scope.inputs ? [scope] : Object.values(scope)).filter(entry => !entry.local);
+  if (!destinations.length) return false;
+  const details = destinations.map(({ provider, inputs, storage }) => {
+    const target = new URL(provider.url).origin;
+    const names = inputs.map(asset => asset.name.replace(/[\r\n\t]/g, ' ')).join(', ');
+    const bucket = storage?.bucket ? ' · ' + storage.bucket + ' (' + storage.region + ')' : '';
+    return target + ' · ' + provider.modelId + bucket + '\n' + names;
+  });
+  const result = await dialog.showMessageBox(liveWindow(), {
+    type: 'question', message: text().sendMedia, detail: details.join('\n\n'),
+    buttons: [text().cancel, text().sendAndSubmit], defaultId: 0, cancelId: 0,
+  });
+  return result.response === 1;
+}
+const relinkSelection = z.union([
+  relinkTarget.extend(relinkContext),
+  z.strictObject({ ...relinkContext, targets: z.array(relinkTarget).min(1) }),
+]);
+ipcMain.handle('desktop:linked-relink', async (event, input) => {
+  const request = relinkSelection.safeParse(input);
+  if (!trusted(event) || !request.success) return;
+  const files = await pickMedia('targets' in request.data ? 'folder' : 'relink');
+  if (!trusted(event) || files.length !== 1) return;
+  return host.relink(request.data, files[0]);
+});
 ipcMain.on('desktop:legacy-project', (event, value) => {
   const parsed = z.uuid().safeParse(value);
   if (trusted(event) && parsed.success) preferredLegacyProject ??= parsed.data;
@@ -218,7 +308,7 @@ async function start() {
   if (manifest.version !== 1 || manifest.platform !== process.platform || manifest.arch !== process.arch) throw new Error('Runtime platform does not match this application');
   const hostEnv = await resolveHostEnv({ runtimeBin: join(runtime, 'bin'), log });
   hostEnv.OPENDIRECTOR_DESKTOP_USER_DATA = userData;
-  host = new Host({ python: join(runtime, manifest.python), log,
+  host = new Host({ python: join(runtime, manifest.python), log, mediaProfile: userData, confirmMedia, pickMedia,
     env: { ...hostEnv, OPENDIRECTOR_DESKTOP_EXECUTABLE: process.execPath }, updates,
     onExit: () => { if (!quitting) void fatal(new Error(text().interrupted)); },
   });
@@ -245,7 +335,7 @@ async function start() {
     // upload uses Node fetch to send the body incrementally over loopback.
     // Asset reads use it too so large response bodies reach the renderer.
     const assetMedia = options.method === 'GET' &&
-      /^\/api\/creation\/projects\/[^/]+\/assets\/[^/]+\/content$/.test(pathname);
+      /^\/api\/creation\/projects\/[^/]+\/(?:(?:assets|linked-imports)\/[^/]+\/content|linked-media\/renders\/[^/]+\/inputs\/[^/]+)$/.test(pathname);
     return options.duplex || assetMedia ? fetch(url, options) : net.fetch(url, options);
   }, playback));
   ownedSession.on('will-download', (_event, item) => item.setSaveDialogOptions({ title: text().save }));
@@ -385,8 +475,9 @@ app.on('before-quit', event => {
   void (async () => {
     try {
       const state = await host?.inspect();
-      if (exporting || state === null || state && (state.agents || state.generations || state.tools)) {
+      if (exporting || state === null || state && (state.agents || state.generations || state.tools || state.imports)) {
         const { response } = await dialog.showMessageBox({ type: 'warning', message: text().running,
+          ...(state?.imports ? { detail: text().unfinishedImports } : {}),
           buttons: [text().cancel, text().quit], defaultId: 0, cancelId: 0 });
         if (response !== 1) return;
       }

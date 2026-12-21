@@ -371,3 +371,32 @@ test('The granted permissions do not extend to other origins', () => {
     }
   }
 });
+
+test('pending media playback pins the owning session without exposing a path or a privileged header', async () => {
+  const playback = videoPlayback();
+  const project = '22222222-2222-4222-8222-222222222222';
+  const session = '33333333-3333-4333-8333-333333333333';
+  const task = '44444444-4444-4444-8444-444444444444';
+  assert.equal(playback.issueImport(project, session, '../no'), undefined);
+  const url = playback.issueImport(project, session, task);
+  const host = { url: 'http://127.0.0.1:18000' };
+  const forward = async (target, options) => {
+    assert.equal(target, host.url + '/api/creation/projects/' + project + '/linked-imports/' + task + '/content');
+    assert.equal(options.headers.get('x-opendirector-session'), session);
+    assert.equal(options.headers.has('x-opendirector-media'), false);
+    return new Response('abc', {status: 206, headers: {
+      'Content-Type': 'audio/wav', 'Content-Length': '3', 'Content-Range': 'bytes 0-2/4',
+    }});
+  };
+  assert.equal((await proxyRequest(new Request(url.replace(task, project)), host, forward, playback)).status, 403);
+  const request = new Request(url, { headers: {'x-opendirector-media': 'unsafe', 'range': 'bytes=0-2'} });
+  assert.equal((await proxyRequest(request, host, forward, playback)).status, 206);
+  const streaming = await proxyRequest(new Request(url), host, async () => new Response("abc", {
+    status: 206, headers: { "Content-Type": "audio/wav", "Content-Range": "bytes 0-2/4",
+      "X-OpenDirector-Preview-Length": "3" },
+  }), playback);
+  assert.equal(streaming.status, 206);
+  assert.equal(streaming.headers.get("content-length"), "3");
+  assert.equal(streaming.headers.has("x-opendirector-preview-length"), false);
+  assert.equal(await streaming.text(), "abc");
+});

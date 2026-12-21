@@ -32,6 +32,7 @@ import { captureEditorSource } from "../linkedResults";
 import { TimelinePackageImport, exportTimelinePackage as exportNativeTimelinePackage } from "../../../backend/timelinePackages";
 import { readLocalResource } from "../../timeline/timelineExport.ts";
 import { timelinePublication } from "../../../backend/timelinePublication";
+import { LinkedMediaPanel } from "./LinkedMedia.tsx";
 import { acknowledgeToolPlacement, cancelToolTask } from "../../../backend/tools.ts";
 import { createWorkspaceProject, listWorkspaceProjects, openWorkspaceProject, saveWorkspaceDocument, workspaceProjection, workspaceProjectPath } from "../../../backend/workspace";
 import { studyImage } from "../../library/assets";
@@ -130,6 +131,7 @@ import "../../../desktop-chrome.css";
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
 import { DirectorStage, IconButton, helpShortcuts, nodeKindKeys, nodeTypes, edgeTypes, referenceSideKeys, incomingNodes } from "./workspaceChrome.tsx";
 import { AssetMedia } from "../../library/useAssetMedia.tsx";
+import { assetSource } from "../../../backend/assetSource.ts";
 
 const ImageEditor = lazy(() => import("../../media-tools/ImageEditor").then((m) => ({ default: m.ImageEditor })));
 const LocalMediaEditor = lazy(() => import("../../media-tools/LocalMediaEditor").then((m) => ({ default: m.LocalMediaEditor })));
@@ -2805,8 +2807,10 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                 onClick={() => openFilePicker()}
               >
                 <CanvasIcon name="upload" />
-                {t("canvas.rail.uploadLocal")}
+                {rt.linkedMedia.enabled ? t(rt.linkedMedia.copy ? "canvas.linked.copy" : "canvas.linked.link")
+                  : t("canvas.rail.uploadLocal")}
               </button>
+              {rt.linkedMedia.enabled && <LinkedMediaPanel key={doc.id} rt={rt} readOnly={readOnly} />}
               <h3>{t("canvas.workspace.panel.canvasAssets")}</h3>
               <div className="cw-asset-grid">
                 {[...doc.nodes, ...(doc.hiddenNodes ?? [])]
@@ -3307,7 +3311,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
             }
           }}
           projectResources={creationClient(doc.id).snapshot.assets.map((asset) => projectAssetMetadata(asset))}
-          onReadProjectMedia={(assetId, signal) => creationClient(doc.id).mediaUrl(assetId, { signal })}
+          onReadProjectMedia={async (assetId) => assetSource(doc.id, assetId)}
           resources={[
             ...resources,
             ...doc.nodes

@@ -9,7 +9,8 @@ import {
 } from "react";
 import type {} from "../../desktop.ts";
 import { parseAssetSource } from "../../backend/assetSource.ts";
-import { creationClient, MEDIA_PRIORITY } from "../../backend/creationClient.ts";
+import { request } from "../../backend/api.ts";
+import { creationClient, creationPath, MEDIA_PRIORITY } from "../../backend/creationClient.ts";
 
 export type AssetMediaState = "loading" | "ready" | "failed";
 type Rendition = "original" | "canvas-thumbnail" | "playback";
@@ -77,16 +78,27 @@ export function useAssetMedia(
     const signal = controller.signal;
     const desktop = window.opendirectorDesktop;
     const stream = desktop?.videoPlayback;
-    const current = rendition === "playback" && stream && wholeFileSource !== source
+    const current = rendition === "playback" && stream
       ? client.snapshot?.assets.find((value) => value.id === assetId) : undefined;
-    const pinned = stream && current && current.kind === "video" &&
-      current.metadata.size >= LARGE_VIDEO_BYTES &&
-      ["video/mp4", "video/webm"].includes(current.metadata.mimeType) ? current : undefined;
+    const pinned = stream && current && (
+      (desktop.selectLinkedMedia && (current.kind === "video" || current.kind === "audio")) ||
+      (current.kind === "video" && current.metadata.size >= LARGE_VIDEO_BYTES &&
+        ["video/mp4", "video/webm"].includes(current.metadata.mimeType))) ? current : undefined;
     const read = async () => {
-      if (pinned && stream) {
+      if (pinned && stream && wholeFileSource !== source) {
         const src = await stream(projectId, assetId, pinned.revision).catch(() => undefined);
         signal.throwIfAborted();
         if (src) return { src, streaming: true };
+      }
+      if (pinned && stream && desktop?.selectLinkedMedia) {
+        // Preserve whole-file retry for managed media. Only look up storage
+        // after a failed stream, never fetch a linked original as a Blob.
+        const links = await request<{ assetId: string }[]>(creationPath(projectId) + "/linked-media", { signal });
+        if (links.some((link) => link.assetId === assetId)) {
+          if (wholeFileSource !== source) return undefined;
+          const src = await stream(projectId, assetId, pinned.revision);
+          return { src, streaming: true };
+        }
       }
       const src = rendition === "canvas-thumbnail"
         ? await client.thumbnailUrl(assetId, signal, "canvas")
@@ -158,7 +170,7 @@ export function AssetMedia<Tag extends MediaTag>({
   src,
   ...props
 }: { as: Tag; src?: string } & Omit<ComponentProps<Tag>, "src">) {
-  const media = useAssetMedia(src);
+  const media = useAssetMedia(src, undefined, as === "video" || as === "audio" ? "playback" : "original");
   const Element = as as ElementType;
   return <Element {...props} src={media.state === "failed" ? src : media.src} />;
 }

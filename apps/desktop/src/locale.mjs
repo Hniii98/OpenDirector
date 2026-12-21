@@ -1,6 +1,9 @@
 export const messages = {
   'en-US': {
     app: 'OpenDirector', startup: 'OpenDirector could not start', retry: 'Retry', quit: 'Quit', cancel: 'Cancel',
+    unfinishedImports: 'Select any unfinished files again the next time you open the project.',
+    sendMedia: 'Send these linked files or their frames, clips or audio to the listed services for generation?',
+    sendAndSubmit: 'Send and submit',
     interrupted: 'The local service stopped. Restart OpenDirector to reconnect. Existing remote jobs are not automatically cancelled.',
     running: 'Agent, generation or export work is active, or its status could not be checked. Quitting interrupts local work. Remote jobs may continue and incur charges. Quit now?',
     edit: 'Edit', view: 'View', undo: 'Undo', redo: 'Redo', cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select all', fullscreen: 'Toggle fullscreen', devtools: 'Developer tools',
@@ -27,6 +30,9 @@ export const messages = {
   },
   'zh-CN': {
     app: 'OpenDirector', startup: 'OpenDirector 无法启动', retry: '重试', quit: '退出', cancel: '取消',
+    unfinishedImports: '下次打开工程时，需要重新选择尚未完成导入的文件。',
+    sendMedia: '是否将以下原位素材或从中提取的画面、片段、音频发送到所列服务用于生成？',
+    sendAndSubmit: '发送并提交',
     interrupted: '本地服务已停止，请重启 OpenDirector 重新连接。已有远端任务不会自动取消。',
     running: 'Agent、生成或导出任务仍在运行，或无法确认任务状态。退出会中断本地工作；远端任务可能继续运行并产生费用。是否退出？',
     edit: '编辑', view: '视图', undo: '撤销', redo: '重做', cut: '剪切', copy: '复制', paste: '粘贴', selectAll: '全选', fullscreen: '切换全屏', devtools: '开发者工具',

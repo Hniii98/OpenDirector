@@ -775,6 +775,21 @@ const resource: CanvasResource = {
   mimeType: "video/webm",
 };
 
+test("adding a probed 10 GB project video retains its streaming source without fetching bytes", async () => {
+  const video = { ...resource, src: "opendirector-asset://" + crypto.randomUUID() + "/" + crypto.randomUUID(),
+    durationSeconds: 1000, width: 1920, height: 1080, size: 10 * 1024 ** 3 };
+  assert.equal(await withMediaDuration(video), video);
+});
+
+test("a mixed desktop selection keeps text and documents on the managed import path", async () => {
+  const { splitOriginals } = await import("../../../apps/web/src/features/media-tools/editorMedia.ts");
+  const files = ["one.mkv", "two.txt", "three.wav", "four.docx", "five.png"]
+    .map((name) => new File(["test"], name, { type: name.endsWith(".txt") ? "text/plain" : "" }));
+  const { originals, managed } = splitOriginals(files);
+  assert.deepEqual(originals.map((file) => file.name), ["one.mkv", "three.wav", "five.png"]);
+  assert.deepEqual(managed.map((file) => file.name), ["two.txt", "four.docx"]);
+});
+
 test("Editor Media — imports fall back only for missing or generic MIME and preserve explicit types", async () => {
   // imports fall back only for missing or generic MIME and preserve explicit types
   {

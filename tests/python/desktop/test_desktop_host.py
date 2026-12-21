@@ -404,3 +404,16 @@ def check_ssh_listener_serves_authenticated_api_and_closes_with_workspace(tmp_pa
         assert all(not listener.is_serving() for listener in server.servers)
 
     asyncio.run(exercise())
+
+
+def test_desktop_media_handshake_is_private_and_separate(tmp_path):
+    base = dict(type='initialize', version=1, migrationToken='a' * 64)
+    fields = dict(mediaProfile=str(tmp_path), mediaToken='b' * 64)
+    valid = Initialize.model_validate({**base, **fields})
+    assert valid.mediaProfile == tmp_path
+    assert fields['mediaToken'] not in repr(valid)
+    for update in (dict(mediaToken='b' * 64), dict(mediaProfile=str(tmp_path)),
+                   {**fields, 'mediaToken': base['migrationToken']},
+                   {**fields, 'mediaToken': 'bad'}, {**fields, 'mediaProfile': 'relative'}):
+        with pytest.raises(ValueError):
+            Initialize.model_validate({**base, **update})
