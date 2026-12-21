@@ -328,7 +328,18 @@ class CreationCanvas:
 
     def execute(self, command, *, session=None, source='ui'):
         service = self
+        render_key = None
         if self.projects.media_bindings is not None:
+            if command.type == 'timeline.publishRender':
+                replay = self.projects.replay(command)
+                if replay is not None:
+                    return replay
+                render_key = (command.projectId, session, command.commandId)
+                render = self.projects.media_bindings.renders.publication(render_key, command.payload)
+                if render is not None:
+                    service = CreationCanvas(self.projects)
+                    service.render = render
+                    service.assets._prepared.update(render.evidence)
             operations = command.payload.operations if command.type == 'creation.batch' else (command,)
             ids, references, editors = set(), [], set()
             for op in operations:
@@ -371,6 +382,8 @@ class CreationCanvas:
                 service = CreationCanvas(self.projects)
                 service.assets.prepare_references(snapshot, ids)
         receipt = self.projects.commit(command, lambda before: service.apply(before, command), session=session, source=source)
+        if render_key:
+            self.projects.media_bindings.renders.release(key=render_key)
         return receipt
 
     def apply(self, before, command):
@@ -588,6 +601,8 @@ class CreationCanvas:
         doc = next((d for d in snapshot.editorDocuments if d.id == payload.editorId), None)
         if doc is None or doc.kind != 'timeline':
             raise ContractError('reference_invalid', '合成来源不是当前时间线。', payload.itemId)
+        if getattr(self, 'render', None) is not None:
+            self.render.validate(self.projects, snapshot)
         self._validate_timeline(doc, snapshot, staged=staged)
         output = self.assets._reference(snapshot, payload.asset)
         if output.kind != 'video' or output.provenance.source != 'upload' or any(r.assetId == output.id for r in asset_references(snapshot)):

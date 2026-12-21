@@ -1,4 +1,6 @@
 export const canvasWorkspace = {
+  "canvas.linked.confirmExport": "Linked media verified. Start exporting this timeline?",
+  "canvas.linked.cancelled": "Cancelled",
   "canvas.linked.verifying": "Verifying original",
   "canvas.linked.renewConsent": "Resume the original job to confirm the linked files and destination.",
   "canvas.linked.frozenUnavailable": "The saved inputs could not be verified. Submission was blocked.",

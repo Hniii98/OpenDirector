@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.application.library.linked_changes import LinkedChanges, LinkedRequest
+from opendirector.application.timeline.linked_render import TimelineRenders
 from opendirector.domain.creation.assets import MediaMetadata
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.projects import ProjectError
@@ -47,6 +48,7 @@ class LinkedImports:
         self.pick = pick
         self.projects = projects
         self.bindings = projects.media_bindings
+        self.bindings.renders = TimelineRenders(projects)
         self.assets = CreationAssets(projects)
         self.changes = LinkedChanges(projects)
         self.publish = publish
@@ -266,6 +268,7 @@ class LinkedImports:
             return sum(t.status in {'preparing', 'ready'} for t in self.tasks.values())
 
     def release(self, session=None):
+        self.bindings.renders.release(session)
         self.changes.release(session)
         with self.lock:
             for key, task in list(self.tasks.items()):

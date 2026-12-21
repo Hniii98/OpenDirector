@@ -75,7 +75,9 @@ export interface TimelineEditorProps {
   onRender: (result: LinkedMediaResult) => boolean | Promise<boolean>;
   onPrepareRender?: (
     timeline: TimelineData,
-  ) => Promise<(result: LinkedMediaResult) => Promise<boolean>>;
+  ) => Promise<((result: LinkedMediaResult) => Promise<boolean>) & {
+    inputs?: import("../../backend/timelineInputs.ts").TimelineInputs;
+  }>;
   onExportEditablePackage?: (timeline: TimelineData) => Promise<Blob>;
   onReadMediaResource?: (resource: CanvasResource, signal: AbortSignal) => Promise<Blob>;
   onPreparePackageImport?: (
@@ -1080,7 +1082,7 @@ export function TimelineEditor({
     setDownloadStarted(false);
     setRenderProgress(0);
     try {
-      const publish = onPrepareRender
+      const publish: Awaited<ReturnType<NonNullable<typeof onPrepareRender>>> = onPrepareRender
         ? await onPrepareRender(snapshot)
         : (await saveTimeline(snapshot),
           async (result: LinkedMediaResult) => onRender(result));
@@ -1092,6 +1094,7 @@ export function TimelineEditor({
         (value) => {
           if (ownsLoad(controller)) setRenderProgress(value);
         },
+        publish.inputs,
       );
       if (ownsLoad(controller)) {
         renderedPublisher.current = publish;

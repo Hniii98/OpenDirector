@@ -119,6 +119,7 @@ export function useTimelineOutput(projectId: string, nodes: readonly CanvasNode[
             if (owns())
               setState({ itemId, output, phase: "rendering", progress });
           },
+          publish.inputs,
         );
         const src = await mediaBlobDataUrl(blob, controller.signal);
         controller.signal.throwIfAborted();
