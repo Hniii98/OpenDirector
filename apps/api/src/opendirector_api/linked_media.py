@@ -7,6 +7,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from opendirector.application.library.linked_changes import ChangeMedia, LinkedRequest
+from opendirector.domain.creation.commands import Command
 from opendirector.domain.projects import ProjectError
 from opendirector_api.creation import media_response, preview_until_disconnect
 
@@ -27,12 +28,35 @@ class RelinkMedia(ChangeMedia):
     candidate: str = Field(min_length=1, repr=False)
 
 
+class MediaDisclosure(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    command: Command
+    confirmed: dict | None = None
+
+
 def linked_routes(imports, token, generation):
     router = APIRouter(prefix='/api/creation/projects/{project_id}')
 
     def authorize(value):
         if not value or not compare_digest(value.encode(), token.encode()):
             raise HTTPException(404)
+
+    @router.post('/linked-media/disclosure')
+    def disclose(project_id: UUID, value: MediaDisclosure, x_opendirector_session: UUID = Header(),
+                 x_opendirector_media: str | None = Header(default=None)):
+        authorize(x_opendirector_media)
+        command = value.command
+        if command.projectId != project_id:
+            raise HTTPException(404)
+        session = str(x_opendirector_session)
+        imports.projects.verify_session(project_id, session)
+        scope = generation.disclosure(command)
+        if value.confirmed is not None:
+            if not scope or value.confirmed != scope:
+                raise ProjectError('生成依据已变化，请重新检查。', 409, code='revision_conflict')
+            generation.media_inputs.confirm(session, command, scope)
+            return {'confirmed': True}
+        return {'scope': scope}
 
     @router.post('/linked-media/actions')
     async def linked_action(project_id: UUID, value: LinkedRequest, x_opendirector_session: UUID = Header()):

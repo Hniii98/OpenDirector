@@ -2812,3 +2812,44 @@ test("same batch candidate slots keep independent replay identities without chan
   await assert.rejects(submit(2));
   assert.equal(ids[4], ids[2]);
 });
+
+
+test("linked send consent gates replay of the same command without changing its v2 payload", async () => {
+  const snapshot = empty(), client = new CreationClient(snapshot.project.id);
+  client.install(snapshot);
+  const fetch = globalThis.fetch, original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const sent: string[] = [];
+  let approved = false;
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {
+    opendirectorDesktop: { confirmMedia: async ({ command }: { command: unknown }) => {
+      assert.deepEqual(command, JSON.parse(sent.at(-1)!));
+      return approved;
+    } },
+  } });
+  globalThis.fetch = async (url, options) => {
+    const path = String(url);
+    if (path.includes("/receipts/")) return Response.json({}, { status: 404 });
+    if (!path.endsWith("/commands")) return Response.json({ snapshot, edges: [] });
+    sent.push(String(options?.body));
+    if (sent.length < 3) {
+      return Response.json({ detail: "Consent", code: "media_consent_required" }, { status: 409 });
+    }
+    const body = JSON.parse(sent.at(-1)!);
+    return Response.json({ commandId: body.commandId, projectId: body.projectId, inputFingerprint: "a".repeat(64),
+      status: "noop", changed: [], jobIds: [], issues: [], eventCursor: 1 });
+  };
+  try {
+    const payload = { specId: crypto.randomUUID(), expectedSpecRevision: 1 };
+    await assert.rejects(client.command("generation.submit", payload));
+    assert.equal(sent.length, 1);
+    approved = true;
+    await client.command("generation.submit", payload);
+    assert.equal(sent.length, 3);
+    assert.equal(sent[1], sent[2]);
+    assert.deepEqual(JSON.parse(sent[2]).payload, payload);
+  } finally {
+    globalThis.fetch = fetch;
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});

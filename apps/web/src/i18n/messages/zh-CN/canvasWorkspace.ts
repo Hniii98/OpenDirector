@@ -1,5 +1,8 @@
 /** Canvas workspace shell: topbar, side panels, menus, dialogs and toasts. */
 export const canvasWorkspace = {
+  "canvas.linked.verifying": "正在校验原件",
+  "canvas.linked.renewConsent": "请恢复原任务，确认要发送的素材和目标服务。",
+  "canvas.linked.frozenUnavailable": "无法核实原任务的固定输入，已停止提交。",
   "canvas.workspace.preview.mode": "预览模式",
   "canvas.workspace.preview.request": "在此编辑",
   "canvas.workspace.help.toggleAssistant": "打开 / 收起 AI 对话",

@@ -1,5 +1,6 @@
 /** Desktop lifecycle signals; business commands stay on the shared API. */
 export interface DesktopBridge {
+  confirmMedia?(request: { project: string; session: string; command: unknown }): Promise<boolean>;
   videoPlayback?(project: string, asset: string, revision: number): Promise<string | undefined>;
   registerSession(id: string): void;
   setLocale(locale: "zh-CN" | "en-US"): void;
