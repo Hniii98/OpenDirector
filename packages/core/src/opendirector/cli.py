@@ -1729,6 +1729,51 @@ def model_show(ctx: typer.Context,
     emit(selected)
 
 
+@group("asset").command("linked", help="Manage linked originals on the Desktop Host. Selection opens the desktop file picker.")
+def linked_media(ctx: typer.Context,
+                 action: Annotated[str, typer.Argument(help="status, select, cancel, retry, relink, folder, consolidate or operation")],
+                 targets: Annotated[str, typer.Option(help="JSON array of assetId, commandId, bindingVersion and operationId.")] = "[]",
+                 import_id: Annotated[UUID | None, typer.Option()] = None,
+                 operation_id: Annotated[UUID | None, typer.Option()] = None):
+    from opendirector.application.library.linked_changes import LinkedRequest
+    client = ctx.obj
+    try:
+        value = LinkedRequest(action=action, targets=json.loads(targets), importId=import_id, operationId=operation_id)
+    except ValueError as error:
+        raise ProjectError("Invalid linked media request.", 422, code="invalid_input") from error
+    body = value.model_dump(mode="json")
+    if client.live:
+        emit(_call_with_identity(client.call, "linked_media", body, identity=client.operation_id))
+        return
+    if action not in {"status", "operation"}:
+        client.open()
+    def request(payload):
+        return client.request("POST", client.path("/linked-media/actions"), json=payload)
+    result = request(body)
+    if client.opened and client.owns_session:
+        renew_at = time.monotonic()
+        def wait(receipt):
+            nonlocal renew_at
+            while receipt.get("status") in {"queued", "running", "preparing", "ready", "registering", "registered"} and not receipt.get("errorCode"):
+                if time.monotonic() >= renew_at:
+                    if client.take_over:
+                        client.request("PUT", f"/api/creation/sessions/{client.session}", json={"projectId": str(client.project)})
+                    else:
+                        client.request("POST", client.path("/open"), headers={"X-OpenDirector-Client-Kind": "cli"})
+                    renew_at = time.monotonic() + 20
+                time.sleep(1)
+                if receipt.get("importId"):
+                    receipt = client.request("GET", client.path("/linked-imports/" + receipt["importId"]))
+                else:
+                    receipt = request(dict(action="operation", operationId=receipt["operationId"]))
+            return receipt
+        for key in ("tasks", "operations"):
+            if key in result:
+                result[key] = [wait(entry) for entry in result[key]]
+        result = wait(result)
+    emit(result)
+
+
 @group("asset").command("import", help="Register a local file as a project asset.")
 def asset_import(ctx: typer.Context,
                  file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True, help="Path of a downloaded local file in the execution directory.")],

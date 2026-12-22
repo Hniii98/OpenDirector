@@ -84,13 +84,13 @@ def entry_model_options(entry) -> dict:
 
 
 def create_app(store: LocalProjects | None = None, chat_provider=None, generation_provider=None, capability_probe=None,
-               *, local_inference_backend=None, desktop_updates=None, desktop_media=None,
+               *, local_inference_backend=None, desktop_updates=None, desktop_media=None, pick_media=None,
                lan_access: LanAccess | None = None) -> FastAPI:
     from .live_folders import LiveFolders
 
     def build(initial=None, backend=None):
         return _build_app(initial, chat_provider, generation_provider, capability_probe,
-                          backend, desktop_updates, desktop_media, lan_access)
+                          backend, desktop_updates, desktop_media, pick_media, lan_access)
 
     app = build(store, local_inference_backend)
     if app.state.project_store is not None:
@@ -99,7 +99,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
 
 
 def _build_app(store, chat_provider, generation_provider, capability_probe, local_inference_backend,
-               desktop_updates, desktop_media, lan_access):
+               desktop_updates, desktop_media, pick_media, lan_access):
     configure_runtime()
     startup = startup_folders()
     if startup.unavailable:
@@ -209,7 +209,8 @@ def _build_app(store, chat_provider, generation_provider, capability_probe, loca
     if desktop_media is not None:
         from opendirector.application.library.linked_imports import LinkedImports
         from opendirector_api.linked_media import linked_routes
-        linked_imports = LinkedImports(creation_projects, event_hub.publish_commit)
+        linked_imports = LinkedImports(creation_projects, event_hub.publish_commit, pick=pick_media)
+        creation_generation.linked_imports = linked_imports
         app.include_router(linked_routes(linked_imports, desktop_media[1]))
     app.state.event_hub = event_hub
     creation_generation.publish_phase = event_hub.publish_job_phase

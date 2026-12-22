@@ -9,9 +9,11 @@ from threading import Condition, RLock
 from uuid import UUID, uuid4
 
 from opendirector.application.library.creation_assets import CreationAssets
+from opendirector.application.library.linked_changes import LinkedChanges, LinkedRequest
 from opendirector.domain.creation.assets import MediaMetadata
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.projects import ProjectError
+from opendirector.media.async_work import blocking
 from opendirector.ports.files import CHUNK_BYTES, file_signature
 from opendirector.ports.gateway import gateway
 
@@ -44,10 +46,12 @@ class ImportTask:
 
 
 class LinkedImports:
-    def __init__(self, projects, publish):
+    def __init__(self, projects, publish, *, pick=None):
+        self.pick = pick
         self.projects = projects
         self.bindings = projects.media_bindings
         self.assets = CreationAssets(projects)
+        self.changes = LinkedChanges(projects)
         self.publish = publish
         self.lock = RLock()
         self.tasks = {}
@@ -57,6 +61,29 @@ class LinkedImports:
         self.closed = False
         self._settling = 0
         self._settled = Condition(self.lock)
+
+    async def request(self, pid, session, value: LinkedRequest):
+        action = value.action
+        if action == 'status':
+            return dict(links=await blocking(self.bindings.status, pid), tasks=self.statuses(pid, session))
+        if action == 'operation':
+            return self.changes.status(pid, session, value.operationId)
+        self.projects.verify_session(pid, session)
+        if action in {'retry', 'cancel'}:
+            return (self.retry if action == 'retry' else self.cancel)(pid, session, value.importId)
+        if action == 'consolidate':
+            return self.changes.submit(pid, session, value.targets[0].change())
+        if self.pick is None:
+            raise ProjectError('请在桌面应用中选择媒体。', 409, code='source_unauthorized')
+        files = await self.pick(action)
+        if not files:
+            return dict(status='cancelled')
+        if action == 'select':
+            return dict(tasks=self.start(pid, session, files))
+        if action == 'folder':
+            return dict(operations=self.changes.submit_folder(pid, session,
+                        [target.change(files[0]) for target in value.targets]))
+        return self.changes.submit(pid, session, value.targets[0].change(files[0]))
 
     def start(self, pid, session, files, expected_kind=None):
         self.projects.verify_session(pid, session)
@@ -264,9 +291,12 @@ class LinkedImports:
 
     def preparing_count(self):
         with self.lock:
-            return sum(t.status in {'preparing', 'ready'} for t in self.tasks.values()) + self._settling
+            active = sum(t.status in {'preparing', 'ready'} for t in self.tasks.values()) + self._settling
+        return active + self.changes.active_count()
 
     def release(self, session=None):
+        if session is not None:
+            self.changes.release(session)
         with self.lock:
             for key, task in list(self.tasks.items()):
                 if session is not None and task.session != session:
@@ -281,5 +311,6 @@ class LinkedImports:
             self.release()
             while self._settling:
                 self._settled.wait()
+        self.changes.close()
         self.probes.shutdown(wait=True, cancel_futures=True)
         self.verifiers.shutdown(wait=True, cancel_futures=True)
