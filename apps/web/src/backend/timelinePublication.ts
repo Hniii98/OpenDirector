@@ -2,6 +2,7 @@ import type { Asset, ProjectSnapshot, TimelineDocument } from "../contracts/gene
 import type { LinkedMediaResult } from "../features/canvas/linkedResults.ts";
 import { CreationClient, objectVersion } from "./creationClient.ts";
 import { CreationProjection } from "./creationProjection.ts";
+import { timelineInputs } from "./timelineInputs.ts";
 import { tNow } from "../i18n/messages.ts";
 
 export function timelineOutputItem(snapshot: ProjectSnapshot, itemId: string) {
@@ -43,6 +44,7 @@ export function timelinePublication(
   const target = snapshot.canvasItems.find((item) => item.id === outputId);
   const projection = new CreationProjection(client);
   const commandId = crypto.randomUUID();
+  const inputs = editor.kind === "timeline" ? timelineInputs(client.id, commandId, editor) : undefined;
   let delivery:
     | {
         payload: {
@@ -57,7 +59,7 @@ export function timelinePublication(
         versions: ReturnType<typeof objectVersion>[];
       }
     | undefined;
-  return async (result: LinkedMediaResult) => {
+  const publish = async (result: LinkedMediaResult) => {
     if (!delivery) {
       const asset = await projection.importResource({ ...result, fresh: true, identity: commandId });
       delivery = {
@@ -84,6 +86,7 @@ export function timelinePublication(
         ],
       };
     }
+    await inputs?.attach(delivery.payload.asset);
     await client.command(
       "timeline.publishRender",
       delivery.payload,
@@ -93,4 +96,5 @@ export function timelinePublication(
     );
     return true;
   };
+  return Object.assign(publish, { inputs });
 }

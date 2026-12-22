@@ -350,7 +350,18 @@ class CreationCanvas:
 
     def execute(self, command, *, session=None, source='ui', preferred_image_model=None, assignment_models=None):
         service = self
+        render_key = None
         if self.projects.media_bindings is not None:
+            if command.type == 'timeline.publishRender':
+                replay = self.projects.replay(command)
+                if replay is not None:
+                    return replay
+                render_key = (command.projectId, session, command.commandId)
+                render = self.projects.media_bindings.renders.publication(render_key, command.payload)
+                if render is not None:
+                    service = CreationCanvas(self.projects)
+                    service.render = render
+                    service.assets._prepared.update(render.evidence)
             operations = command.payload.operations if command.type == 'creation.batch' else (command,)
             ids, references, editors = set(), [], set()
             shown_subjects = {}
@@ -400,7 +411,10 @@ class CreationCanvas:
                 service.assets.prepare_references(snapshot, ids)
         apply = partial(service.apply, command=command, source=source, preferred_image_model=preferred_image_model,
                         assignment_models=assignment_models)
-        return self.projects.commit(command, apply, session=session, source=source)
+        receipt = self.projects.commit(command, apply, session=session, source=source)
+        if render_key:
+            self.projects.media_bindings.renders.release(key=render_key)
+        return receipt
 
     def apply(self, before, command, *, source='ui', preferred_image_model=None, assignment_models=None):
         data = before.model_dump(mode='json')
@@ -631,6 +645,8 @@ class CreationCanvas:
         doc = next((d for d in snapshot.editorDocuments if d.id == payload.editorId), None)
         if doc is None or doc.kind != 'timeline':
             raise ContractError('reference_invalid', '合成来源不是当前时间线。', payload.itemId)
+        if getattr(self, 'render', None) is not None:
+            self.render.validate(self.projects, snapshot)
         self._validate_timeline(doc, snapshot, staged=staged)
         output = self.assets._reference(snapshot, payload.asset)
         if output.kind != 'video' or output.provenance.source != 'upload' or any(r.assetId == output.id for r in asset_references(snapshot)):

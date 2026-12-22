@@ -11,6 +11,7 @@ import type {
 import { creationClient, objectVersion } from "../../backend/creationClient";
 import { CreationProjection } from "../../backend/creationProjection";
 import { timelinePublication } from "../../backend/timelinePublication";
+import { timelineInputs } from "../../backend/timelineInputs";
 import { request, storageRequest, json, errorMessage, ApiError, headers, responseError } from "../../backend/api";
 import type { AssistantModelSelection } from "../../backend/chat";
 import type { ModelConfig } from "../../backend/rules";
@@ -1390,13 +1391,14 @@ export function CharacterWorkshopEditor({
     if (batchStop.current || !ids.length) return;
     await admitGeneration("batch", ids);
   };
-  const renderResultTimeline = async (timelineDoc: TimelineDocument) => {
+  const renderResultTimeline = async (timelineDoc: TimelineDocument,
+    inputs: ReturnType<typeof timelineInputs>) => {
     const timeline = await new CreationProjection(client).timelineData(timelineDoc);
     const controller = new AbortController();
     const { renderTimelineMp4 } = await import("../timeline/timelineRender");
     setRendering(true);
     try {
-      const blob = await renderTimelineMp4(timeline, controller.signal, () => {});
+      const blob = await renderTimelineMp4(timeline, controller.signal, () => {}, inputs);
       return { timeline, blob, controller };
     } finally {
       setRendering(false);
@@ -1414,7 +1416,7 @@ export function CharacterWorkshopEditor({
     const item = snapshot.canvasItems.find((entry) => entry.id === nodeId);
     if (!item || item.kind !== "character_workshop") throw new Error(t("workshop.error.workshop_conflict"));
     const publish = timelinePublication(client, snapshot, nodeId, undefined, crypto.randomUUID(), renderTimeline);
-    const { timeline, blob, controller } = await renderResultTimeline(renderTimeline);
+    const { timeline, blob, controller } = await renderResultTimeline(renderTimeline, publish.inputs);
     const src = await mediaBlobDataUrl(blob, controller.signal);
     await publish({
       kind: "video",
@@ -1431,8 +1433,13 @@ export function CharacterWorkshopEditor({
   };
   const download = async () => {
     const { renderTimeline } = await prepareRender();
-    const { blob } = await renderResultTimeline(renderTimeline);
-    downloadWorkshopBlob(blob, "character-replacement.mp4");
+    const inputs = timelineInputs(client.id, crypto.randomUUID(), renderTimeline);
+    try {
+      const { blob } = await renderResultTimeline(renderTimeline, inputs);
+      downloadWorkshopBlob(blob, "character-replacement.mp4");
+    } finally {
+      await inputs?.release();
+    }
   };
   const compiled = useMemo(() => data && segmentRuns && matchingPrompt(data, segment, segmentRuns),
     [data, segment, segmentRuns]);

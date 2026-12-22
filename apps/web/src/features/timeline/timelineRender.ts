@@ -2,6 +2,7 @@ import { desktopExportStarted } from "../../desktop.ts";
 import {
   AudioBufferSink,
   BlobSource,
+  CustomSource,
   CanvasSink,
   Input,
   ALL_FORMATS,
@@ -22,12 +23,14 @@ import {
   type TimelineFontSession,
 } from "./timelineTextRenderer.ts";
 import { fetchMediaSource } from "../../backend/creationClient.ts";
+import type { TimelineInputs } from "../../backend/timelineInputs.ts";
 
 /** Source trims, speed, offset, mute and volume share the editor's timeline semantics. */
 export async function renderTimelineMp4(
   value: TimelineData,
   signal: AbortSignal,
   progress: (fraction: number) => void,
+  verified?: TimelineInputs,
 ): Promise<Blob> {
   const error = timelineError(value);
   if (error) throw new Error(error);
@@ -59,7 +62,10 @@ export async function renderTimelineMp4(
   signal.addEventListener("abort", disposeInputs, { once: true });
   let fonts: TimelineFontSession | undefined;
   const exportFinished = desktopExportStarted();
+  let finished = false;
+  const keys = new Map<string, string>();
   try {
+    await verified?.begin(signal, (fraction) => progress(fraction * 0.1));
     fonts = await prepareTimelineFonts(timeline, signal);
     for (const segment of segments) {
       signal.throwIfAborted();
@@ -69,9 +75,12 @@ export async function renderTimelineMp4(
         throw new Error(
           tNow("errors.render.missingMedia", { title: resource.title }),
         );
+      const source = verified?.source(clip.id, signal);
+      const key = source?.key ?? resource.src;
+      keys.set(clip.id, key);
       if (resource.kind === "image") {
-        if (!images.has(resource.src)) {
-          const response = await fetchMediaSource(resource.src, { signal });
+        if (!images.has(key)) {
+          const response = source ? await source.image() : await fetchMediaSource(resource.src, { signal });
           if (!response.ok)
             throw new Error(
               tNow("errors.render.readFailed", {
@@ -112,25 +121,27 @@ export async function renderTimelineMp4(
               else image.src = url;
             },
           );
-          images.set(resource.src, image);
+          images.set(key, image);
         }
         continue;
       }
-      let input = inputs.get(resource.src);
+      let input = inputs.get(key);
       if (!input) {
-        const response = await fetchMediaSource(resource.src, { signal });
-        if (!response.ok)
-          throw new Error(
-            tNow("errors.render.readFailed", {
-              title: resource.title,
-              status: response.status,
-            }),
-          );
+        const readBlob = async () => {
+          const response = await fetchMediaSource(resource.src!, { signal });
+          if (!response.ok)
+            throw new Error(tNow("errors.render.readFailed", {
+              title: resource.title, status: response.status,
+            }));
+          return new BlobSource(await response.blob());
+        };
         input = new Input({
-          source: new BlobSource(await response.blob()),
+          source: source
+            ? new CustomSource({ getSize: source.getSize, read: source.read, prefetchProfile: "network" })
+            : await readBlob(),
           formats: ALL_FORMATS,
         });
-        inputs.set(resource.src, input);
+        inputs.set(key, input);
       }
       if (resource.kind === "video") {
         const video = await input.getPrimaryVideoTrack();
@@ -169,12 +180,12 @@ export async function renderTimelineMp4(
           );
       }
     }
-    return await encodeMp4({
+    const result = await encodeMp4({
       canvas,
       duration,
       fps: timeline.fps,
       signal,
-      progress,
+      progress: verified ? (fraction) => progress(0.1 + 0.9 * fraction) : progress,
       draw: async (time, frameIndex) => {
         context.fillStyle = "#000000";
         context.fillRect(0, 0, canvas.width, canvas.height);
@@ -184,7 +195,7 @@ export async function renderTimelineMp4(
         if (segment) {
           const resource = segment.clip.resource;
           if (resource.kind === "image") {
-            const image = images.get(resource.src!)!;
+            const image = images.get(keys.get(segment.clip.id)!)!;
             const ratio = Math.min(
               canvas.width / image.naturalWidth,
               canvas.height / image.naturalHeight,
@@ -267,6 +278,10 @@ export async function renderTimelineMp4(
           }
         : {}),
     });
+    signal.throwIfAborted();
+    await verified?.finish(signal);
+    finished = true;
+    return result;
   } finally {
     exportFinished();
     fonts?.dispose();
@@ -275,5 +290,6 @@ export async function renderTimelineMp4(
     images.forEach((image) => image.removeAttribute("src"));
     imageUrls.forEach((url) => URL.revokeObjectURL(url));
     canvas.width = canvas.height = 0;
+    if (!finished) await verified?.release();
   }
 }

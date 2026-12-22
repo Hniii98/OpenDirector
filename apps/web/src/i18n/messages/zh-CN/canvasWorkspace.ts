@@ -1,5 +1,7 @@
 /** Canvas workspace shell: topbar, side panels, menus, dialogs and toasts. */
 export const canvasWorkspace = {
+  "canvas.linked.confirmExport": "原位素材校验完成。现在开始导出时间线吗？",
+  "canvas.linked.cancelled": "已取消",
   "canvas.linked.verifying": "正在校验原件",
   "canvas.linked.renewConsent": "请恢复原任务，确认要发送的素材和目标服务。",
   "canvas.linked.frozenUnavailable": "无法核实原任务的固定输入，已停止提交。",

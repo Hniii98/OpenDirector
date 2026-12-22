@@ -7,6 +7,7 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from opendirector.application.library.linked_changes import ChangeMedia, LinkedRequest
+from opendirector.domain.creation.assets import AssetRef
 from opendirector.domain.creation.commands import Command
 from opendirector.domain.projects import ProjectError
 from opendirector_api.creation import media_response
@@ -32,6 +33,12 @@ class MediaDisclosure(BaseModel):
     model_config = ConfigDict(extra='forbid')
     command: Command
     confirmed: dict | None = None
+
+
+class TimelineInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    editorId: UUID
+    revision: int = Field(ge=1, strict=True)
 
 
 def linked_routes(imports, token, generation=None):
@@ -116,5 +123,37 @@ def linked_routes(imports, token, generation=None):
         stream, metadata, check, close = imports.preview(project_id, str(x_opendirector_session), import_id, previewId)
         headers = {'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes', 'X-Content-Type-Options': 'nosniff'}
         return media_response(stream, metadata, headers, range_header, close=close, check=check)
+
+    renders = imports.bindings.renders
+    render = '/linked-media/renders/{operation_id}'
+
+    @router.post(render)
+    def begin_render(project_id: UUID, operation_id: UUID, value: TimelineInput,
+                     x_opendirector_session: UUID = Header()):
+        return renders.begin((project_id, str(x_opendirector_session), operation_id), value.editorId, value.revision)
+
+    @router.get(render)
+    def render_status(project_id: UUID, operation_id: UUID, x_opendirector_session: UUID = Header()):
+        return renders.status((project_id, str(x_opendirector_session), operation_id))
+
+    @router.get(render + '/inputs/{asset_id}')
+    def render_input(project_id: UUID, operation_id: UUID, asset_id: UUID, x_opendirector_session: UUID = Header(),
+                     range_header: str | None = Header(default=None, alias='Range')):
+        stream, metadata = renders.reader((project_id, str(x_opendirector_session), operation_id), asset_id)
+        headers = {'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes', 'X-Content-Type-Options': 'nosniff'}
+        return media_response(stream, metadata, headers, range_header, close=lambda: None)
+
+    @router.post(render + '/finish')
+    def finish_render(project_id: UUID, operation_id: UUID, x_opendirector_session: UUID = Header()):
+        renders.finish((project_id, str(x_opendirector_session), operation_id))
+
+    @router.post(render + '/output')
+    def attach_render(project_id: UUID, operation_id: UUID, value: AssetRef,
+                      x_opendirector_session: UUID = Header()):
+        renders.attach((project_id, str(x_opendirector_session), operation_id), value)
+
+    @router.delete(render)
+    def release_render(project_id: UUID, operation_id: UUID, x_opendirector_session: UUID = Header()):
+        renders.release(key=(project_id, str(x_opendirector_session), operation_id))
 
     return router

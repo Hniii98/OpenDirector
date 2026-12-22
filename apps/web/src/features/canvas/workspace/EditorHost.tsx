@@ -285,12 +285,12 @@ export function EditorHost({
             editorSession.current!.projection.basis,
             editing.id,
           );
-          return async (result) => {
+          return Object.assign(async (result: Parameters<typeof publish>[0]) => {
             await publish(result);
             client.install(client.snapshot);
             notify(t("canvas.workspace.toast.compositeSaved"));
             return true;
-          };
+          }, { inputs: publish.inputs });
         }}
         onRender={(result) => editorOutputs([result])}
         onClose={handleClose}
