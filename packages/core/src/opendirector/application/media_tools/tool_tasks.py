@@ -217,7 +217,7 @@ class ToolTasks(ToolTaskLifecycle):
             records = self.assets._records(directory, project_id)
             if source_id not in records or records[source_id]['kind'] != 'image':
                 raise ProjectError('来源图片不存在，请重新上传。', 409)
-            return media.open_image(self.assets.read_bytes(project_id, source_id))
+            return media.open_image(self.assets.read_bytes(project_id, source_id, local=False))
 
         image = await asyncio.to_thread(read)
         config, adapter = self._model('image.segment', value.get('modelConfigId'))
@@ -382,10 +382,16 @@ class ToolTasks(ToolTaskLifecycle):
         selected = {capability: config for capability, config in initial.items()
                     if tool_request(config, capability) is not None}
         prepared = dict(zip(selected, self.availability.prepare_many(selected.values()), strict=True))
+        inputs = None
+        if not initial and self.projects.media_bindings is not None:
+            from opendirector.application.library.creation_assets import CreationAssets
+            inputs = CreationAssets(self.projects)
+            ids = [*value['sourceAssetIds'], value.get('maskAssetId'), value.get('annotationAssetId')]
+            inputs.prepare_references(self.projects.snapshot(project_id), {UUID(str(item)) for item in ids if item})
         with self.projects._tool_lock(project_id), self.projects._publication_lock(project_id):
-            return self._prepare_locked(project_id, value, session, prepared=prepared)
+            return self._prepare_locked(project_id, value, session, prepared=prepared, inputs=inputs)
 
-    def _prepare_locked(self, project_id, value, session, *, inspect=False, prepared=None):
+    def _prepare_locked(self, project_id, value, session, *, inspect=False, prepared=None, inputs=None):
         if self.closing:
             raise ProjectError('工具服务正在关闭，请稍后查询原任务。', 503)
         self._ensure_owner()
@@ -451,7 +457,7 @@ class ToolTasks(ToolTaskLifecycle):
         if inspect:
             return models
         from .creation_tool_drafts import freeze_inputs
-        frozen = freeze_inputs(self, project_id, value)
+        frozen = freeze_inputs(self, project_id, value, inputs=None if models else inputs)
         image_policy, image_plan, video_plan = None, None, None
         image_capability = next((name for name in ('image.edit', 'image.cutout', 'image.generate') if name in models), None)
         if image_capability is not None:
@@ -571,7 +577,8 @@ class ToolTasks(ToolTaskLifecycle):
 
                 def read(asset_id):
                     record = records[asset_id]
-                    return Source(record['kind'], self.assets.read_bytes(task['projectId'], asset_id), record['name'])
+                    data = self.assets.read_bytes(task['projectId'], asset_id, local=not task['modelConfigIds'])
+                    return Source(record['kind'], data, record['name'])
                 sources = await blocking(lambda: [read(item) for item in task['sourceAssetIds']])
                 mask = (await blocking(read, task['maskAssetId'])).data if task['maskAssetId'] else None
                 annotation = (await blocking(read, task['annotationAssetId'])).data if task.get('annotationAssetId') else None

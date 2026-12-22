@@ -488,6 +488,7 @@ ENGLISH_BY_CODE = {
     "media_verifying": "Verifying the original. Submit again when verification finishes.",
     "source_format": "Choose an image, audio or video file that matches the target.",
     "content_changed": "The original has changed. Confirm replacement before using the new content.",
+    "import_closed": "This action is no longer available for this import. Check its current status.",
     "catalog_storage_error": "Project catalog database error. Check directory permissions, disk space, and file locks; existing project data will not be removed.",
     "capability_unsupported": "This capability is not supported yet.",
     "tool_adapter_conflict": "The saved model adapter does not support this capability. Check the adapter in Settings.",

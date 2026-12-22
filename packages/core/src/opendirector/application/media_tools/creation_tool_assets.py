@@ -27,7 +27,9 @@ class CreationToolAssets:
     def _records(self, directory, project_id):
         return {str(asset.id): self.record(asset) for asset in self.assets.list(project_id)}
 
-    def read_bytes(self, project_id, asset_id):
+    def read_bytes(self, project_id, asset_id, *, local=True):
+        if local:
+            return self.assets.read_input(project_id, asset_id)
         stream, _ = self.assets.open_media(project_id, asset_id)
         with stream:
             return stream.read()

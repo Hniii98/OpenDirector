@@ -101,7 +101,7 @@ def library_routes(projects):
             known = thumbnails.lookup(preview_key)
             if known is not None:
                 return Response(known, media_type='image/jpeg', headers={'Cache-Control': MEDIA_CACHE})
-        data, value = sources.media(project_id, node_id, revision, slot)
+        data, value = sources.media(project_id, node_id, revision, slot, thumbnail=size == 'thumb')
         if size == 'thumb':
             rendered = thumbnails.preview(preview_key, data, value.get('kind') or '')
             if rendered:
