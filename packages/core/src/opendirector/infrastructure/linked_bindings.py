@@ -101,6 +101,7 @@ class MediaBindings:
 
     @staticmethod
     def probe(path, expected_kind=None):
+        path = _absolute(path)
         with open_original(path) as stream:
             before = file_signature(stream)
             source = path
@@ -287,7 +288,7 @@ class MediaBindings:
         with open_original(binding.path) as stream:
             signature = file_signature(stream)
         with self._verification_lock:
-            if signature[2] != asset.metadata.size or self._changed.get(key) == signature:
+            if signature[2] != asset.metadata.size or signature[1] and self._changed.get(key) == signature:
                 return 'content_changed'
             if not signature[1] or binding.verified_signature != json.dumps(signature):
                 error = self._verification_errors.get(key)
@@ -330,8 +331,9 @@ class MediaBindings:
         try:
             self._verify_stream(asset, stream, key, signature)
         except (OSError, ProjectError) as error:
-            with self._verification_lock:
-                self._verification_errors[key] = (signature, getattr(error, 'code', 'storage_unavailable'))
+            if signature[1]:
+                with self._verification_lock:
+                    self._verification_errors[key] = (signature, getattr(error, 'code', 'storage_unavailable'))
             if isinstance(error, OSError):
                 raise ProjectError('无法核验原件，请重试。', 409, code='storage_unavailable') from error
             raise
@@ -352,8 +354,9 @@ class MediaBindings:
         stream.check()
         if identity != (asset.fingerprint, asset.metadata.size):
             self._cache_signature(key, None)
-            with self._verification_lock:
-                self._changed[key] = signature
+            if signature[1]:
+                with self._verification_lock:
+                    self._changed[key] = signature
             raise _changed()
         if signature[1]:
             self._cache_signature(key, signature)
@@ -362,7 +365,7 @@ class MediaBindings:
 
     def _check_verification_failure(self, key, signature):
         failure = self._verification_errors.get(key)
-        if failure and failure[0] == signature:
+        if signature[1] and failure and failure[0] == signature:
             raise ProjectError('无法核验原件，请重试。', 409, code=failure[1])
 
     def require_ready(self, asset, command_id):
@@ -371,10 +374,11 @@ class MediaBindings:
         stream = self.open_media(asset, command_id, purpose='copy')
         try:
             signature = file_signature(stream)
-            if not signature[1]:
-                return
             if stream.binding_version != binding.binding_version:
                 raise ProjectError('原件绑定已变化，请重试。', 409, code='source_unbound')
+            if not signature[1]:
+                self._verify(asset, stream, key, signature)
+                return
             with self._verification_lock:
                 if self._changed.get(key) == signature:
                     raise _changed()
@@ -442,6 +446,13 @@ class MediaBindings:
         with self._verification_lock:
             self._changed[key] = file_signature(stream)
 
+    @staticmethod
+    def _is_pinned_drive(path):
+        if os.name != 'nt':
+            return False
+        from .windows_execution_files import kernel
+        return kernel.GetDriveTypeW(path.anchor) in (2, 3)
+
     def open_media(self, asset, command_id, *, purpose):
         binding, key = self._authorized(asset, command_id)
         with ExitStack() as stack:
@@ -466,10 +477,13 @@ class MediaBindings:
             if purpose in {'display', 'retry'}:
                 self._verify_display(asset, stream, binding, key, signature, retry=purpose == 'retry')
             elif purpose == 'render':
-                if os.name == 'nt':
-                    from .windows_execution_files import kernel
-                if os.name != 'nt' or kernel.GetDriveTypeW(binding.path.anchor) not in (2, 3):
+                if not self._is_pinned_drive(binding.path):
                     raise ProjectError('无法保证渲染期间原件不被改写，请先归并。', 409, code='render_unpinned')
+                with self._verification_lock:
+                    if signature[1] and self._changed.get(key) == signature:
+                        raise _changed()
+                    self._check_verification_failure(key, signature)
+                self._verify(asset, stream, key, signature)
             elif purpose != 'copy':
                 raise ValueError('The reader must specify how the original will be verified.')
             stream.check()

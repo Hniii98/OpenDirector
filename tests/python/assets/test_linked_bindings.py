@@ -1,5 +1,6 @@
 """Desktop-only access and recovery of verified original media."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -179,3 +180,67 @@ def test_cleanup_unreadable_preserves_result_when_binding_scan_fails(linked, tmp
     result = store.cleanup_unreadable()
     assert len(result['removed']) == 1 and not result['failed']
     assert not side.parent.exists() and str(cmd.projectId) in caplog.text
+
+
+def test_render_open_verifies_original_content(linked, tmp_path, monkeypatch):
+    store, session, cmd, record, _ = linked
+    source = tmp_path / 'frame.png'
+    original = source.read_bytes()
+    db = MediaBindings(store, tmp_path / 'profile')
+    with db.registration(cmd, record, source):
+        CreationAssets(store).register_linked(cmd, record, session=session)
+        assert db.activate(cmd.projectId, cmd.commandId)
+    asset = store.snapshot(cmd.projectId).assets[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(MediaBindings, '_is_pinned_drive', staticmethod(lambda path: False))
+        with pytest.raises(ProjectError) as unpinned:
+            db.open_media(asset, cmd.commandId, purpose='render')
+        assert unpinned.value.code == 'render_unpinned'
+    if sys.platform != 'win32':
+        monkeypatch.setattr(MediaBindings, '_is_pinned_drive', staticmethod(lambda path: True))
+    with db.open_media(asset, cmd.commandId, purpose='render') as stream:
+        assert stream.read() == original
+    modified = original[:-1] + bytes([original[-1] ^ 1])
+    assert len(modified) == len(original)
+    source.write_bytes(modified)
+    for _ in range(2):
+        with pytest.raises(ProjectError) as changed:
+            db.open_media(asset, cmd.commandId, purpose='render')
+        assert changed.value.code == 'content_changed'
+    assert db.status(cmd.projectId)[0]['status'] == 'content_changed'
+    source.write_bytes(original)
+    with db.open_media(asset, cmd.commandId, purpose='render') as stream:
+        assert stream.read() == original
+
+
+def test_require_ready_verifies_content_without_inode(linked, tmp_path, monkeypatch):
+    from opendirector.infrastructure import linked_bindings
+    store, session, cmd, record, _ = linked
+    source = tmp_path / 'frame.png'
+    original = source.read_bytes()
+    db = MediaBindings(store, tmp_path / 'profile')
+    with db.registration(cmd, record, source):
+        CreationAssets(store).register_linked(cmd, record, session=session)
+        assert db.activate(cmd.projectId, cmd.commandId)
+    asset = store.snapshot(cmd.projectId).assets[0]
+    real_signature = linked_bindings.file_signature
+    monkeypatch.setattr(linked_bindings, 'file_signature', lambda stream: (real_signature(stream)[0], 0,
+                                                                            real_signature(stream)[2],
+                                                                            real_signature(stream)[3]))
+    assert db.require_ready(asset, cmd.commandId) is None
+    assert db.status(cmd.projectId)[0]['status'] == 'unverified'
+    modified = original[:-1] + bytes([original[-1] ^ 1])
+    assert len(modified) == len(original)
+    source.write_bytes(modified)
+    with pytest.raises(ProjectError) as changed:
+        db.require_ready(asset, cmd.commandId)
+    assert changed.value.code == 'content_changed'
+    stat = source.stat()
+    source.write_bytes(original)
+    os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert db.require_ready(asset, cmd.commandId) is None
+
+
+def test_probe_accepts_string_path(linked, tmp_path):
+    source = tmp_path / 'frame.png'
+    assert MediaBindings.probe(str(source), expected_kind='image') == MediaBindings.probe(source, expected_kind='image')
