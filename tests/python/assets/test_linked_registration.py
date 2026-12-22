@@ -87,7 +87,10 @@ def test_noop_rejection_and_conflict_preserve_existing_link(linked):
 
 @pytest.mark.parametrize('corrupt', [b'', b'{', b'{}', b'{"schemaVersion":2,"assets":{}}',
                                      pytest.param(DEEPLY_NESTED_JSON, id='deeply-nested'),
-                                     json.dumps(dict(schemaVersion=1, projectId=str(uuid4()), assets={})).encode()])
+                                     pytest.param(
+                                         json.dumps(dict(schemaVersion=1, projectId='00000000-0000-4000-8000-000000000001', assets={})).encode(),
+                                         id='mismatched-project-id',
+                                     )])
 def test_damaged_sidecar_stays_untouched(linked, corrupt):
     store, session, cmd, record, side = linked
     side.write_bytes(corrupt)
