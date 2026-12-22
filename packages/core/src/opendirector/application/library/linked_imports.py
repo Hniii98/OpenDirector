@@ -54,6 +54,7 @@ class LinkedImports:
         self.bindings.renders = TimelineRenders(projects)
         self.assets = CreationAssets(projects)
         self.changes = LinkedChanges(projects)
+        self.archives = None
         self.publish = publish
         self.lock = RLock()
         self.tasks = {}
@@ -299,6 +300,8 @@ class LinkedImports:
     def release(self, session=None):
         if session is not None:
             self.bindings.renders.release(session)
+            if self.archives:
+                self.archives.release(session)
             self.changes.release(session)
         with self.lock:
             for key, task in list(self.tasks.items()):
@@ -315,6 +318,8 @@ class LinkedImports:
             while self._settling:
                 self._settled.wait()
         self.bindings.renders.close()
+        if self.archives:
+            self.archives.release()
         self.changes.close()
         self.probes.shutdown(wait=True, cancel_futures=True)
         self.verifiers.shutdown(wait=True, cancel_futures=True)

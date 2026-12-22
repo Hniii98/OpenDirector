@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { buildCanvasArchive, readCanvasArchive } from "../../../apps/web/src/features/library/canvasArchive.ts";
+import { buildCanvasArchive, planCanvasArchive, readCanvasArchive } from "../../../apps/web/src/features/library/canvasArchive.ts";
 import { createDocument, createNode, type CanvasDocument } from "../../../apps/web/src/features/providers/model.ts";
 import { crc32, createZip, readZip } from "../../../apps/web/src/features/library/zipArchive.ts";
 import { readFileSync } from "node:fs";
@@ -2467,5 +2467,92 @@ test("Canvas Media Storage — createDocument / createNode", () => {
     ])
       assert.equal(parseDocument({ ...doc, mediaSources }).ok, false);
     assert.equal(doc.nodes[0]!.data.src, "opendirector-media:0");
+  }
+});
+
+test("one staged ZIP entry preserves two distinct asset identities and repeated references", async () => {
+  const { CreationClient } = await import("../../../apps/web/src/backend/creationClient.ts");
+  const { CreationProjection } = await import("../../../apps/web/src/backend/creationProjection.ts");
+  const client = new CreationClient(crypto.randomUUID());
+  client.snapshot = { assets: [] } as unknown as typeof client.snapshot;
+  const ids = [crypto.randomUUID(), crypto.randomUUID()];
+  const src = `opendirector-archive://${crypto.randomUUID()}/${crypto.randomUUID()}/video%2Fmp4`;
+  let n = 0;
+  client.importArchiveEntry = async () => ({ assetId: "new-" + ++n, revision: 1, kind: "video", fingerprint: "sha256:" + "a".repeat(64) });
+  const projection = new CreationProjection(client);
+  const imported = [];
+  for (const assetId of [ids[0], ids[1], ids[0]]) {
+    const ref = await projection.importResource({ kind: "video", title: "same", assetId, src });
+    imported.push(ref.assetId);
+  }
+  assert.deepEqual(imported, ["new-1", "new-2", "new-1"]);
+});
+
+
+test("desktop plans large originals by identity without reading bytes or dropping duplicate checks", async () => {
+  const doc = createDocument("Desktop");
+  const first = crypto.randomUUID();
+  const second = crypto.randomUUID();
+  doc.nodes = [first, second].map((id) => createNode("video", undefined, {
+    src: "opendirector-asset://" + doc.id + "/" + id, mimeType: "video/mp4",
+  }));
+  const size = 10 * 1024 ** 3;
+  const sha256 = "a".repeat(64);
+  const plan = await planCanvasArchive(doc, { read: async () => assert.fail("read project bytes") },
+    (src) => ({ assetId: src.split("/").at(-1)!, mimeType: "video/mp4", byteSize: size, sha256 }));
+  const paths = Object.keys(plan.sources);
+  assert.equal(paths.length, 1);
+  assert.deepEqual(plan.sources[paths[0]!], [{ assetId: first }, { assetId: second }]);
+  assert.ok(!plan.canvas.includes("opendirector-asset:"));
+  const staged = { manifest: plan.manifest, canvas: plan.canvas, operationId: crypto.randomUUID(),
+    media: { [paths[0]!]: { token: crypto.randomUUID(), byteSize: size, sha256 } } };
+  const result = await readCanvasArchive(staged);
+  assert.equal(result.assets, 1);
+  assert.match(result.document.nodes[0]!.data.src!, /^opendirector-archive:/);
+  assert.equal(result.document.nodes[0]!.data.src, result.document.nodes[1]!.data.src);
+  staged.media[paths[0]!]!.byteSize++;
+  await assert.rejects(readCanvasArchive(staged));
+});
+
+test("Motion restores separate references when two inputs share one archive entry", async () => {
+  const doc = createDocument("Motion");
+  const ids = [crypto.randomUUID(), crypto.randomUUID()];
+  const inputs = ids.map((assetId) => ({
+    id: crypto.randomUUID(),
+    resource: { id: assetId, assetId, title: "photo.png", kind: "image", mimeType: "image/png",
+      src: `opendirector-asset://${doc.id}/${assetId}` },
+  }));
+  const node = createNode("motion");
+  node.data.motion = {
+    width: 640, height: 480, fps: 24, duration: 3, inputs,
+    web: { version: 1, baseWidth: 640, baseHeight: 480, css: "", script: "",
+      theme: { background: "#000000", textColor: "#ffffff", accentColor: "#dddddd" },
+      html: inputs.map(({ resource }) => `<img src="${resource.src}">`).join("") },
+  } as NonNullable<typeof node.data.motion>;
+  doc.nodes = [node];
+  const sha256 = "a".repeat(64);
+  const plan = await planCanvasArchive(doc, {}, (src) =>
+    ({ assetId: src.split("/").at(-1)!, mimeType: "image/png", byteSize: 10, sha256 }));
+  const [path] = Object.keys(plan.sources);
+  assert.equal(Object.keys(plan.sources).length, 1);
+  const restored = await readCanvasArchive({
+    manifest: plan.manifest, canvas: plan.canvas, operationId: crypto.randomUUID(),
+    media: { [path!]: { token: crypto.randomUUID(), byteSize: 10, sha256 } },
+  });
+  const client = new CreationClient(crypto.randomUUID());
+  client.snapshot = { assets: [] } as unknown as ProjectSnapshot;
+  let count = 0;
+  client.importArchiveEntry = async () => {
+    const index = ++count;
+    if (index === 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    return { assetId: "new-" + index, revision: 1, kind: "image", fingerprint: "sha256:" + sha256 };
+  };
+  const projection = new CreationProjection(client);
+  const result = await projection["editorInput"](restored.document.nodes[0]!, "motion");
+  assert.equal(result.kind, "motion");
+  if (result.kind === "motion") {
+    assert.equal(count, 2);
+    assert.equal(result.data.web?.html, [1, 2].map((i) =>
+      `<img src="opendirector-asset://${client.id}/new-${i}">`).join(""));
   }
 });

@@ -1,16 +1,19 @@
 """Desktop-only handoff of user-authorized media and session-scoped import operations."""
+import asyncio
 from hmac import compare_digest
+from threading import Event
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from opendirector.application.library.linked_changes import ChangeMedia, LinkedRequest
 from opendirector.domain.creation.assets import AssetRef
 from opendirector.domain.creation.commands import Command
 from opendirector.domain.projects import ProjectError
-from opendirector_api.creation import media_response
+from opendirector.infrastructure.canvas_archive import CanvasArchives
+from opendirector_api.creation import media_response, preview_until_disconnect
 
 
 class SelectedMedia(BaseModel):
@@ -39,6 +42,24 @@ class TimelineInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     editorId: UUID
     revision: int = Field(ge=1, strict=True)
+
+
+class ArchiveSelection(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    path: str = Field(repr=False)
+
+
+class ArchiveExport(ArchiveSelection):
+    canvas: str
+    manifest: dict
+    sources: dict[str, list[dict[str, str]]]
+
+
+class ArchiveUpload(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    token: UUID
+    name: str
+    kind: Literal['image', 'video', 'audio', 'file', 'text']
 
 
 def linked_routes(imports, token, generation=None):
@@ -155,5 +176,40 @@ def linked_routes(imports, token, generation=None):
     @router.delete(render)
     def release_render(project_id: UUID, operation_id: UUID, x_opendirector_session: UUID = Header()):
         renders.release(key=(project_id, str(x_opendirector_session), operation_id))
+
+    archives = imports.archives = CanvasArchives(imports.assets)
+
+    @router.post('/canvas-archives/export')
+    async def save_archive(project_id: UUID, value: ArchiveExport, request: Request,
+                           x_opendirector_media: str | None = Header(default=None)):
+        authorize(x_opendirector_media)
+        cancel = Event()
+        try:
+            await preview_until_disconnect(request, asyncio.to_thread(
+                archives.export, project_id, value.path, value.manifest, value.canvas, value.sources, cancel=cancel))
+            return {'saved': True}
+        finally:
+            cancel.set()
+
+    @router.post('/canvas-archives/open')
+    async def open_archive(project_id: UUID, value: ArchiveSelection, request: Request,
+                           x_opendirector_session: UUID = Header(), x_opendirector_media: str | None = Header(default=None)):
+        authorize(x_opendirector_media)
+        cancel = Event()
+        try:
+            return await preview_until_disconnect(request, asyncio.to_thread(
+                archives.unpack, str(x_opendirector_session), value.path, cancel=cancel))
+        finally:
+            cancel.set()
+
+    @router.put('/canvas-archives/{operation_id}/uploads/{handle}')
+    def stage(project_id: UUID, operation_id: UUID, handle: UUID, value: ArchiveUpload,
+              x_opendirector_session: UUID = Header()):
+        return archives.stage(project_id, str(x_opendirector_session), operation_id, value.token,
+                              handle, value.name, value.kind)
+
+    @router.delete('/canvas-archives/{operation_id}')
+    def discard(project_id: UUID, operation_id: UUID, x_opendirector_session: UUID = Header()):
+        archives.release(str(x_opendirector_session), operation_id)
 
     return router

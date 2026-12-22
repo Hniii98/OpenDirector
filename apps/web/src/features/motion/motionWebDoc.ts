@@ -340,6 +340,15 @@ export function copyMotionWebOverride(raw: MotionWebClipOverride): MotionWebClip
   return out;
 }
 
+/** Rewrite embedded media in a detached archive document or a copied editor input. */
+export function rewriteMotionMedia(web: MotionWebDoc, replacements: ReadonlyMap<string, string>) {
+  for (const [source, target] of replacements) {
+    web.html = web.html.split(source).join(target);
+    web.css = web.css.split(source).join(target);
+    if (web.script) web.script = web.script.split(source).join(target);
+  }
+}
+
 export function copyMotionWebDoc(web: MotionWebDoc): MotionWebDoc {
   const overrides: Record<string, MotionWebClipOverride> = {};
   if (web.overrides && typeof web.overrides === "object") {

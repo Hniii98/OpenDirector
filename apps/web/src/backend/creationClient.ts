@@ -1134,6 +1134,12 @@ export class CreationClient {
     this.retireDelivery(intent, body);
     return asset;
   }
+  async importArchiveEntry(operation: string, token: string, handle: string,
+    name: string, kind: Asset["kind"], importedFrom?: "generated" | "edited") {
+    await storageRequest(`${creationPath(this.id)}/canvas-archives/${operation}/uploads/${handle}`,
+      json("PUT", { token, name, kind }));
+    return this.registerUpload(handle, name, kind, importedFrom);
+  }
   private async registerUpload(
     handle: string,
     name: string,

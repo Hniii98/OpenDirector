@@ -57,7 +57,7 @@ import {
   classifyImportFile,
   readEditorResource,
 } from "../features/media-tools/editorMedia.ts";
-import { copyMotionWebDoc, type MotionWebDoc } from "../features/motion/motionWebDoc.ts";
+import { copyMotionWebDoc, rewriteMotionMedia, type MotionWebDoc } from "../features/motion/motionWebDoc.ts";
 import { sanitizeMotionChatHistory } from "../features/motion/motionPresets.ts";
 
 /** Every comparison here is over a document that carries its media inline, so
@@ -258,7 +258,8 @@ export class CreationProjection {
     const inline = /^data:/i.test(resource.src ?? "");
     const archiveOrigin = inline ? resource.importedFrom : undefined;
     const archiveId = inline ? resource.assetId : undefined;
-    const existing = !archiveOrigin && !archiveId && resource.src && this.client.assetForSource(resource.src);
+    const stagedId = resource.src?.startsWith("opendirector-archive://") && resource.assetId;
+    const existing = !archiveOrigin && !archiveId && !stagedId && resource.src && this.client.assetForSource(resource.src);
     if (existing && !resource.fresh) return assetReference(existing);
     const retainedId = resource.src ? undefined : resource.assetId ?? resource.id;
     const retained =
@@ -270,7 +271,7 @@ export class CreationProjection {
     const retainedVideo =
       archiveOrigin === "generated" && resource.kind === "audio" && /^data:video\//i.test(resource.src ?? "");
     const kind = retainedVideo ? "video" : resource.kind;
-    const identity = resource.identity ?? archiveId;
+    const identity = resource.identity ?? archiveId ?? (stagedId ? `asset:${stagedId}` : undefined);
     // The archive source only widens the key when set: `editorData` seeds this
     // cache with `::<kind>:<src>`, so the plain form must stay byte-identical.
     const base = importKey(
@@ -311,6 +312,15 @@ export class CreationProjection {
             resource.previous,
           );
         if (!resource.src) throw new Error(tNow("errors.backend.mediaEmpty"));
+        const staged = /^opendirector-archive:\/\/([a-f0-9-]{36})\/([a-f0-9-]{36})\/([^/]+)$/.exec(resource.src);
+        if (staged) {
+          const mime = decodeURIComponent(staged[3]!);
+          const suffix = extension[mime] ?? mime.split("/")[1] ?? "bin";
+          const name = /\.[\w]+$/.test(resource.title) ? resource.title : resource.title + "." + suffix;
+          const handle = this.importHandles.get(key) ?? crypto.randomUUID();
+          this.importHandles.set(key, handle);
+          return this.client.importArchiveEntry(staged[1]!, staged[2]!, handle, name, resource.kind, resource.importedFrom);
+        }
         let blob: Blob;
         if (existing) blob = await this.client.blob(existing.id);
         else if (/^data:/i.test(resource.src)) blob = dataUrlToBlob(resource.src);
@@ -1424,7 +1434,7 @@ export class CreationProjection {
     if (!current && materializedAssets?.size) {
       for (const { id, data } of nodes) {
         const asset = materializedAssets.get(id);
-        if (asset && data.backendAssetId && data.src && /^data:/i.test(data.src))
+        if (asset && data.backendAssetId && data.src && (/^data:/i.test(data.src) || data.src.startsWith("opendirector-archive://")))
           archivedAssets.set(data.backendAssetId, { src: data.src, asset });
       }
     }
@@ -1638,6 +1648,25 @@ export class CreationProjection {
         return { ...common, kind, data: node.data.stack! };
       case "motion": {
         const data = node.data.motion!;
+        const sources = new Map<string, string>();
+        const qualified = new Map<string, string>();
+        const inputs = await Promise.all((data.inputs ?? []).map(async (entry) => {
+          const asset = await ref(entry.resource);
+          const src = entry.resource.src;
+          if (src?.startsWith("opendirector-archive://")) {
+            const target = assetSource(this.client.id, asset.assetId);
+            if (entry.resource.assetId) qualified.set(`${src}#asset=${entry.resource.assetId}`, target);
+            sources.set(src, target);
+          }
+          return { id: entry.id, title: entry.resource.title, asset };
+        }));
+        const web = data.web && copyMotionWebDoc(data.web);
+        if (web) {
+          rewriteMotionMedia(web, qualified);
+          rewriteMotionMedia(web, sources);
+          if ([web.html, web.css, web.script].some((text) => text?.includes("opendirector-archive://")))
+            throw new Error(tNow("errors.archive.transientMedia"));
+        }
         return {
           ...common,
           kind,
@@ -1647,18 +1676,8 @@ export class CreationProjection {
             fps: data.fps,
             duration: data.duration,
             presetId: data.presetId ?? null,
-            ...(data.web ? { web: copyMotionWebDoc(data.web) } : {}),
-            ...(data.inputs?.length
-              ? {
-                  inputs: await Promise.all(
-                    data.inputs.map(async (entry) => ({
-                      id: entry.id,
-                      title: entry.resource.title,
-                      asset: await ref(entry.resource),
-                    })),
-                  ),
-                }
-              : {}),
+            ...(web ? { web } : {}),
+            ...(inputs.length ? { inputs } : {}),
             ...(data.audioVolume !== undefined && data.audioVolume !== 1
               ? { audioVolume: data.audioVolume }
               : {}),
