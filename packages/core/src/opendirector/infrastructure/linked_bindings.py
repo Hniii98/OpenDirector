@@ -482,7 +482,6 @@ class MediaBindings:
                 with self._verification_lock:
                     if signature[1] and self._changed.get(key) == signature:
                         raise _changed()
-                    self._check_verification_failure(key, signature)
                 self._verify(asset, stream, key, signature)
             elif purpose != 'copy':
                 raise ValueError('The reader must specify how the original will be verified.')

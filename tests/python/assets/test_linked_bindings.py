@@ -224,9 +224,12 @@ def test_require_ready_verifies_content_without_inode(linked, tmp_path, monkeypa
         assert db.activate(cmd.projectId, cmd.commandId)
     asset = store.snapshot(cmd.projectId).assets[0]
     real_signature = linked_bindings.file_signature
-    monkeypatch.setattr(linked_bindings, 'file_signature', lambda stream: (real_signature(stream)[0], 0,
-                                                                            real_signature(stream)[2],
-                                                                            real_signature(stream)[3]))
+
+    def no_inode(stream):
+        sig = real_signature(stream)
+        return (sig[0], 0, *sig[2:])
+
+    monkeypatch.setattr(linked_bindings, 'file_signature', no_inode)
     assert db.require_ready(asset, cmd.commandId) is None
     assert db.status(cmd.projectId)[0]['status'] == 'unverified'
     modified = original[:-1] + bytes([original[-1] ^ 1])
@@ -244,3 +247,31 @@ def test_require_ready_verifies_content_without_inode(linked, tmp_path, monkeypa
 def test_probe_accepts_string_path(linked, tmp_path):
     source = tmp_path / 'frame.png'
     assert MediaBindings.probe(str(source), expected_kind='image') == MediaBindings.probe(source, expected_kind='image')
+
+
+def test_render_open_retries_transient_verification_failure(linked, tmp_path, monkeypatch):
+    from opendirector.infrastructure import linked_bindings
+    store, session, cmd, record, _ = linked
+    source = tmp_path / 'frame.png'
+    original = source.read_bytes()
+    db = MediaBindings(store, tmp_path / 'profile')
+    with db.registration(cmd, record, source):
+        CreationAssets(store).register_linked(cmd, record, session=session)
+        assert db.activate(cmd.projectId, cmd.commandId)
+    asset = store.snapshot(cmd.projectId).assets[0]
+    if sys.platform != 'win32':
+        monkeypatch.setattr(MediaBindings, '_is_pinned_drive', staticmethod(lambda path: True))
+
+    def fail(*args, **kwargs):
+        raise OSError('transient read error')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(linked_bindings, 'stream_identity', fail)
+        with pytest.raises(ProjectError) as error:
+            db.open_media(asset, cmd.commandId, purpose='render')
+        assert error.value.code == 'storage_unavailable'
+    assert db.status(cmd.projectId)[0]['errorCode'] == 'storage_unavailable'
+    with db.open_media(asset, cmd.commandId, purpose='render') as stream:
+        assert stream.read() == original
+    status = db.status(cmd.projectId)[0]
+    assert status['status'] == 'online' and 'errorCode' not in status
