@@ -597,10 +597,21 @@ export class CreationClient {
     const perform = async () => {
       let receipt: CommandReceipt;
       try {
-        receipt = await storageRequest<CommandReceipt>(
+        const submit = () => storageRequest<CommandReceipt>(
           confirmation ? `${creationPath(this.id)}/jobs/${confirmation}/confirm-finalization` : `${creationPath(this.id)}/commands`,
           json("POST", body, extra),
         );
+        try {
+          receipt = await submit();
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.code !== "media_consent_required") throw error;
+          const session = sessionId;
+          const confirmed = await globalThis.window?.opendirectorDesktop?.confirmMedia?.({
+            project: this.id, session, command: body,
+          });
+          if (!confirmed || sessionId !== session) throw error;
+          receipt = await submit();
+        }
       } catch (error) {
         // A lost HTTP response is not permission to mint another paid request.
         try {

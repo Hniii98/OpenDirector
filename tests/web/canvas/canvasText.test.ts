@@ -365,6 +365,18 @@ function failure(patch: Partial<GenerationFailure>): GenerationFailure {
   };
 }
 
+test("interrupted linked jobs distinguish renewable consent from missing inputs", () => {
+  try {
+    for (const [locale, renew, missing] of [["en-US", /Resume/, /blocked/], ["zh-CN", /恢复/, /停止提交/]] as const) {
+      setActiveLocale(locale);
+      assert.match(generationFailureMessage(failure({ providerCode: "media_consent_required" })), renew);
+      assert.match(generationFailureMessage(failure({ providerCode: "media_input_unavailable" })), missing);
+    }
+  } finally {
+    setActiveLocale("zh-CN");
+  }
+});
+
 test("Generation Failure Text — failure / setActiveLocale", () => {
   // unknown 429 includes service load without diagnosing account quota
   {

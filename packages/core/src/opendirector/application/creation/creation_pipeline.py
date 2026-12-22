@@ -7,6 +7,7 @@ from uuid import UUID, uuid5
 
 from filelock import FileLock, Timeout
 
+from opendirector.application.creation.creation_canvas import current_asset
 from opendirector.application.creation.creation_workflow_assembly import CreationWorkflowAssembly
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.creation.harness_sources import (
@@ -233,6 +234,40 @@ class PipelineExecutor:
             if model_id in proofs and harness_model_id:
                 step['source']['harnessModelId'] = harness_model_id
 
+    def _linked_inputs(self, project_id, steps):
+        snapshot = self.projects.snapshot(project_id)
+        if not snapshot.references:
+            return {}
+        if not self.projects.media_bindings:
+            path, _ = self.projects._published_manifest(project_id)
+            if not gateway().child(path, 'linked-assets.json').exists():
+                return {}
+        owners = {str(item.id): item.binding.objectRef.id for item in snapshot.canvasItems
+                  if getattr(item.binding, 'role', None) == 'generation'}
+        pending = {step['itemId'] for step in steps if step['status'] != 'cached'}
+        deferred = {item.id for item in snapshot.canvasItems if str(item.id) in pending
+                    and str(item.id) in owners and current_asset(snapshot, item) is None}
+        result = {}
+        for step in steps:
+            item_id = step['itemId']
+            if step['status'] == 'cached' or item_id not in owners:
+                continue
+            excluded = {ref.id for ref in snapshot.references if ref.binding == 'follow_current'
+                        and ref.source.id in deferred and str(ref.source.id) in step['upstreamItemIds']}
+            scope = self.generation.spec_media_scope(snapshot, owners[item_id], excluded_ids=excluded)
+            if scope:
+                result[item_id] = scope
+        return result
+
+    def media_scope(self, command):
+        if command.type == 'pipeline.start':
+            payload = command.payload
+            _, graph = self._compile(command.projectId, payload.scope, cache_policy=payload.cachePolicy,
+                                     force_from_item_id=payload.forceFromItemId)
+            return self._linked_inputs(command.projectId, [_step_record(step) for step in graph.steps])
+        record = self._read(self._path(command.projectId, command.payload.executionId))
+        return record.get('linkedInputs', {})
+
     def _accept_start(self, project_id: UUID, payload, operation_id: UUID, session, input_fingerprint,
                       active_harness=None):
         self._check_lease(project_id, session)
@@ -282,6 +317,10 @@ class PipelineExecutor:
                     'inputFingerprint': input_fingerprint,
                     'controlOperations': {},
                 }
+                linked = self._linked_inputs(project_id, steps)
+                if linked:
+                    self.generation.media_inputs.require_pipeline(project_id, operation_id, session, linked)
+                    record['linkedInputs'] = linked
                 self._save(record)
                 return record
         except Timeout as error:
@@ -343,6 +382,8 @@ class PipelineExecutor:
                     elif action == 'resume':
                         if status != 'paused':
                             raise ProjectError('当前流水线尚未暂停。', 409, code='pipeline_invalid_state')
+                        if record.get('linkedInputs'):
+                            self.generation.media_inputs.require_pipeline(project_id, execution_id, session, record['linkedInputs'])
                         record['pauseRequested'] = False
                         record['status'] = 'queued'
                     elif action == 'cancel':
@@ -358,6 +399,9 @@ class PipelineExecutor:
                     elif action == 'retry':
                         if status not in {'failed', 'paused', 'cancelled'}:
                             raise ProjectError('仅失败、暂停或已取消的流水线可以重试。', 409, code='pipeline_invalid_state')
+                        if record.get('linkedInputs'):
+                            self.generation.media_inputs.require_pipeline(project_id, execution_id, session, record['linkedInputs'])
+                            self._reconcile_retry(record)
                         record['pauseRequested'] = False
                         record['cancelRequested'] = False
                         record['issue'] = None
@@ -535,6 +579,29 @@ class PipelineExecutor:
             worker.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
 
+    def _reconcile_retry(self, record):
+        pid = UUID(record['projectId'])
+        snapshot = self.projects.snapshot(pid)
+        for step in record['steps']:
+            if step['status'] not in {'failed', 'skipped', 'cancelled'} or not step.get('command'):
+                continue
+            command = parse_command(step['command'])
+            if command.type != 'generation.submit':
+                continue
+            receipt = self.projects.replay(command)
+            if not receipt or not receipt.jobIds:
+                continue
+            job = next((j for j in snapshot.jobs if j.id == receipt.jobIds[0]), None)
+            if (not job or job.errorDetails and job.errorDetails.category == 'submission_unknown'
+                    or job.phase == 'submit' and job.recovery == 'review' and not job.resumeAllowed):
+                raise ProjectError('提交结果尚未确认，请先核对原任务。', 409, code='pipeline_invalid_state')
+            if (job.status in {'queued', 'running', 'succeeded'}
+                    or job.status in {'interrupted', 'failed'} and job.resumeAllowed):
+                step['jobId'] = str(job.id)
+                step['status'] = 'succeeded' if job.status == 'succeeded' else 'pending'
+                step['assetId'] = str(job.asset.assetId) if job.asset else None
+                step['issue'] = None
+
     async def _wait_job(self, project_id: UUID, job_id: str, *, recover_only=False):
         job = await asyncio.to_thread(self.generation.get_job, project_id, job_id)
         if job and (job.status in {'queued', 'running'} or job.status in {'interrupted', 'failed'} and job.resumeAllowed):
@@ -659,10 +726,14 @@ class PipelineExecutor:
                 command = parse_command(step['command'])
                 receipt = await self._replay_or_check_cancelled(record, command)
                 if receipt is None:
+                    scope = record.get('linkedInputs', {}).get(str(item_id))
+                    if scope:
+                        self.generation.media_inputs.authorize_step(execution_id, command, scope)
                     source = step.get('source', {})
                     receipt = await self.generation.execute(
                         command, source='background', active_harness=source.get('activeHarness', record.get('activeHarness')),
                         pipeline_source=source,
+                        **({'retained_media': scope} if scope else {}),
                     )
                 if receipt.status == 'rejected':
                     issue = receipt.issues[0]
@@ -679,7 +750,11 @@ class PipelineExecutor:
                 if record.get('cancelRequested'):
                     await self._cancel_step_job(project_id, execution_id, step['jobId'])
                     raise ProjectError('任务已取消。', 409, code='pipeline_job_cancelled')
+            scope = record.get('linkedInputs', {}).get(str(item_id))
+            if scope and step.get('command') and self.generation.media_inputs.recovery_scope(project_id, step['jobId']):
+                self.generation.media_inputs.authorize_step(execution_id, parse_command(step['command']), scope)
             job = await self._wait_job(project_id, step['jobId'], recover_only=step.get('recoverOnly', False))
+            step['status'] = 'succeeded'
             step['assetId'] = str(job.asset.assetId) if job.asset else None
             if (job.inputSnapshot.model.protocol == HARNESS_PROTOCOL and not job.adopted
                     and any(step['itemId'] in follower['upstreamItemIds'] for follower in record['steps'])):

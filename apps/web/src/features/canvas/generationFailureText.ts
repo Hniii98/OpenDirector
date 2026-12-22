@@ -136,6 +136,8 @@ export function generationFailureMessage(
   failure: GenerationFailure,
   t: Translate = defaultTranslate,
 ): string {
+  if (failure.providerCode === "media_consent_required") return t("canvas.linked.renewConsent");
+  if (failure.providerCode === "media_input_unavailable") return t("canvas.linked.frozenUnavailable");
   const size = generatedVideoLimitFailure(failure);
   if (size) {
     const key = size.kind === "received" ? "settings.generatedVideoLimitReceived"

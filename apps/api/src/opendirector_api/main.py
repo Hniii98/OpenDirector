@@ -211,7 +211,7 @@ def _build_app(store, chat_provider, generation_provider, capability_probe, loca
         from opendirector_api.linked_media import linked_routes
         linked_imports = LinkedImports(creation_projects, event_hub.publish_commit, pick=pick_media)
         creation_generation.linked_imports = linked_imports
-        app.include_router(linked_routes(linked_imports, desktop_media[1]))
+        app.include_router(linked_routes(linked_imports, desktop_media[1], creation_generation))
     app.state.event_hub = event_hub
     creation_generation.publish_phase = event_hub.publish_job_phase
     creation_generation.publish_activity = event_hub.publish_job_activity
