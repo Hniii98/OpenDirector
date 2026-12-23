@@ -326,3 +326,197 @@ def test_failed_range_verification_only_rescans_on_explicit_retry(published, tmp
         response = client.get(url, params={'retryVerification': True})
         assert response.status_code == 206 and response.content == source.read_bytes()[:1]
         assert client.get(url).status_code == 206
+
+
+def test_canvas_source_media_streams_range_without_full_read(published, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from opendirector.application.creation.canvas_sources import CanvasSources
+    from opendirector.application.creation.creation_canvas import asset_ref
+    from opendirector_api.main import create_app
+
+    service, session, asset, source, _ = published
+    pid = asset.projectId
+    node = uuid4()
+    show = command(
+        pid, 'canvas.show',
+        item=dict(id=node, projectId=pid, kind='image', binding=dict(role='material', objectRef=asset_ref(asset))),
+    )
+    assert service.projects.execute(show, session=session).status == 'applied'
+    row, = CanvasSources(service.projects).list(pid)
+    original = source.read_bytes()
+    url = f'/api/library/canvases/{pid}/nodes/{node}/media/main'
+    app = create_app(service.projects.local, desktop_media=(tmp_path / 'profile', 'b' * 64))
+    monkeypatch.setattr(CreationAssets, 'read_input', lambda *a, **kw: pytest.fail('full read_input called'))
+    with TestClient(app, headers={'X-OpenDirector-Request': '1'}) as client:
+        response = client.get(url, params={'revision': row['revision']}, headers={'Range': 'bytes=0-63'})
+        assert response.status_code == 206, response.text
+        assert response.headers['accept-ranges'] == 'bytes'
+        assert response.headers['content-range'] == f'bytes 0-63/{len(original)}'
+        assert response.content == original[:64]
+        invalid = client.get(url, params={'revision': row['revision']}, headers={'Range': f'bytes={len(original) + 10}-'})
+        assert invalid.status_code == 416
+
+
+def test_oversized_linked_input_rejected_before_reading_bytes(published, monkeypatch):
+    import asyncio
+    from opendirector.application.library import creation_assets
+    from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
+    from opendirector.application.media_tools.tool_tasks import ToolTasks
+    from opendirector.infrastructure.model_configs import ModelConfigs
+    from opendirector_api.localization import localized_error_for_language
+
+    service, session, asset, _, _ = published
+    monkeypatch.setattr(creation_assets, 'MAX_IN_MEMORY_INPUT_BYTES', 16)
+    monkeypatch.setattr(service, 'open_media', lambda *a, **kw: pytest.fail('open_media called for oversized input'))
+    with pytest.raises(ProjectError) as error:
+        service.read_input(asset.projectId, asset.id, max_bytes=16)
+    assert error.value.status == 413 and error.value.code == 'media_too_large'
+    assert 'memory limit' in localized_error_for_language('en-US', chinese=str(error.value), status=413, code='media_too_large')
+
+    store = service.projects
+    pid = str(asset.projectId)
+
+    async def submit_oversized():
+        tasks = ToolTasks(store.local, ModelConfigs(store.local.repository), CreationToolAssets(store), projects=store)
+        try:
+            with pytest.raises(ProjectError) as rejected:
+                await tasks.submit(
+                    pid,
+                    dict(
+                        id=str(uuid4()), tool='multi-size', sourceAssetIds=[str(asset.id)],
+                        boxes=[], parameters=dict(aspectRatio='custom', outputWidth=128, outputHeight=96),
+                    ),
+                    session,
+                )
+            assert rejected.value.status == 413 and rejected.value.code == 'media_too_large'
+            assert not tasks.jobs
+        finally:
+            await tasks.close()
+
+    asyncio.run(submit_oversized())
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='requires FFmpeg')
+def test_video_compress_uses_file_backed_input_without_read_input(linked, tmp_path, monkeypatch):
+    import asyncio
+    from hashlib import sha256
+    from opendirector.application.library import creation_assets
+    from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
+    from opendirector.application.media_tools.tool_tasks import ToolTasks
+    from opendirector.infrastructure.model_configs import ModelConfigs
+
+    store, session, original, _, side = linked
+    pid = original.projectId
+    service = CreationAssets(store)
+    bindings = store.media_bindings = MediaBindings(store, tmp_path / 'profile')
+    path = tmp_path / 'compress-source.mp4'
+    subprocess.run(
+        ['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=green:s=64x48:r=10', '-t', '0.5', '-c:v', 'libx264', str(path)],
+        check=True,
+    )
+    kind, metadata, signature = bindings.probe(path)
+    fingerprint = 'sha256:' + sha256(path.read_bytes()).hexdigest()
+    record = bindings.verified_record(kind=kind, metadata=metadata, fingerprint=fingerprint)
+    cmd = command(pid, 'asset.import', uploadHandle=uuid4(), expectedKind=kind, name=path.name)
+    with bindings.registration(cmd, record, path):
+        assert service.register_linked(cmd, record, session=session).status == 'applied'
+        assert bindings.activate(pid, cmd.commandId, verified_signature=signature)
+    asset, = store.snapshot(pid).assets
+
+    monkeypatch.setattr(creation_assets, 'MAX_IN_MEMORY_INPUT_BYTES', 1)
+    monkeypatch.setattr(CreationAssets, 'read_input', lambda *a, **kw: pytest.fail('read_input called'))
+    monkeypatch.setattr(CreationToolAssets, 'read_bytes', lambda *a, **kw: pytest.fail('read_bytes called'))
+
+    async def compress():
+        tasks = ToolTasks(store.local, ModelConfigs(store.local.repository), CreationToolAssets(store), projects=store)
+        try:
+            task = await tasks.submit(
+                str(pid),
+                dict(id=str(uuid4()), tool='video-compress', sourceAssetIds=[str(asset.id)], boxes=[], parameters=dict(preset='small')),
+                session,
+            )
+            await asyncio.gather(*tasks.jobs.values())
+            return tasks.get(str(pid), task['id'])
+        finally:
+            await tasks.close()
+
+    result = asyncio.run(compress())
+    assert result['status'] == 'succeeded', result
+    assert len(result['outputs']) == 1
+    output_asset = next(a for a in store.snapshot(pid).assets if a.id != asset.id)
+    assert (side.parent / output_asset.path).is_file()
+    assert not (side.parent / asset.path).exists()
+
+
+def test_editor_save_preserves_unchanged_offline_linked_clip(published, tmp_path):
+    from hashlib import sha256
+    from opendirector.application.creation.creation_canvas import asset_ref
+
+    service, session, asset, source, _ = published
+    store, pid = service.projects, asset.projectId
+    extra_source = tmp_path / 'second.png'
+    extra_source.write_bytes(source.read_bytes() + b'second')
+    bindings = store.media_bindings
+    kind, metadata, signature = bindings.probe(extra_source)
+    record = bindings.verified_record(kind=kind, metadata=metadata, fingerprint='sha256:' + sha256(extra_source.read_bytes()).hexdigest())
+    extra_cmd = command(pid, 'asset.import', uploadHandle=uuid4(), expectedKind=kind, name=extra_source.name)
+    with bindings.registration(extra_cmd, record, extra_source):
+        assert service.register_linked(extra_cmd, record, session=session).status == 'applied'
+        assert bindings.activate(pid, extra_cmd.commandId, verified_signature=signature)
+    extra_asset = next(item for item in store.snapshot(pid).assets if item.id != asset.id)
+
+    doc_id = uuid4()
+    clip = dict(id='a', resource=dict(asset=asset_ref(asset), title=asset.name), inPoint=0, outPoint=4)
+    document = dict(
+        id=doc_id, projectId=pid, kind='timeline',
+        data=dict(fps=30, width=1920, height=1080, tracks=[dict(id='visual', kind='visual', title='Visual', clips=[clip])]),
+    )
+    assert store.execute(command(pid, 'editor.create', document=document), session=session).status == 'applied'
+    original_bytes = source.read_bytes()
+    source.unlink()
+    extra_source.unlink()
+
+    edited_clip = {**clip, 'resource': dict(asset=asset_ref(asset), title='Renamed')}
+    edited_doc = {
+        **document,
+        'revision': 1,
+        'data': dict(fps=30, width=1920, height=1080, tracks=[dict(id='visual', kind='visual', title='Visual', clips=[edited_clip])]),
+    }
+    saved = store.execute(
+        parse_command(dict(
+            projectId=pid, commandId=uuid4(), type='editor.save',
+            expectedVersions=[dict(objectType='editor_document', id=doc_id, revision=1)],
+            payload=dict(document=edited_doc),
+        )),
+        session=session,
+    )
+    assert saved.status == 'applied', saved
+
+    new_clip = dict(id='b', resource=dict(asset=asset_ref(extra_asset), title=extra_asset.name), inPoint=0, outPoint=4)
+    with_new_offline = {
+        **edited_doc,
+        'revision': 2,
+        'data': dict(fps=30, width=1920, height=1080, tracks=[dict(id='visual', kind='visual', title='Visual', clips=[edited_clip, new_clip])]),
+    }
+    rejected = store.execute(
+        parse_command(dict(
+            projectId=pid, commandId=uuid4(), type='editor.save',
+            expectedVersions=[dict(objectType='editor_document', id=doc_id, revision=2)],
+            payload=dict(document=with_new_offline),
+        )),
+        session=session,
+    )
+    assert rejected.status == 'rejected'
+    assert '未找到原件' in rejected.issues[0].message, rejected.issues
+
+    source.write_bytes(b'!' + original_bytes[1:])
+    tampered = store.execute(
+        parse_command(dict(
+            projectId=pid, commandId=uuid4(), type='editor.save',
+            expectedVersions=[dict(objectType='editor_document', id=doc_id, revision=2)],
+            payload=dict(document={**edited_doc, 'revision': 2}),
+        )),
+        session=session,
+    )
+    assert tampered.status == 'rejected'
+    assert '已变化' in tampered.issues[0].message, tampered.issues

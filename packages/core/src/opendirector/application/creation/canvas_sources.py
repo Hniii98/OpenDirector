@@ -34,13 +34,13 @@ class CanvasSources:
             cached = self._latest.get(key)
             if cached is not None and cached[0] == head:
                 self._latest.move_to_end(key)
-                return cached[1], cached[2]
-            rows, read = self._build(project_id)
-            self._latest[key] = (head, rows, read)
+                return cached[1], cached[2], cached[3]
+            rows, read, snapshot = self._build(project_id)
+            self._latest[key] = (head, rows, read, snapshot)
             self._latest.move_to_end(key)
             while len(self._latest) > self._CACHE_PROJECTS:
                 self._latest.popitem(last=False)
-            return rows, read
+            return rows, read, snapshot
 
     def _build(self, project_id):
         snapshot = self.projects.snapshot(project_id)
@@ -72,7 +72,7 @@ class CanvasSources:
                 from opendirector.application.creation.creation_canvas import asset_ref
                 content = dict(main=resource(asset_ref(asset)))
             rows.append(self._row(str(item.id), item.title, item.kind, content))
-        return rows, read
+        return rows, read, snapshot
 
     @staticmethod
     def _resources(content):
@@ -89,19 +89,34 @@ class CanvasSources:
         return dict(**identity, revision=revision)
 
     def list(self, project_id):
-        rows, _ = self._read(project_id)
+        rows, _, _ = self._read(project_id)
         return [dict(nodeId=row['nodeId'], title=row['title'], kind=row['kind'], revision=row['revision'],
                      main=row['content']['main'], hasVoice=bool(row['content'].get('voice')),
                      auxiliaryCount=len(row['content'].get('auxiliaries', []))) for row in rows]
 
     def source(self, project_id, node_id, revision):
-        rows, read = self._read(project_id)
+        rows, read, _ = self._read(project_id)
         row = next((row for row in rows if row['nodeId'] == str(node_id)), None)
         if row is None:
             raise ProjectError('来源节点内容为空或已移除。', 410)
         if row['revision'] != revision:
             raise ProjectError('来源节点已变化，请重新选择。', 409)
         return row, read
+
+    def open_media(self, project_id, node_id, revision, slot):
+        rows, _, snapshot = self._read(project_id)
+        row = next((row for row in rows if row['nodeId'] == str(node_id)), None)
+        if row is None:
+            raise ProjectError('来源节点内容为空或已移除。', 410)
+        if row['revision'] != revision:
+            raise ProjectError('来源节点已变化，请重新选择。', 409)
+        value = self._resources(row['content']).get(slot)
+        if not value:
+            raise ProjectError('来源素材槽位不存在。', 404)
+        stream, asset = CreationAssets(self.projects).open_media(
+            project_id, value['assetId'], snapshot=snapshot, purpose='display',
+        )
+        return stream, asset, value
 
     def media(self, project_id, node_id, revision, slot, *, thumbnail=False):
         row, read = self.source(project_id, node_id, revision)

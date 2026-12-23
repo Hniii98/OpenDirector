@@ -606,9 +606,12 @@ class CreationCanvas:
             if (ref and str(ref.get('id')) == str(object_id)) or attached:
                 cls._editable(data, item['id'])
 
-    def _validate_timeline(self, document, snapshot, *, staged=frozenset()):
+    def _validate_timeline(self, document, snapshot, *, staged=frozenset(), retained=frozenset(), retained_font_texts=None):
         from ..timeline.creation_timeline import validate_timeline_resources
-        validate_timeline_resources(document.data, snapshot, self.assets, staged=staged)
+        validate_timeline_resources(
+            document.data, snapshot, self.assets,
+            staged=staged, retained=retained, retained_font_texts=retained_font_texts,
+        )
 
     def publish_render(self, data, payload, *, staged=frozenset()):
         from ..timeline.creation_timeline import timeline_source_refs
@@ -735,7 +738,24 @@ class CreationCanvas:
     def _mutate(self, data, kind, payload):
         value = payload.model_dump(mode='json', exclude_unset=True)
         if kind in {'editor.create', 'editor.save'} and payload.document.kind == 'timeline':
-            self._validate_timeline(payload.document, ProjectSnapshot.model_validate(data))
+            snapshot = ProjectSnapshot.model_validate(data)
+            retained = frozenset()
+            retained_font_texts = None
+            if kind == 'editor.save':
+                previous = next(
+                    (doc for doc in snapshot.editorDocuments if doc.id == payload.document.id and doc.kind == 'timeline'),
+                    None,
+                )
+                if previous is not None:
+                    from ..timeline.creation_timeline import timeline_source_refs
+                    retained = frozenset(timeline_source_refs(previous.data))
+                    retained_font_texts = {}
+                    for overlay in previous.data.overlays:
+                        retained_font_texts.setdefault(overlay.fontId, []).append(overlay.text)
+            self._validate_timeline(
+                payload.document, snapshot,
+                retained=retained, retained_font_texts=retained_font_texts,
+            )
         if kind == 'canvas.publishMedia':
             from .creation_media_publication import publish_media
             publish_media(self, data, payload)

@@ -5,7 +5,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
-from threading import RLock
+from threading import Condition, RLock
 from uuid import UUID, uuid4
 
 from opendirector.application.library.creation_assets import CreationAssets
@@ -55,6 +55,8 @@ class LinkedImports:
         self.probes = ThreadPoolExecutor(max_workers=1, thread_name_prefix='media-probe')
         self.verifiers = self.bindings.verifiers
         self.closed = False
+        self._settling = 0
+        self._settled = Condition(self.lock)
 
     def start(self, pid, session, files, expected_kind=None):
         self.projects.verify_session(pid, session)
@@ -95,7 +97,13 @@ class LinkedImports:
             task = self._get(pid, session, import_id)
             if not self.closed and task.status in {'registering', 'registered'} and task.error:
                 task.error = None
-                self.probes.submit(self._reconcile, task)
+                self._settling += 1
+                try:
+                    self.probes.submit(self._reconcile, task)
+                except Exception:
+                    self._settling -= 1
+                    self._settled.notify_all()
+                    raise
                 return task.result()
         self.projects.verify_session(pid, session)
         with self.lock:
@@ -129,6 +137,10 @@ class LinkedImports:
                     self.publish(task.project_id)
         except Exception as error:
             self._fail(task, error)
+        finally:
+            with self.lock:
+                self._settling -= 1
+                self._settled.notify_all()
 
     def _fail(self, task, error):
         with self.lock:
@@ -201,26 +213,32 @@ class LinkedImports:
                                  payload=dict(uploadHandle=task.id, expectedKind=task.kind, name=task.path.name)))
         self.projects.verify_session(task.project_id, task.session)
         with self.lock:
-            if task.status != 'ready':
+            if self.closed or task.status != 'ready':
                 return
             task.status = 'registering'
-        with self.bindings.registration(cmd, record, task.path):
-            receipt = self.assets.register_linked(cmd, record, session=task.session)
-            with self.lock:
-                if receipt.status != 'applied':
-                    task.status = 'failed'
-                    task.error = receipt.issues[0].code if receipt.issues else 'command_conflict'
-                else:
-                    task.status = 'registered'
-            if receipt.status == 'applied':
-                self.publish(task.project_id)
-            active = self.bindings.activate(task.project_id, task.command_id, verified_signature=task.signature)
-            with self.lock:
-                if task.status == 'registered':
-                    if active:
-                        task.status = 'completed'
+            self._settling += 1
+        try:
+            with self.bindings.registration(cmd, record, task.path):
+                receipt = self.assets.register_linked(cmd, record, session=task.session)
+                with self.lock:
+                    if receipt.status != 'applied':
+                        task.status = 'failed'
+                        task.error = receipt.issues[0].code if receipt.issues else 'command_conflict'
                     else:
-                        task.error = 'storage_unavailable'
+                        task.status = 'registered'
+                if receipt.status == 'applied':
+                    self.publish(task.project_id)
+                active = self.bindings.activate(task.project_id, task.command_id, verified_signature=task.signature)
+                with self.lock:
+                    if task.status == 'registered':
+                        if active:
+                            task.status = 'completed'
+                        else:
+                            task.error = 'storage_unavailable'
+        finally:
+            with self.lock:
+                self._settling -= 1
+                self._settled.notify_all()
 
     def preview(self, pid, session, import_id, preview_id):
         self.projects.verify_session(pid, session)
@@ -246,7 +264,7 @@ class LinkedImports:
 
     def preparing_count(self):
         with self.lock:
-            return sum(t.status in {'preparing', 'ready'} for t in self.tasks.values())
+            return sum(t.status in {'preparing', 'ready'} for t in self.tasks.values()) + self._settling
 
     def release(self, session=None):
         with self.lock:
@@ -261,5 +279,7 @@ class LinkedImports:
         with self.lock:
             self.closed = True
             self.release()
-        self.probes.shutdown(wait=False, cancel_futures=True)
-        self.verifiers.shutdown(wait=False, cancel_futures=True)
+            while self._settling:
+                self._settled.wait()
+        self.probes.shutdown(wait=True, cancel_futures=True)
+        self.verifiers.shutdown(wait=True, cancel_futures=True)

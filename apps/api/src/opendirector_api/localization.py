@@ -486,6 +486,7 @@ ENGLISH_BY_CODE = {
     "source_unbound": "Relink the original file on this device.",
     "render_unpinned": "This drive cannot guarantee stable input during rendering. Consolidate the media first.",
     "media_verifying": "Verifying the original. Submit again when verification finishes.",
+    "media_too_large": "This original exceeds the memory limit for this operation. Trim it first or use a streaming tool.",
     "source_format": "Choose an image, audio or video file that matches the target.",
     "content_changed": "The original has changed. Confirm replacement before using the new content.",
     "import_closed": "This action is no longer available for this import. Check its current status.",

@@ -30,6 +30,7 @@ from opendirector.ports.gateway import gateway
 
 VIDEO_THUMBNAIL_TIMEOUT = 30
 VIDEO_THUMBNAIL_COPY_LIMIT = 16 * 1024 * 1024
+MAX_IN_MEMORY_INPUT_BYTES = 512 * 1024 * 1024
 VIDEO_THUMBNAIL_RUNTIME_ERROR = (
     '当前运行环境缺少生成视频缩略图所需的 FFmpeg 或图像编码能力，请安装完整版 FFmpeg 后重试。'
 )
@@ -133,12 +134,22 @@ class CreationAssets:
             except OSError:
                 self._prepared[asset.id] = ProjectError('无法读取原件，请检查存储设备或重试。', 409, code='storage_unavailable')
 
-    def read_input(self, project_id, asset_id, *, snapshot=None):
+    def read_input(self, project_id, asset_id, *, snapshot=None, max_bytes=MAX_IN_MEMORY_INPUT_BYTES):
         """For local consumers whose existing interface requires bytes."""
+        current = self._asset(snapshot, asset_id) if snapshot is not None else self.get(project_id, asset_id)
+        if max_bytes is not None and current.metadata.size > max_bytes:
+            raise ProjectError('原件体积超过当前操作内存上限，请先裁切或使用流式工具。', 413, code='media_too_large')
         stream, asset = self.open_media(project_id, asset_id, snapshot=snapshot, purpose='copy')
         with stream:
             if not hasattr(stream, 'binding_version'):
+                if max_bytes is not None:
+                    data = stream.read(max_bytes + 1)
+                    if len(data) > max_bytes:
+                        raise ProjectError('原件体积超过当前操作内存上限，请先裁切或使用流式工具。', 413, code='media_too_large')
+                    return data
                 return stream.read()
+            if max_bytes is not None and asset.metadata.size > max_bytes:
+                raise ProjectError('原件体积超过当前操作内存上限，请先裁切或使用流式工具。', 413, code='media_too_large')
             output = BytesIO()
             self.copy_stream(stream, asset, output)
             return output.getvalue()

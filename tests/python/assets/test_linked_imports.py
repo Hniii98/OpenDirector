@@ -295,3 +295,130 @@ def test_closing_temporary_range_stops_cleanly_without_truncating_fixed_length()
         assert normal.headers['content-length'] == '5'
 
     asyncio.run(consume())
+
+
+def test_shutdown_drains_registration_paused_before_commit(linked, tmp_path, monkeypatch):
+    from threading import Thread
+    from opendirector.application.library.creation_assets import CreationAssets
+    from opendirector.application.library.linked_imports import LinkedImports
+    from opendirector.infrastructure.creation_projects import CreationProjects
+    from opendirector.infrastructure.linked_bindings import MediaBindings
+
+    store, session, cmd, _, _ = linked
+    pid = cmd.projectId
+    profile = tmp_path / 'profile'
+    bindings = store.media_bindings = MediaBindings(store, profile)
+    imports = LinkedImports(store, lambda project_id: None)
+    paused, release = Event(), Event()
+    original_register = CreationAssets.register_linked
+
+    def held_register(self, command_value, record, *, session=None):
+        paused.set()
+        assert release.wait(5)
+        return original_register(self, command_value, record, session=session)
+
+    monkeypatch.setattr(CreationAssets, 'register_linked', held_register)
+    task, = imports.start(pid, session, [tmp_path / 'frame.png'])
+    assert paused.wait(5)
+    assert imports.preparing_count() == 1
+    closer = Thread(target=imports.close)
+    closer.start()
+    closer.join(timeout=0.1)
+    assert closer.is_alive()
+    release.set()
+    closer.join(timeout=5)
+    assert not closer.is_alive()
+    assert imports.preparing_count() == 0
+
+    reopened = CreationProjects(store.local)
+    reopened_bindings = reopened.media_bindings = MediaBindings(reopened, profile)
+    assets = reopened.snapshot(pid).assets
+    assert len(assets) == 1
+    active = reopened_bindings.binding(pid, assets[0].id)
+    assert active is not None and active.command_id == task['commandId']
+
+
+def test_shutdown_drains_activation_and_retry_reconciliation(linked, tmp_path, monkeypatch):
+    from threading import Thread
+    from opendirector.application.library.linked_imports import LinkedImports
+    from opendirector.infrastructure.creation_projects import CreationProjects
+    from opendirector.infrastructure.linked_bindings import MediaBindings
+
+    store, session, cmd, _, _ = linked
+    pid = cmd.projectId
+    profile = tmp_path / 'profile'
+    bindings = store.media_bindings = MediaBindings(store, profile)
+    imports = LinkedImports(store, lambda project_id: None)
+    paused, release = Event(), Event()
+    original_activate = bindings.activate
+
+    def held_activate(*args, **kwargs):
+        paused.set()
+        assert release.wait(5)
+        return original_activate(*args, **kwargs)
+
+    monkeypatch.setattr(bindings, 'activate', held_activate)
+    task, = imports.start(pid, session, [tmp_path / 'frame.png'])
+    assert paused.wait(5)
+    assert imports.preparing_count() == 1
+    closer = Thread(target=imports.close)
+    closer.start()
+    closer.join(timeout=0.1)
+    assert closer.is_alive()
+    release.set()
+    closer.join(timeout=5)
+    assert not closer.is_alive()
+    assert imports.preparing_count() == 0
+
+    reopened = CreationProjects(store.local)
+    reopened_bindings = reopened.media_bindings = MediaBindings(reopened, profile)
+    assets = reopened.snapshot(pid).assets
+    assert len(assets) == 1
+    assert reopened_bindings.binding(pid, assets[0].id).command_id == task['commandId']
+
+    bindings2 = store.media_bindings = MediaBindings(store, profile)
+    imports2 = LinkedImports(store, lambda project_id: None)
+    attempts = []
+    reconcile_paused, reconcile_release = Event(), Event()
+    orig_activate2 = bindings2.activate
+    orig_reconcile = imports2._reconcile
+
+    def fail_first_activate(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise OSError('transient')
+        return orig_activate2(*args, **kwargs)
+
+    def held_reconcile(item):
+        reconcile_paused.set()
+        assert reconcile_release.wait(5)
+        return orig_reconcile(item)
+
+    monkeypatch.setattr(bindings2, 'activate', fail_first_activate)
+    monkeypatch.setattr(imports2, '_reconcile', held_reconcile)
+    second_source = tmp_path / 'frame-second.png'
+    second_source.write_bytes((tmp_path / 'frame.png').read_bytes() + b'2')
+    task2, = imports2.start(pid, session, [second_source])
+    args = (pid, session, task2['importId'])
+    deadline = monotonic() + 5
+    while not imports2.status(*args)['errorCode'] and monotonic() < deadline:
+        sleep(.01)
+    assert imports2.status(*args)['status'] == 'registered'
+    imports2.retry(*args)
+    assert reconcile_paused.wait(5)
+    assert imports2.preparing_count() == 1
+    closer2 = Thread(target=imports2.close)
+    closer2.start()
+    closer2.join(timeout=0.1)
+    assert closer2.is_alive()
+    reconcile_release.set()
+    closer2.join(timeout=5)
+    assert not closer2.is_alive()
+    assert imports2.preparing_count() == 0
+
+    final_store = CreationProjects(store.local)
+    final_bindings = final_store.media_bindings = MediaBindings(final_store, profile)
+    final_assets = final_store.snapshot(pid).assets
+    assert len(final_assets) == 2
+    asset2 = next(item for item in final_assets if item.id == task2['assetId'])
+    assert final_bindings.binding(pid, asset2.id).command_id == task2['commandId']
