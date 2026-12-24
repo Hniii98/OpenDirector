@@ -451,3 +451,211 @@ def test_same_spec_submission_during_freeze_still_conflicts(project, generation_
     assert error.value.code == 'revision_conflict'
     assert store.replay(command) is None
     assert len(store.snapshot(pid).jobs) == 1
+
+
+def test_f1_helper_score_model_is_disclosed_and_verified(project, tmp_path):
+    import wave
+
+    store, pid, session = project
+    bindings = store.media_bindings = MediaBindings(store, tmp_path / 'profile')
+    configs = ModelConfigs(store.local.repository)
+    music = configs.save('audio', 'http://127.0.0.1:12345/v1', 'm-a-p/YuE2-3B', '',
+        connection_type='self_hosted', protocol='vllm_omni_music', auth_mode='none')
+    helper = configs.save('audio', 'http://127.0.0.1:23456/v1', 'm-a-p/SheetSage2', '',
+        connection_type='self_hosted', protocol='vllm_omni_score', auth_mode='none')
+    target, spec = media(project, kind='audio')
+    spec = spec.model_copy(update={
+        'modelConfigId': UUID(music['id']),
+        'prompt': 'Upbeat jazz',
+        'parameters': spec.parameters.model_copy(update={'creationType': 'music', 'lyrics': '[verse]\nhello'}),
+    })
+    assert send(store, pid, 'generationSpec.update', session=session,
+                versions=[ver('generation_spec', spec)], spec=spec).status == 'applied'
+    audio_path = tmp_path / 'ref.wav'
+    with wave.open(str(audio_path), 'wb') as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        wav.writeframes(b'\x00\x00' * 16000)
+    kind, metadata, signature = bindings.probe(audio_path)
+    record = bindings.verified_record(kind=kind, metadata=metadata,
+        fingerprint='sha256:' + sha256(audio_path.read_bytes()).hexdigest())
+    imp = parse_command(dict(type='asset.import', projectId=pid, commandId=uuid4(),
+                             payload=dict(uploadHandle=uuid4(), name=audio_path.name, expectedKind=kind)))
+    with bindings.registration(imp, record, audio_path):
+        CreationAssets(store).register_linked(imp, record, session=session)
+        assert bindings.activate(pid, imp.commandId, verified_signature=signature)
+    snapshot = store.snapshot(pid)
+    asset = snapshot.assets[0]
+    assert send(store, pid, 'reference.add', session=session,
+                versions=[ver('canvas_item', target), ver('generation_spec', snapshot.generationSpecs[0])],
+                reference=dict(id=uuid4(), projectId=pid, binding='pinned',
+                               source=asset_ref(asset), targetSpecId=spec.id)).status == 'applied'
+    snapshot = store.snapshot(pid)
+    target, spec = snapshot.canvasItems[0], snapshot.generationSpecs[0]
+    cmd = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
+        payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id)))
+
+    class LocalMainOnly:
+        @staticmethod
+        def job_metadata(cfg):
+            return {'localEngine': 'local'} if cfg.get('id') == music['id'] else None
+
+    runner = CreationGeneration(store, configs, Provider())
+    runner.local_engines = LocalMainOnly()
+    scope = runner.media_scope(cmd)
+    assert scope['local'] is False
+    assert scope['provider']['url'] == music['url']
+    assert scope['helper']['provider']['url'] == helper['url']
+    with pytest.raises(ProjectError) as denied:
+        runner.prepare(cmd, session=session)
+    assert denied.value.code == 'media_consent_required'
+    assert not runner.provider.calls
+    runner.media_inputs.confirm(session, cmd, scope)
+    receipt = runner.prepare(cmd, session=session)
+    assert receipt.status == 'accepted', receipt
+    job, = store.snapshot(pid).jobs
+    changed = {**helper, 'url': 'http://127.0.0.1:34567/score'}
+    with pytest.raises(ProjectError) as mismatch:
+        runner.media_inputs.validate_execution(job, music, helper=changed)
+    assert mismatch.value.code == 'storage_unavailable'
+    assert not runner.provider.calls
+
+
+def test_f2_managed_pipeline_retry_rejects_submit_interruption_without_error_details(project, tmp_path):
+    import asyncio
+    from test_pipeline import _make_text_node, _make_runtime, _wait_pipeline, StubProvider
+
+    store, pid, session = project
+    store.media_bindings = MediaBindings(store, tmp_path / 'profile')
+
+    async def run():
+        provider = StubProvider()
+        generation, pipelines, config = _make_runtime(project, provider)
+        await generation.start()
+        await pipelines.start()
+        try:
+            node, _ = _make_text_node(project, config, 'draft')
+
+            async def interrupt(_config, task, _submitted):
+                provider.calls.append(task['prompt'])
+                raise asyncio.CancelledError()
+
+            provider.generate = interrupt
+            start = parse_command(dict(type='pipeline.start', projectId=pid, commandId=uuid4(),
+                payload=dict(scope=dict(kind='selection', itemIds=[node.id]), cachePolicy='force_all')))
+            await generation.execute(start, session=session)
+            failed = await _wait_pipeline(pipelines, pid, start.commandId)
+            assert failed['status'] == 'failed'
+            job, = store.snapshot(pid).jobs
+            assert (job.phase, job.recovery, job.resumeAllowed, job.errorDetails) == ('submit', 'review', False, None)
+            retry = parse_command(dict(type='pipeline.retry', projectId=pid, commandId=uuid4(),
+                                       payload=dict(executionId=start.commandId)))
+            with pytest.raises(ProjectError) as denied:
+                await generation.execute(retry, session=session)
+            assert denied.value.code == 'pipeline_invalid_state'
+            assert [j.id for j in store.snapshot(pid).jobs] == [job.id]
+            assert len(provider.calls) == 1
+        finally:
+            await pipelines.close()
+            await generation.close()
+
+    asyncio.run(run())
+
+
+def test_f3_pipeline_consent_is_bound_to_command_fingerprint(project, generation_input):
+    from opendirector.application.creation.creation_pipeline import PipelineExecutor
+    from opendirector.domain.creation.commands import command_fingerprint
+
+    store, pid, session = project
+    runner, submit, _, _ = generation_input
+    pipelines = runner.pipelines = PipelineExecutor(store, runner, runner.configs)
+    cmd_id = uuid4()
+    start_a = parse_command(dict(commandId=cmd_id, projectId=pid, type='pipeline.start',
+        payload=dict(scope=dict(kind='selection', itemIds=[submit.payload.originItemId]),
+                     cachePolicy='force_all', stopOnFailure=False)))
+    start_b = parse_command(dict(commandId=cmd_id, projectId=pid, type='pipeline.start',
+        payload=dict(scope=dict(kind='selection', itemIds=[submit.payload.originItemId]),
+                     cachePolicy='force_all', stopOnFailure=True)))
+    scope = runner.disclosure(start_a)
+    assert scope == runner.disclosure(start_b)
+    runner.media_inputs.confirm(session, start_a, scope)
+    with pytest.raises(ProjectError) as denied:
+        pipelines._accept_start(pid, start_b.payload, start_b.commandId, session, command_fingerprint(start_b))
+    assert denied.value.code == 'media_consent_required'
+    assert not store.snapshot(pid).jobs and not runner.provider.calls
+
+
+def test_f4_freeze_failure_inside_run_persists_checkpoint(project, generation_input, monkeypatch):
+    import asyncio
+
+    store, pid, session = project
+    runner, command, _, _ = generation_input
+    runner.media_inputs.confirm(session, command, runner.media_scope(command))
+    assert runner.prepare(command, session=session).status == 'accepted'
+    job, = store.snapshot(pid).jobs
+    task = runner.task(job)
+    pinned = str(runner.directory(pid))
+    config = runner.configs.resolve(task['modelConfigId'], 'image', require_running=True)
+    runner.media_inputs.discard(runner.media_inputs._folder(pid, job.id))
+    called = []
+
+    async def should_not_run(*_args, **_kwargs):
+        called.append(True)
+
+    monkeypatch.setattr(runner.provider, 'generate', should_not_run)
+    asyncio.run(runner._run(task, pinned, config, 'submit-explicit'))
+    after, = store.snapshot(pid).jobs
+    assert not called
+    assert after.status == 'interrupted' and not after.resumeAllowed
+    assert after.errorDetails is not None and after.errorDetails.providerCode == 'media_input_unavailable'
+
+
+def test_f5_restart_does_not_reauthorize_already_accepted_pipeline_job(project, generation_input):
+    import asyncio
+    from opendirector.application.creation.creation_pipeline import PipelineExecutor
+    from opendirector.domain.creation.commands import command_fingerprint
+    from test_pipeline import _wait_pipeline
+
+    store, pid, session = project
+    runner, submit, _, _ = generation_input
+    pipelines = runner.pipelines = PipelineExecutor(store, runner, runner.configs)
+    start = parse_command(dict(commandId=uuid4(), projectId=pid, type='pipeline.start',
+        payload=dict(scope=dict(kind='selection', itemIds=[submit.payload.originItemId]), cachePolicy='force_all')))
+    scope = runner.disclosure(start)
+    runner.media_inputs.confirm(session, start, scope)
+    record = pipelines._accept_start(pid, start.payload, start.commandId, session, command_fingerprint(start))
+    retained = record['linkedInputs'][str(submit.payload.originItemId)]
+    runner.media_inputs.authorize_step(start.commandId, submit, retained)
+    accepted = runner.prepare(submit, source='background', retained_media=retained)
+    assert accepted.status == 'accepted'
+    job, = store.snapshot(pid).jobs
+    task = runner.task(job)
+    task.update(status='interrupted', phase='poll', recovery='remote', resumeAllowed=True,
+                externalTaskId='ext-123')
+    runner.checkpoint(pid, task, job.inputSnapshot)
+    step = record['steps'][0]
+    step.update(jobId=str(job.id), command=submit.model_dump(mode='json'), status='running')
+    pipelines._save(record)
+
+    restarted = CreationGeneration(store, runner.configs, Provider())
+    restarted.provider.finish.set()
+    restarted_pipelines = PipelineExecutor(store, restarted, runner.configs)
+
+    async def resume():
+        await restarted.start()
+        await restarted_pipelines.start()
+        try:
+            async def fake_wait(_pid, _jid, *, recover_only=False):
+                return restarted.get_job(pid, job.id)
+
+            restarted_pipelines._wait_job = fake_wait
+            await restarted_pipelines._execute_step(record, step, asyncio.Semaphore(1))
+            assert step['status'] == 'succeeded'
+        finally:
+            await restarted_pipelines.close()
+            await restarted.close()
+
+    asyncio.run(resume())
+    assert not restarted.media_inputs.authorizations

@@ -20,10 +20,13 @@ def consent_required():
     return ProjectError('请确认发送的素材和目标服务。', 409, code='media_consent_required')
 
 
-def destination(config):
+def destination(config, helper=None):
     storage = config.get('storage') or {}
-    return dict(provider={key: config.get(key) for key in ('id', 'modelId', 'url', 'protocol', 'connectionType')},
-                storage={key: storage.get(key) for key in ('bucket', 'region')} if storage else None)
+    result = dict(provider={key: config.get(key) for key in ('id', 'modelId', 'url', 'protocol', 'connectionType')},
+                  storage={key: storage.get(key) for key in ('bucket', 'region')} if storage else None)
+    if helper is not None:
+        result['helper'] = destination(helper)
+    return result
 
 
 def _unavailable():
@@ -37,7 +40,7 @@ class GenerationInputs:
         self.authorizations = {}
         self.lock = Lock()
 
-    def scope(self, snapshot, references, config, *, local=False, retained=()):
+    def scope(self, snapshot, references, config, *, local=False, helper=None, retained=()):
         path, _ = self.projects._published_manifest(snapshot.project.id)
         inputs = {}
         for asset in snapshot.assets:
@@ -58,7 +61,7 @@ class GenerationInputs:
                 raise _unavailable()
         if inputs:
             return dict(projectId=str(snapshot.project.id), purpose='generation',
-                        inputs=list(inputs.values()), local=local, **destination(config))
+                        inputs=list(inputs.values()), local=local, **destination(config, helper=helper))
         return None
 
     def confirm(self, session, command, scope):
@@ -89,11 +92,11 @@ class GenerationInputs:
             self.authorizations[command.projectId, uuid5(command.commandId, 'job')] = (
                 None, command_fingerprint(command), scope)
 
-    def require_pipeline(self, pid, execution_id, session, scopes):
+    def require_pipeline(self, pid, execution_id, session, command_fp, scopes):
         if any(not s['local'] for s in scopes.values()):
             with self.lock:
                 approved = self.authorizations.get((pid, execution_id))
-                if not approved or approved[0] != session or approved[2] != scopes:
+                if not command_fp or approved != (session, command_fp, scopes):
                     raise consent_required()
 
     def require(self, command, session, scope):
@@ -280,7 +283,7 @@ class GenerationInputs:
                    if record.command.type == 'generation.submit' and job.id in record.receipt.jobIds
                    for original in record.snapshot.jobs if original.id == job.id)
 
-    def validate_execution(self, job, config):
+    def validate_execution(self, job, config, *, helper=None):
         folder = self._folder(job.projectId, job.id)
         record = self._read(folder)
         if record is None:
@@ -290,7 +293,11 @@ class GenerationInputs:
         scope = record['scope']
         if any(not gateway().child(folder, entry['assetId']).is_file() for entry in scope['inputs']):
             raise _unavailable()
-        if record['input'] != job.inputFingerprint or any(scope[k] != v for k, v in destination(config).items()):
+        expected = destination(config, helper=helper)
+        if (record['input'] != job.inputFingerprint
+                or scope.get('provider') != expected.get('provider')
+                or scope.get('storage') != expected.get('storage')
+                or scope.get('helper') != expected.get('helper')):
             raise _unavailable()
         if not scope['local']:
             with self.lock:
@@ -300,8 +307,8 @@ class GenerationInputs:
         return scope
 
     @contextmanager
-    def execution(self, job, config):
-        scope = self.validate_execution(job, config)
+    def execution(self, job, config, *, helper=None):
+        scope = self.validate_execution(job, config, helper=helper)
         if scope is None:
             yield
             return

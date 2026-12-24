@@ -319,7 +319,8 @@ class PipelineExecutor:
                 }
                 linked = self._linked_inputs(project_id, steps)
                 if linked:
-                    self.generation.media_inputs.require_pipeline(project_id, operation_id, session, linked)
+                    self.generation.media_inputs.require_pipeline(
+                        project_id, operation_id, session, input_fingerprint, linked)
                     record['linkedInputs'] = linked
                 self._save(record)
                 return record
@@ -383,7 +384,8 @@ class PipelineExecutor:
                         if status != 'paused':
                             raise ProjectError('当前流水线尚未暂停。', 409, code='pipeline_invalid_state')
                         if record.get('linkedInputs'):
-                            self.generation.media_inputs.require_pipeline(project_id, execution_id, session, record['linkedInputs'])
+                            self.generation.media_inputs.require_pipeline(
+                                project_id, execution_id, session, input_fingerprint, record['linkedInputs'])
                         record['pauseRequested'] = False
                         record['status'] = 'queued'
                     elif action == 'cancel':
@@ -400,8 +402,9 @@ class PipelineExecutor:
                         if status not in {'failed', 'paused', 'cancelled'}:
                             raise ProjectError('仅失败、暂停或已取消的流水线可以重试。', 409, code='pipeline_invalid_state')
                         if record.get('linkedInputs'):
-                            self.generation.media_inputs.require_pipeline(project_id, execution_id, session, record['linkedInputs'])
-                            self._reconcile_retry(record)
+                            self.generation.media_inputs.require_pipeline(
+                                project_id, execution_id, session, input_fingerprint, record['linkedInputs'])
+                        self._reconcile_retry(record)
                         record['pauseRequested'] = False
                         record['cancelRequested'] = False
                         record['issue'] = None
@@ -585,6 +588,8 @@ class PipelineExecutor:
         for step in record['steps']:
             if step['status'] not in {'failed', 'skipped', 'cancelled'} or not step.get('command'):
                 continue
+            if _harness_step(step):
+                continue
             command = parse_command(step['command'])
             if command.type != 'generation.submit':
                 continue
@@ -593,7 +598,8 @@ class PipelineExecutor:
                 continue
             job = next((j for j in snapshot.jobs if j.id == receipt.jobIds[0]), None)
             if (not job or job.errorDetails and job.errorDetails.category == 'submission_unknown'
-                    or job.phase == 'submit' and job.recovery == 'review' and not job.resumeAllowed):
+                    or job.phase == 'submit' and job.recovery == 'review' and not job.resumeAllowed
+                    and (record.get('linkedInputs') or job.errorDetails is None)):
                 raise ProjectError('提交结果尚未确认，请先核对原任务。', 409, code='pipeline_invalid_state')
             if (job.status in {'queued', 'running', 'succeeded'}
                     or job.status in {'interrupted', 'failed'} and job.resumeAllowed):
@@ -751,8 +757,15 @@ class PipelineExecutor:
                     await self._cancel_step_job(project_id, execution_id, step['jobId'])
                     raise ProjectError('任务已取消。', 409, code='pipeline_job_cancelled')
             scope = record.get('linkedInputs', {}).get(str(item_id))
-            if scope and step.get('command') and self.generation.media_inputs.recovery_scope(project_id, step['jobId']):
-                self.generation.media_inputs.authorize_step(execution_id, parse_command(step['command']), scope)
+            if scope and step.get('command') and not step.get('recoverOnly'):
+                existing_job = await asyncio.to_thread(self.generation.get_job, project_id, step['jobId'])
+                if (existing_job is not None and existing_job.status != 'succeeded'
+                        and not existing_job.externalTaskId
+                        and self.generation.recovery(
+                            self.generation.task(existing_job),
+                            str(self.generation.directory(project_id))) == 'submit'
+                        and self.generation.media_inputs.recovery_scope(project_id, step['jobId'])):
+                    self.generation.media_inputs.authorize_step(execution_id, parse_command(step['command']), scope)
             job = await self._wait_job(project_id, step['jobId'], recover_only=step.get('recoverOnly', False))
             step['status'] = 'succeeded'
             step['assetId'] = str(job.asset.assetId) if job.asset else None

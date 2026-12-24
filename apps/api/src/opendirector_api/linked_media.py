@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from opendirector.application.library.linked_changes import ChangeMedia, LinkedRequest
 from opendirector.domain.creation.commands import Command
 from opendirector.domain.projects import ProjectError
-from opendirector_api.creation import media_response, preview_until_disconnect
+from opendirector_api.creation import media_response
 
 
 class SelectedMedia(BaseModel):

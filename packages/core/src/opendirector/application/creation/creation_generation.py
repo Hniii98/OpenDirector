@@ -707,8 +707,17 @@ class CreationGeneration(GenerationRuntime):
                 config = {**latest.inputSnapshot.model.model_dump(mode='json'), 'apiKey': '', 'authMode': 'none'}
             token = _INPUTS.set(latest)
             if mode == 'submit':
-                with self.media_inputs.execution(latest, config):
+                try:
+                    helper = self._helper_for_job(latest)
+                    context = self.media_inputs.execution(latest, config, helper=helper)
+                    context.__enter__()
+                except ProjectError as error:
+                    await asyncio.to_thread(self._record_media_input_failure, task['projectId'], latest, task, pinned, error)
+                    return
+                try:
                     await super()._run(task, pinned, config, mode)
+                finally:
+                    context.__exit__(None, None, None)
             else:
                 await super()._run(task, pinned, config, mode)
             finished = await retry_storage_lock(self.get_job, task['projectId'], task['id'])
@@ -843,11 +852,45 @@ class CreationGeneration(GenerationRuntime):
             raise ContractError.from_error(error, effective_spec.id) from error
         return config, public, effective_spec, resolved, stub, parameters, request_with_params
 
-    def _media_scope(self, snapshot, config, resolved, *, retained=()):
+    def _helper_for_spec(self, spec, resolved):
+        if (spec is not None and spec.kind == 'audio'
+                and getattr(spec.parameters, 'creationType', None) == 'music'
+                and any(r.asset.kind == 'audio' and r.transmission != 'context_only' for r in resolved)):
+            return self._score_model()
+        return None
+
+    def _helper_for_job(self, job):
+        score = (self.task(job).get('parameters') or {}).get('score_model')
+        if not score:
+            return None
+        live = next((item for item in self.configs.list() if item.get('id') == score.get('id')), None)
+        keys = ('id', 'modelId', 'url', 'protocol', 'connectionType')
+        if live is None or {k: live.get(k) for k in keys} != {k: score.get(k) for k in keys}:
+            raise ProjectError('生成输入已变化，请重新检查。', 409, code='storage_unavailable')
+        return live
+
+    def _record_media_input_failure(self, project_id, job, task, pinned, error):
+        renewable = error.code == 'media_consent_required'
+        task.update(status='interrupted', recovery='submit' if renewable else 'review',
+                    resumeAllowed=renewable)
+        if job.phase == 'queued':
+            from opendirector.domain.generation import GenerationFailure
+            task['errorDetails'] = GenerationFailure(
+                category='permission' if renewable else 'local', stage='submit',
+                providerCode='media_consent_required' if renewable else 'media_input_unavailable',
+                message=str(error),
+                suggestion='恢复原任务并确认发送范围。' if renewable else '请核对原任务的固定输入。',
+            ).model_dump(mode='json')
+        self.checkpoint(project_id, task, pinned)
+
+    def _media_scope(self, snapshot, config, resolved, *, spec=None, retained=()):
         if not resolved:
             return None
-        local = bool(self.local_engines and self.local_engines.job_metadata(config))
-        return self.media_inputs.scope(snapshot, transmitted_assets(resolved), config, local=local, retained=retained)
+        helper = self._helper_for_spec(spec, resolved)
+        main_local = bool(self.local_engines and self.local_engines.job_metadata(config))
+        helper_local = True if helper is None else bool(self.local_engines and self.local_engines.job_metadata(helper))
+        return self.media_inputs.scope(snapshot, transmitted_assets(resolved), config,
+                                       local=main_local and helper_local, helper=helper, retained=retained)
 
     def disclosure(self, command):
         if command.type == 'generation.submit':
@@ -872,7 +915,7 @@ class CreationGeneration(GenerationRuntime):
                                       require_running=True)
         public = ModelConfigPublic.from_service(config, self.availability.effective_input_rules(config))
         resolved = resolved_inputs(snapshot, spec.id, public.inputRules, excluded_ids=excluded_ids)
-        return self._media_scope(snapshot, config, resolved, retained=retained)
+        return self._media_scope(snapshot, config, resolved, spec=spec, retained=retained)
 
     def precheck(self, snapshot: ProjectSnapshot, spec_ids: tuple, *, active_harness=None, harness_model=None) -> dict:
         specs_by_id = {spec.id: spec for spec in snapshot.generationSpecs}
@@ -1395,7 +1438,7 @@ class CreationGeneration(GenerationRuntime):
                         self.disclosure(command) or self.media_inputs.requires_freeze(original)):
                     task = self.task(original)
                     config = self.configs.resolve(task['modelConfigId'], 'agent' if task['kind'] == 'text' else task['kind'], require_running=True)
-                    self.media_inputs.validate_execution(original, config)
+                    self.media_inputs.validate_execution(original, config, helper=self._helper_for_job(original))
         receipt = await asyncio.to_thread(self.projects.commit, command, control, session=session, source=source)
         if receipt.status != 'rejected':
             if command.type == 'job.cancel':
@@ -1779,22 +1822,12 @@ class CreationGeneration(GenerationRuntime):
         if mode == 'submit':
             launch_mode = 'submit-explicit' if explicit else 'submit-queued' if queued_only else mode
             try:
-                await asyncio.to_thread(self.media_inputs.validate_execution, job, config)
+                await asyncio.to_thread(
+                    lambda: self.media_inputs.validate_execution(job, config, helper=self._helper_for_job(job)))
             except ProjectError as error:
                 if explicit:
                     raise
-                renewable = error.code == 'media_consent_required'
-                task.update(status='interrupted', recovery='submit' if renewable else 'review',
-                            resumeAllowed=renewable)
-                if job.phase == 'queued':
-                    from opendirector.domain.generation import GenerationFailure
-                    task['errorDetails'] = GenerationFailure(
-                        category='permission' if renewable else 'local', stage='submit',
-                        providerCode='media_consent_required' if renewable else 'media_input_unavailable',
-                        message=str(error),
-                        suggestion='恢复原任务并确认发送范围。' if renewable else '请核对原任务的固定输入。',
-                    ).model_dump(mode='json')
-                await asyncio.to_thread(self.checkpoint, project_id, task, pinned)
+                await asyncio.to_thread(self._record_media_input_failure, project_id, job, task, pinned, error)
                 return job
         self._launch(task, pinned, config, launch_mode)
         if wait:
