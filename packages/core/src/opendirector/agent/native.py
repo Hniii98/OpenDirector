@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 from opendirector.agent.capabilities import declared_model_input_modalities
 from opendirector.agent.model_gateway import ModelGateway
-from opendirector.agent import antigravity, cli_transport, deepseek, pi, windows_media, windows_powershell
+from opendirector.agent import antigravity, cli_transport, codex_failures, deepseek, pi, windows_media, windows_powershell
 from opendirector.agent.cli_discovery import cli_executable
 from opendirector.agent.context import RunContext
 from opendirector.agent.canvas_links import canvas_link_rule
@@ -356,6 +356,8 @@ def text_events(runtime: str, raw: dict) -> list[dict]:
     if runtime == 'codex' and kind == 'error':
         # Codex also emits this event while reconnecting. Wait for turn.failed or process exit.
         return []
+    if runtime == 'codex' and kind == 'turn.failed':
+        raise codex_failures.failure(raw.get('error'))
     if kind == 'error' or cli_turn_failed(raw):
         raise ProjectError(f'{runtime} 运行失败，请检查登录、模型或原生轨迹。', 502)
     if runtime == 'opencode' and kind == 'text':
@@ -448,6 +450,7 @@ class NativeRuntime:
         pending = set()
         token = secrets.token_urlsafe(32)
         process = pump = stderr_task = waiting_guard = None
+        codex_turn_failed = False
         with TemporaryDirectory(prefix='od-agent-', dir=None if os.name == 'nt' else '/tmp') as temporary:
             reuse_workspace = session_directory is not None and runtime in {'codex', 'claude', 'workbuddy', 'deepseek', 'pi', 'antigravity'}
             candidate_work = run.work_directory()
@@ -616,6 +619,7 @@ class NativeRuntime:
                     diagnostic = ''.join(stderr_lines)[-8192:]
                     await queue.put({'native': {'type': 'diagnostic', 'stderr': diagnostic,
                                                 'exitCode': process.returncode}})
+                    return diagnostic
                 terminated_for_waiting = False
                 async def finish_waiting():
                     nonlocal terminated_for_waiting
@@ -708,12 +712,14 @@ class NativeRuntime:
                                     await terminate(process, group=True)
                                     break
                         exit_code = await process.wait()
-                        if exit_code and not terminated_for_waiting:
-                            await record_exit()
-                            raise ProjectError(f'{runtime} 进程退出（{process.returncode}），请检查 CLI 登录和配置。'
-                                               f'{cli_detail(plain, config, token)}', 502, code='agent_cli_exit')
-                        if runtime != 'deepseek' and not parsed and not terminated_for_waiting:
-                            await record_exit()
+                        if not terminated_for_waiting and (exit_code or (runtime != 'deepseek' and not parsed)):
+                            stderr = await record_exit()
+                            if runtime == 'codex':
+                                fallback = 'agent_cli_exit' if exit_code else 'agent_cli_output_invalid'
+                                raise codex_failures.failure(stderr + '\n' + (plain or ''), fallback)
+                            if exit_code:
+                                raise ProjectError(f'{runtime} 进程退出（{process.returncode}），请检查 CLI 登录和配置。'
+                                                   f'{cli_detail(plain, config, token)}', 502, code='agent_cli_exit')
                             raise ProjectError(f'{runtime} 未返回可识别的输出，请检查 CLI 登录和配置。'
                                                f'{cli_detail(plain, config, token)}', 502,
                                                code='agent_cli_output_invalid')
@@ -733,9 +739,11 @@ class NativeRuntime:
                 antigravity_state = {'redact': lambda text: redacted(text, config, token)}
                 with (run_dir / f'{turn_id}.{runtime}.jsonl').open('a', encoding='utf-8') as trace:
                     while (event := await queue.get()) is not None:
-                        trace.write(json.dumps(event, ensure_ascii=False) + '\n')
+                        stored = codex_failures.trace_event(event) if runtime == 'codex' else event
+                        trace.write(json.dumps(stored, ensure_ascii=False) + '\n')
                         trace.flush()
                         if 'native' in event:
+                            codex_turn_failed = runtime == 'codex' and event['native'].get('type') == 'turn.failed'
                             if reported := reported_model(runtime, event['native']):
                                 yield {'type': 'model', 'model': reported}
                             for item in (deepseek.events(event['native'], native_calls) if runtime == 'deepseek'
@@ -786,6 +794,8 @@ class NativeRuntime:
                     if runtime == 'deepseek' and pump and not pump.done():
                         pump.cancel()
                         await asyncio.gather(pump, return_exceptions=True)
+                    if codex_turn_failed and not pump.done():
+                        await asyncio.wait({pump}, timeout=0.25)
                 finally:
                     try:
                         await _close_process(process, pump, stderr_task, pending, primary)

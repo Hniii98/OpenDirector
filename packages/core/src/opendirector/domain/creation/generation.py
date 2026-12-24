@@ -124,6 +124,8 @@ class AudioParameters(Contract):
     creationType: Literal['audio', 'music'] = Field(default='audio', description='Speech or music creation mode.')
     mode: Literal['tts', 'unified'] = Field(default='tts', description='Operation mode within this contract variant.')
     voice: str | None = Field(default=None, max_length=200, description='Provider voice identifier or name; library voices retain provider naming.')
+    speechSubjectId: UUID | None = Field(default=None, exclude_if=lambda value: value is None,
+        description="Project character canvas item. On save, an omitted voice inherits its compatible default.")
     voiceSelection: VoiceSelection | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Connection-scoped voice selection; validated against the live registry before generation.')
     # Legacy: a release stored an explicit instrumental choice. It stays readable

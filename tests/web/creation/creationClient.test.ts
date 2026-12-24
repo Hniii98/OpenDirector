@@ -23,6 +23,7 @@ import {
 import { rebaseCanvasDocument } from "../../../apps/web/src/backend/canvasRebase.ts";
 import { CreationProjection } from "../../../apps/web/src/backend/creationProjection.ts";
 import { assembleNode } from "../../../apps/web/src/features/media-tools/editorAssembly.ts";
+import { deleteSelection } from "../../../apps/web/src/features/canvas/operations.ts";
 import {
   DEFAULT_SETTINGS,
   createDocument,
@@ -728,6 +729,38 @@ class CommandCapture extends CreationClient {
     };
   }
 }
+
+for (const locked of [false, true])
+test(`hiding a connected character never persists a dialogue unlink (locked: ${locked})`, async () => {
+  const fixture = structuredClone(projectFixture) as ProjectSnapshot;
+  const subject = fixture.canvasItems.find((item) => item.kind === "subject")!;
+  const original = fixture.canvasItems.find((item) => item.kind === "audio")!;
+  const spec = {
+    id: crypto.randomUUID(), projectId: fixture.project.id, revision: 1,
+    purpose: "generation", kind: "audio", modelConfigId: crypto.randomUUID(),
+    prompt: "Existing dialogue", promptContent: null, currentResultId: null,
+    parameters: { speechSubjectId: subject.id, voice: "Vivian", mode: "tts" },
+  } as AudioGenerationSpec;
+  const audio: CanvasItem = { ...original, locked, binding: {
+    role: "generation", objectRef: { objectType: "generation_spec", id: spec.id },
+    materialOverride: original.binding.role === "material" ? original.binding.objectRef : null,
+  } };
+  const snapshot: ProjectSnapshot = { ...fixture, canvasItems: [subject, audio], references: [],
+    editorDocuments: fixture.editorDocuments.filter((doc) => doc.kind === "subject"),
+    generationSpecs: [spec] };
+  const client = new CommandCapture(snapshot.project.id);
+  client.install(snapshot);
+  const projection = new CreationProjection(client);
+  const document = await projection.read(snapshot);
+  document.edges = [{ id: crypto.randomUUID(), source: subject.id, target: audio.id, intent: "generation_input" }];
+  projection.baseline = document;
+  projection.basis = snapshot;
+  const hidden = deleteSelection(document, [subject.id], []);
+  const prepared = await projection.prepare(hidden);
+  assert.ok(prepared.operations.some((op) => op.type === "canvas.hide"));
+  assert.equal(prepared.operations.some((op) => op.type === "generationSpec.update"), false);
+  assert.equal(hidden.nodes.find((node) => node.id === audio.id)?.data.settings?.speechSubjectId, subject.id);
+});
 
 test("edited projections retain their original revision basis and emit semantic operations only", async () => {
   const snapshot = empty(),

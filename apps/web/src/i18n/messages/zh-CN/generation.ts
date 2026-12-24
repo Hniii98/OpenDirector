@@ -223,6 +223,10 @@ export const generation = {
   "generation.field.mossVoiceHelp":
     "在 MOSS 音色库选择音色，打开该音色的菜单，复制音色 ID，再粘贴到音色 ID 输入框。",
   "generation.field.mossVoiceLibrary": "MOSS 音色库",
+  "generation.field.speechSubject": "对白角色",
+  "generation.field.saveSubjectVoice": "设为角色默认音色",
+  "generation.field.clearSubjectVoice": "清除角色默认音色",
+  "generation.field.subjectVoiceUnavailable": "所选模型无法使用该角色的默认音色。",
   "generation.field.voiceLibrary": "音色库",
   "generation.field.signature": "生成参数",
 

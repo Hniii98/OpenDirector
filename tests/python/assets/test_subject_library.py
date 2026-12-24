@@ -11,9 +11,120 @@ from test_library import app, client, store, png, upload
 from test_creation_canvas_service import project, send, ver
 from opendirector.application.creation.creation_canvas import asset_ref
 from opendirector.infrastructure.creation_uploads import CreationUploads
+from opendirector.infrastructure.model_configs import ModelConfigs
+from opendirector.infrastructure.creation_projects import CreationProjects
+from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector.domain.voices import voice_library_capabilities
 
 
 pytestmark = pytest.mark.cpu
+
+
+def test_project_subject_round_trips_default_speech_voice():
+    from opendirector.domain.creation.editors import SubjectData
+
+    existing = SubjectData()
+    assert 'defaultSpeechVoice' not in existing.model_dump()
+    subject = SubjectData(defaultSpeechVoice={'modelConfigId': 'speech', 'voiceName': 'Vivian'})
+    restored = SubjectData.model_validate_json(subject.model_dump_json())
+    assert restored.defaultSpeechVoice.voiceName == 'Vivian'
+    assert restored.defaultSpeechVoice.modelConfigId == 'speech'
+
+
+@pytest.mark.parametrize('scenario', ['compatible', 'changed_connection', 'missing_selection', 'no_default', 'deleted_character'])
+def test_project_commands_inherit_character_voice_and_keep_line_overrides(project, scenario):
+    store, pid, session = project
+    doc_id, item_id = uuid4(), uuid4()
+    configs = ModelConfigs(store.local.repository)
+    model_name = 'Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice'
+    config = configs.save('audio', 'http://localhost:8080/v1', model_name, '', connection_type='self_hosted')
+    model_id = config['id']
+    library = voice_library_capabilities(configs.resolve(model_id, 'audio'))
+    selection = dict(connectionId=library['connectionId'], voiceId='Vivian', name='Vivian',
+                     source='builtin', hasReferenceAudio=False)
+    voice = dict(modelConfigId=model_id, voiceName='Vivian')
+    if scenario != 'missing_selection':
+        voice['voiceSelection'] = selection
+    if scenario == 'changed_connection':
+        updated_config = configs.save('audio', 'http://localhost:8081/v1', model_name, '', model_id,
+                                      connection_type='self_hosted')
+        assert updated_config['id'] == model_id
+        assert voice_library_capabilities(configs.resolve(model_id, 'audio'))['connectionId'] != selection['connectionId']
+    assert send(store, pid, 'creation.batch', session=session, operations=[
+        dict(type='editor.create', payload=dict(document=dict(
+            id=doc_id, projectId=pid, kind='subject', data=dict(defaultSpeechVoice=None if scenario == 'no_default' else voice)))),
+        dict(type='canvas.show', payload=dict(item=dict(
+            id=item_id, projectId=pid, kind='subject',
+            binding=dict(role='editor', objectRef=dict(id=doc_id, kind='subject'))))),
+    ]).status == 'applied'
+    first, second, incompatible = uuid4(), uuid4(), uuid4()
+    for spec_id, config_id in ((first, model_id), (second, model_id), (incompatible, uuid4())):
+        assert send(store, pid, 'generationSpec.create', session=session, spec=dict(
+            id=spec_id, projectId=pid, kind='audio', modelConfigId=config_id,
+            prompt='Test dialogue', parameters=dict(speechSubjectId=item_id))).status == 'applied'
+    specs = {spec.id: spec for spec in store.snapshot(pid).generationSpecs}
+    inherited = 'Vivian' if scenario in {'compatible', 'deleted_character'} else None
+    assert specs[first].parameters.voice == specs[second].parameters.voice == inherited
+    first_selection = specs[first].parameters.voiceSelection
+    assert (first_selection.connectionId if first_selection else None) == (
+        selection['connectionId'] if scenario in {'compatible', 'deleted_character'} else None
+    )
+    assert specs[incompatible].parameters.voice is None
+    if scenario == 'deleted_character':
+        item = next(item for item in store.snapshot(pid).canvasItems if item.id == item_id)
+        assert send(store, pid, 'canvas.hide', session=session,
+                    versions=[ver('canvas_item', item)], itemId=item_id).status == 'applied'
+        assert next(item for item in store.snapshot(pid).canvasItems if item.id == item_id).visible is False
+    updated = specs[second].model_dump(mode='json')
+    updated['parameters'].update(voice='Ryan', voiceSelection={
+        **selection, 'voiceId': 'Ryan', 'name': 'Ryan',
+        'connectionId': voice_library_capabilities(configs.resolve(model_id, 'audio'))['connectionId'],
+    })
+    assert send(store, pid, 'generationSpec.update', session=session,
+        versions=[ver('generation_spec', specs[second])], spec=updated).status == 'applied'
+    snapshot = store.snapshot(pid)
+    specs = {spec.id: spec for spec in snapshot.generationSpecs}
+    assert specs[first].parameters.voice == inherited
+    assert specs[second].parameters.voice == 'Ryan'
+    assert specs[second].parameters.voiceSelection.voiceId == 'Ryan'
+    assert specs[second].parameters.speechSubjectId == item_id
+    if scenario == 'no_default':
+        assert snapshot.editorDocuments[0].data.defaultSpeechVoice is None
+    else:
+        assert snapshot.editorDocuments[0].data.defaultSpeechVoice.voiceName == 'Vivian'
+    saved_first = specs[first].model_dump(mode='json')
+    saved_first['prompt'] = 'Edited first dialogue'
+    assert send(store, pid, 'generationSpec.update', session=session,
+                versions=[ver('generation_spec', specs[first])], spec=saved_first).status == 'applied'
+    reopened = store.snapshot(pid)
+    assert next(spec for spec in reopened.generationSpecs if spec.id == first).parameters.voice == inherited
+    assert next(spec for spec in reopened.generationSpecs if spec.id == second).parameters.voice == 'Ryan'
+    if scenario == 'deleted_character':
+        reopened_store = CreationProjects(LocalProjects(store.local.repository))
+        hidden = reopened_store.snapshot(pid)
+        character = next(item for item in hidden.canvasItems if item.id == item_id)
+        assert character.visible is False
+        assert send(reopened_store, pid, 'canvas.show', session=session,
+                    versions=[ver('canvas_item', character)],
+                    item=character.model_dump(mode='json')).status == 'applied'
+        shown = reopened_store.snapshot(pid)
+        assert next(item for item in shown.canvasItems if item.id == item_id).visible is True
+        assert shown.editorDocuments == hidden.editorDocuments
+        assert shown.generationSpecs == hidden.generationSpecs
+        assert all(spec.parameters.speechSubjectId == item_id
+                   for spec in shown.generationSpecs if spec.id in {first, second})
+        receipt = send(reopened_store, pid, 'canvas.show', session=session,
+            versions=[ver('generation_spec', next(spec for spec in shown.generationSpecs if spec.id == first))],
+            item=dict(id=uuid4(), projectId=pid, kind='audio', locked=True,
+                      binding=dict(role='empty', draftSpec=dict(id=first))))
+        assert receipt.status == 'applied', receipt
+        character = next(item for item in shown.canvasItems if item.id == item_id)
+        assert send(reopened_store, pid, 'canvas.hide', session=session,
+                    versions=[ver('canvas_item', character)], itemId=item_id).status == 'applied'
+        hidden = CreationProjects(LocalProjects(store.local.repository)).snapshot(pid)
+        assert next(item for item in hidden.canvasItems if item.id == item_id).visible is False
+        assert hidden.editorDocuments == shown.editorDocuments
+        assert hidden.generationSpecs == shown.generationSpecs
 
 
 def test_subject_slot_validation_uses_actual_media_and_fifteen_second_limit(tmp_path):

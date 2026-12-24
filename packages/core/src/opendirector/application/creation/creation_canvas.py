@@ -27,6 +27,7 @@ from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.rule_facts import FRAME_IMAGE_LIMIT
 from opendirector.domain.projects import ProjectError
+from opendirector.domain.voices import connection_matches, voice_incompatibility
 from opendirector.ports.gateway import gateway
 from opendirector.ports.execution import live_snapshot
 
@@ -735,6 +736,46 @@ class CreationCanvas:
         for value in resolve_reference(snapshot, reference):
             self._available(next(asset for asset in snapshot.assets if asset.id == value.asset.assetId))
 
+    def _inherit_character_voice(self, data, spec):
+        if spec['kind'] != 'audio':
+            return
+        parameters = spec['parameters']
+        subject_id = parameters.get('speechSubjectId')
+        if (not subject_id or parameters['creationType'] != 'audio' or parameters['mode'] != 'tts'
+                or parameters.get('voice') or parameters.get('voiceSelection')):
+            return
+        item = next((item for item in data['canvasItems'] if item['id'] == subject_id), None)
+        if not item or item['kind'] != 'subject' or item['binding']['role'] != 'editor':
+            return
+        document = self._get(data, 'editor_document', item['binding']['objectRef']['id'])
+        binding = document['data'].get('defaultSpeechVoice')
+        if not binding or binding['modelConfigId'] != spec['modelConfigId']:
+            return
+        models = gateway().models(self.projects.local.repository)
+        try:
+            config = models.resolve(spec['modelConfigId'], 'audio')
+            rules = input_rules(config)
+        except ProjectError:
+            return
+        if config['protocol'] not in {'openai', 'bailian_audio'} or rules.get('audioTasks'):
+            return
+
+        selection = binding.get('voiceSelection')
+        library = rules.get('voiceLibrary')
+        if bool(library) != bool(selection):
+            return
+        if selection and (
+            not connection_matches(library, selection['connectionId'], config)
+            or voice_incompatibility(
+                library, selection['hasReferenceAudio'], selection.get('refText'),
+                uploaded=selection['source'] == 'uploaded', embedding_dim=selection.get('embeddingDim'),
+            )
+        ):
+            return
+        parameters['voice'] = binding['voiceName']
+        if selection:
+            parameters['voiceSelection'] = selection
+
     def _mutate(self, data, kind, payload):
         value = payload.model_dump(mode='json', exclude_unset=True)
         if kind in {'editor.create', 'editor.save'} and payload.document.kind == 'timeline':
@@ -797,6 +838,8 @@ class CreationCanvas:
                 raise ContractError('invalid_input', '对象标识已存在。', UUID(obj['id']))
             if key == 'spec' and obj['currentResultId'] is not None:
                 raise ContractError('invalid_input', '新配置不能指定生成结果。')
+            if key == 'spec':
+                self._inherit_character_voice(data, obj)
             data[collection].append(obj)
         elif kind in {'generationSpec.update', 'editor.save'}:
             key, object_type = ('spec', 'generation_spec') if kind.startswith('generation') else ('document', 'editor_document')
@@ -806,6 +849,8 @@ class CreationCanvas:
             if any(obj[field] != old[field] for field in (*immutable, 'projectId')):
                 raise ContractError('role_restricted', '配置编辑不能修改对象角色或结果选择。', UUID(obj['id']))
             self.require_editable_owner(data, obj['id'])
+            if key == 'spec':
+                self._inherit_character_voice(data, obj)
             old.update(obj)
         elif kind in {'canvas.layoutRuns', 'canvas.layoutPipelines'}:
             pass  # The commit arranges the authoritative canvas after validating edits.

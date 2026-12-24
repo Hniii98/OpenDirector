@@ -203,6 +203,8 @@ html[data-desktop-platform="win32"]:not([data-desktop-fullscreen]) .cw-welcome {
 }
 .cw-welcome-dsh summary { cursor: pointer; margin-top: 4px; font-weight: 600; }
 .cw-welcome-option:disabled { cursor: default; opacity: .75; }
+.cw-welcome-option:disabled:has(.cw-welcome-runtime-status) { opacity: 1; color: var(--settings-muted); }
+.cw-welcome-option:disabled .cw-welcome-runtime-status { color: var(--settings-text); }
 .cw-welcome-connection-options { margin-top: 22px; }
 .cw-welcome-connection-options .cw-welcome-option { min-height: 48px; font-weight: 600; }
 .cw-welcome-content.is-task-step { width: 100%; padding-top: clamp(28px, 9vh, 88px); text-align: center; }

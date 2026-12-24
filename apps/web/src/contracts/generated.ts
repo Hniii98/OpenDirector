@@ -170,6 +170,7 @@ export interface AudioParametersInput extends ContractInput {
   readonly creationType?: "audio" | "music";
   readonly mode?: "tts" | "unified";
   readonly voice?: string | null;
+  readonly speechSubjectId?: string | null;
   readonly voiceSelection?: VoiceSelectionInput | null;
   readonly instrumental?: boolean;
   readonly lyrics?: string;
@@ -1927,6 +1928,7 @@ export interface SubjectCanvasItemInput extends EditorCanvasItemInput {
 }
 
 export interface SubjectDataInput extends ContractInput {
+  readonly defaultSpeechVoice?: SubjectSpeechVoiceInput | null;
   readonly description?: string;
   readonly category?: string;
   readonly main?: AssetRefInput | null;
@@ -1944,6 +1946,12 @@ export interface SubjectLibrarySourceInput extends ContractInput {
   readonly itemId: string;
   readonly revision: number;
   readonly importId: string;
+}
+
+export interface SubjectSpeechVoiceInput extends ContractInput {
+  readonly modelConfigId: string;
+  readonly voiceName: string;
+  readonly voiceSelection?: VoiceSelectionInput | null;
 }
 
 export interface TextCanvasItemInput extends MediaCanvasItemInput {
@@ -2644,6 +2652,7 @@ export interface AudioParameters extends Contract {
   readonly creationType: "audio" | "music";
   readonly mode: "tts" | "unified";
   readonly voice: string | null;
+  readonly speechSubjectId?: string | null;
   readonly voiceSelection?: VoiceSelection | null;
   readonly instrumental?: boolean;
   readonly lyrics?: string;
@@ -4400,6 +4409,7 @@ export interface SubjectCanvasItem extends EditorCanvasItem {
 }
 
 export interface SubjectData extends Contract {
+  readonly defaultSpeechVoice?: SubjectSpeechVoice | null;
   readonly description: string;
   readonly category: string;
   readonly main: AssetRef | null;
@@ -4417,6 +4427,12 @@ export interface SubjectLibrarySource extends Contract {
   readonly itemId: string;
   readonly revision: number;
   readonly importId: string;
+}
+
+export interface SubjectSpeechVoice extends Contract {
+  readonly modelConfigId: string;
+  readonly voiceName: string;
+  readonly voiceSelection: VoiceSelection | null;
 }
 
 export interface TextCanvasItem extends MediaCanvasItem {

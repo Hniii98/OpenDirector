@@ -58,6 +58,31 @@ Keep this review read-only. Return findings and the
 Withhold the total on a stale or materially incomplete snapshot. Use
 the live PR workflow and its verdicts below for formal PR review.
 
+## Preliminary review for the review-first CI pilot
+
+Only for open, non-draft PRs targeting main from `ci-review-first/` branches
+that need heavy Release checks and have a successful static job on the current
+merge candidate, use the preliminary review mode in
+[validation](../../../docs/development/validation.md#预审优先试点--review-first-pilot).
+Read the full diff, issue fit, architecture, test design and available evidence
+as below. Treat known static/security or other failures and actionable defects
+as blockers. The explicitly waiting Release aggregate is not a code failure
+and the missing heavy checks are expected at this stage; list them in
+`Not run:`. Do not claim their success.
+
+Submit a structured GitHub Review (not a conversation comment) with one of
+these exact first lines and the **full** current PR head SHA:
+
+- `PRECHECK PASS <full head SHA>` when no actionable problem remains and static checks passed.
+- `PRECHECK WITHHOLD <full head SHA>` when evidence or mergeability is unsettled.
+- `PRECHECK REQUEST CHANGES <full head SHA>` when there is an actionable finding.
+
+A PRECHECK PASS only admits full tests; it is not the final PASS, GitHub
+approval, or authority to merge. Report the advisory score and evidence
+limitations below the first line. Recheck head and static evidence before
+posting. If the head changes, the precheck is stale. The existing final
+review process still applies after full CI during the pilot.
+
 ## Establish the tip
 
 Record these from the remote before reading the narrative:

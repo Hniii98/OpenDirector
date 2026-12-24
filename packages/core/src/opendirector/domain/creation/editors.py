@@ -11,6 +11,7 @@ from opendirector.domain.rule_facts import (
 
 from .assets import AssetRef
 from .character_workshop import CharacterWorkshopData
+from .generation import VoiceSelection
 from .base import Contract, Identifier, NonNegative, Number, Point, Positive, PositiveInt, ProjectEntity, unique
 
 Color = Annotated[str, Field(pattern=r'^#[0-9a-fA-F]{6}$')]
@@ -203,7 +204,21 @@ class SubjectLibrarySource(Contract):
     importId: UUID = Field(description='Library import ID.')
 
 
+class SubjectSpeechVoice(Contract):
+    modelConfigId: str = Field(min_length=1, description='Project speech model configuration ID.')
+    voiceName: str = Field(min_length=1, max_length=200, description='Provider voice identifier.')
+    voiceSelection: VoiceSelection | None = Field(default=None, description='Connection-scoped library voice, when selected.')
+
+    @model_validator(mode='after')
+    def matching_voice(self):
+        if self.voiceSelection and self.voiceSelection.voiceId != self.voiceName:
+            raise ValueError('Subject voice identifier does not match its library selection')
+        return self
+
+
 class SubjectData(Contract):
+    defaultSpeechVoice: SubjectSpeechVoice | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Default synthesized voice for new dialogue using this project subject.')
     description: str = Field(default='', max_length=20000,
         description='User-facing annotation only; not subject media or a generation reference')
     category: str = Field(default='', max_length=100, description='Subject category.')

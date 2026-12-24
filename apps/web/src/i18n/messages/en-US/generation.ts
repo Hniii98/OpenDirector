@@ -238,6 +238,10 @@ export const generation = {
   "generation.field.mossVoiceHelp":
     "Choose a voice in the MOSS voice library, open its menu, copy its Voice ID, and paste it into the Voice ID field.",
   "generation.field.mossVoiceLibrary": "MOSS voice library",
+  "generation.field.speechSubject": "Dialogue character",
+  "generation.field.saveSubjectVoice": "Save as character default",
+  "generation.field.clearSubjectVoice": "Clear character default",
+  "generation.field.subjectVoiceUnavailable": "Character voice is unavailable for this model.",
   "generation.field.voiceLibrary": "Voice library",
   "generation.field.signature": "Generation settings",
 

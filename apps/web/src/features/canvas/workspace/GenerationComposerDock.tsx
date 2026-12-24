@@ -85,6 +85,7 @@ export function GenerationComposerDock({
     hasComposer,
     historyRef,
     interacting,
+    lockedIds,
     notify,
     persist,
     prepareGeneration,
@@ -281,6 +282,15 @@ export function GenerationComposerDock({
               composerExpanded ? undefined : selectionPresentation.previewSpace
             }
             incomingNodes={composerIncoming}
+            speechSubjects={doc.nodes.filter((node) => node.type === "subject" && node.data.subject)}
+            onSetSubjectVoice={readOnly ? undefined : (id, defaultSpeechVoice) => {
+              const subject = doc.nodes.find((node) => node.id === id)?.data.subject;
+              if (subject && !lockedIds.has(id)) command({
+                type: "update-node",
+                id,
+                patch: { data: { subject: { ...subject, defaultSpeechVoice } } },
+              });
+            }}
             imagePresets={imagePresetsFromFields(
               toolCatalog.capabilities["image-presets"]?.fields,
             )}

@@ -510,6 +510,7 @@ export class CreationProjection {
           subject: {
             description: doc.data.description,
             category: doc.data.category,
+            ...(doc.data.defaultSpeechVoice ? { defaultSpeechVoice: doc.data.defaultSpeechVoice } : {}),
             ...(doc.data.librarySource
               ? { librarySource: { ...doc.data.librarySource } }
               : {}),
@@ -1032,6 +1033,7 @@ export class CreationProjection {
                 : {}),
               ...(spec.kind === "audio"
                 ? {
+                    speechSubjectId: spec.parameters.speechSubjectId ?? undefined,
                     voiceName: spec.parameters.voice ?? undefined,
                     voiceSelection: spec.parameters.voiceSelection ?? undefined,
                     audioCreationType: spec.parameters.creationType,
@@ -1287,6 +1289,9 @@ export class CreationProjection {
           kind: "audio",
           parameters: {
             voice: node.data.settings?.voiceName ?? null,
+            ...(node.data.settings?.speechSubjectId
+              ? { speechSubjectId: node.data.settings.speechSubjectId }
+              : {}),
             ...(node.data.settings?.voiceSelection
               ? { voiceSelection: node.data.settings.voiceSelection }
               : {}),
@@ -1551,6 +1556,7 @@ export class CreationProjection {
             description: data.description,
             category: data.category,
             librarySource: data.librarySource ?? null,
+            defaultSpeechVoice: data.defaultSpeechVoice ?? null,
             main: data.main ? await ref(data.main) : null,
             auxiliaries: await Promise.all(data.auxiliaries.map(ref)),
             voice: data.voice ? await ref(data.voice) : null,

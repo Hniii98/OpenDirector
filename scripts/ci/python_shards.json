@@ -5,6 +5,7 @@
     "core": [],
     "creation": [
       "tests/python/agent/test_assistant_revision.py",
+      "tests/python/agent/test_bench_memory_net_benefit.py",
       "tests/python/agent/test_bench_turn_timing.py",
       "tests/python/agent/test_memory_render.py",
       "tests/python/canvas/test_local_h3.py",

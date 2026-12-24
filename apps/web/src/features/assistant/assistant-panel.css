@@ -1086,6 +1086,23 @@
   display: inline-block;
   text-decoration: none;
 }
+.cw-codex-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.cw-assistant-panel .cw-codex-recovery :is(button, a) {
+  padding: 6px 9px;
+  border: 1px solid var(--chat-border);
+  border-radius: 7px;
+  color: var(--chat-text);
+  font: inherit;
+}
+.cw-codex-recovery :is(button, a):hover { background: var(--chat-hover); }
+.cw-codex-recovery small { flex-basis: 100%; font-size: inherit; }
 .cw-assistant-trace-link:hover,
 .cw-assistant-trace-link:focus-visible {
   text-decoration: underline;

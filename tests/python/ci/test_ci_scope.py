@@ -338,16 +338,17 @@ def test_all_queue_workflows_report_without_event_path_filters():
     gate = next(step for step in static if step.get('name') == 'Check static configuration')
     assert gate['env']['MERGE_GROUP_BASE_SHA'] == '${{ github.event.merge_group.base_sha }}'
     assert '--from-ref "$MERGE_GROUP_BASE_SHA" --to-ref HEAD' in gate['run']
-    assert static[-1]['env']['MERGE_GROUP_BASE_SHA'] == '${{ github.event.merge_group.base_sha }}'
+    assert next(step for step in static if step.get('id') == 'scope')['env']['MERGE_GROUP_BASE_SHA'] == '${{ github.event.merge_group.base_sha }}'
 
 
 def test_workflow_wires_every_heavy_lane_to_successful_static_scope():
     jobs = yaml.safe_load((ROOT / '.github/workflows/release-checks.yml').read_text(encoding='utf-8'))['jobs']
-    assert jobs['static']['steps'][-1]['id'] == 'scope'
-    assert jobs['static']['steps'][-1]['run'] == 'python scripts/ci/select_checks.py'
+    scope_step = next(step for step in jobs['static']['steps'] if step.get('id') == 'scope')
+    assert scope_step['run'] == 'python scripts/ci/select_checks.py'
     assert set(jobs['static']['outputs']) == {'run-heavy', 'run-desktop', 'scope-reason', 'changed-files'}
     for lane in ['python', 'python-native', 'windows-cli', 'frontend', 'browser']:
         assert jobs[lane]['needs'] == 'static'
+        assert '!inputs.review-first-wait' in jobs[lane]['if']
         assert "needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false'" in jobs[lane]['if']
         assert "!inputs.static-checks && needs.static.result == 'skipped'" in jobs[lane]['if']
     shards = json.loads((ROOT / 'scripts/ci/python_shards.json').read_text(encoding='utf-8'))['shards']
@@ -365,7 +366,8 @@ def test_workflow_wires_every_heavy_lane_to_successful_static_scope():
     assert jobs['python']['strategy']['matrix']['shard'] == list(shards)
     assert jobs['checks']['if'] == 'always()'
     assert set(jobs['checks']['needs']) == {'static', 'python', 'python-native', 'windows-cli', 'frontend', 'browser', 'desktop'}
-    checkout, summarize = jobs['checks']['steps']
+    checkout, wait, summarize = jobs['checks']['steps']
+    assert 'review-first-wait' in wait['if'] and 'exit 1' in wait['run']
     assert checkout['uses'].startswith('actions/checkout@')
     assert summarize['run'] == 'python scripts/ci/summarize_checks.py'
     assert summarize['env']['CHECK_RESULTS'] == '${{ toJSON(needs) }}'
@@ -380,6 +382,7 @@ def test_ci_and_release_share_read_only_installer_checks():
 
     desktop = workflow('release-checks')['jobs']['desktop']
     assert desktop['needs'] == 'static'
+    assert '!inputs.review-first-wait' in desktop['if']
     assert "needs.static.outputs.run-desktop != 'false'" in desktop['if']
     assert '!inputs.static-checks' in desktop['if']
     assert desktop['uses'] == workflow('desktop-release')['jobs']['installers']['uses']

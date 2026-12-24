@@ -1,13 +1,16 @@
 import { ModelLogo } from "../providers/ModelLogo";
 import { HarnessLogo } from "./HarnessLogo";
+import { codexSetupHint } from "./assistantFailure";
 import { rememberedHarnessModel } from "./agentPreferences";
 import "./agent-picker.css";
 import {
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
+  type Ref,
 } from "react";
 import {
   runtimeModels,
@@ -22,6 +25,7 @@ import type { MessageKey } from "../../i18n/types.ts";
 import { CanvasIcon } from "../canvas/CanvasIcon";
 
 type Harness = Exclude<AgentRuntime, "default">;
+export type AgentPickerHandle = { openModels: (id: Harness) => void };
 
 const EFFORT_LABELS: Record<"auto" | "low" | "medium" | "high", MessageKey> = {
   auto: "assistant.agent.effort.auto",
@@ -31,6 +35,7 @@ const EFFORT_LABELS: Record<"auto" | "low" | "medium" | "high", MessageKey> = {
 };
 
 export function AgentPicker({
+  ref,
   projectId,
   value,
   models,
@@ -42,6 +47,7 @@ export function AgentPicker({
   onRefresh,
   visible,
 }: {
+  ref?: Ref<AgentPickerHandle>;
   projectId: string;
   value: Conversation;
   models: ModelConfig[];
@@ -97,6 +103,7 @@ export function AgentPicker({
     item.status === "ready" &&
     (item.modelSource !== "settings" || options.length > 0);
   const setupSpec = harnesses.find((item) => item.id === setup);
+  const codexHint = setupSpec?.id === "codex" && codexSetupHint(setupSpec.status);
   const reason = (item: RuntimeInfo) =>
     item.status === "checking"
       ? t("assistant.agent.status.checking")
@@ -231,6 +238,15 @@ export function AgentPicker({
     setEditingModel(null);
     setEditing(id);
   }
+  useImperativeHandle(ref, () => ({
+    openModels(id) {
+      const item = harnesses.find((entry) => entry.id === id);
+      if (!disabled && item?.modelOverride && ready(item)) {
+        setOpen(true);
+        edit(id);
+      }
+    },
+  }));
   useEffect(() => {
     if (!editing || editingSpec?.modelSource !== "cli") return;
     const abort = new AbortController();
@@ -387,8 +403,8 @@ export function AgentPicker({
                 ← {t("assistant.agent.back")}
               </button>
               <h3>{t("assistant.agent.configureTitle", { name: setupSpec.label })}</h3>
-              <p>{ready(setupSpec) ? t("assistant.agent.ready") : reason(setupSpec)}</p>
-              <p>{t("assistant.agent.configureHint")}</p>
+              <p>{codexHint ? t(codexHint) : ready(setupSpec) ? t("assistant.agent.ready") : reason(setupSpec)}</p>
+              {!codexHint && <p>{t("assistant.agent.configureHint")}</p>}
               {setupSpec.id === "jiuwenswarm" && (
                 <p>{t("assistant.agent.jiuwenswarmHint")}</p>
               )}
@@ -423,7 +439,7 @@ export function AgentPicker({
                     >
                       {t("assistant.agent.installGuide")}
                     </a>
-                  ) : (
+                  ) : setupSpec.id !== "codex" || setupSpec.status === "needs_login" ? (
                     <>
                       <p>{t("assistant.agent.terminal")}</p>
                       <div className="cw-agent-command">
@@ -447,7 +463,7 @@ export function AgentPicker({
                         </button>
                       </div>
                     </>
-                  )}
+                  ) : null}
                 </>
               )}
               <div className="cw-agent-edit-actions">

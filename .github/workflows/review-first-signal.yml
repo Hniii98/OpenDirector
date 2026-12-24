@@ -1,0 +1,15 @@
+name: Review-first signal
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  signal:
+    if: github.event.pull_request.base.ref == 'main' && startsWith(github.event.pull_request.head.ref, 'ci-review-first/') && startsWith(github.event.review.body, 'PRECHECK PASS ')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    steps:
+      - run: echo 'Precheck review submitted; trusted dispatcher will verify the current verdict.'

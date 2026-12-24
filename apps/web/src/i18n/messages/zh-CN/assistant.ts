@@ -1,3 +1,5 @@
+export const storedCodexFailure = "codex 运行失败，请检查登录、模型或原生轨迹。";
+
 /** Assistant panel, reply activity, pickers, references and chat transport. */
 export const assistant = {
   "assistant.reply.sourceUnavailable": "来源不可用",
@@ -181,6 +183,18 @@ export const assistant = {
   "assistant.reply.task": "任务：",
   "assistant.reply.plan": "执行计划",
   "assistant.reply.empty": "本次回复未生成内容。",
+  "assistant.codex.login": "Codex 未登录或凭据被拒绝。请在运行 OpenDirector 的电脑上打开终端，执行 codex login。使用自定义服务时，请检查该服务的凭据。",
+  "assistant.codex.configuration": "Codex 无法读取配置。请在运行 OpenDirector 的电脑上执行 codex login status，按终端提示修正 config.toml 后重新检查。",
+  "assistant.codex.model": "Codex 无法使用所选模型。请选择其他可用模型或改用 CLI 默认模型。",
+  "assistant.codex.failed": "Codex 未能完成本轮对话。请查看本轮轨迹了解详情，或重新检查 Codex 状态。",
+  "assistant.codex.exit": "Codex 在本轮对话结束前退出。请在本轮轨迹中查看退出码。",
+  "assistant.codex.output": "OpenDirector 无法识别 Codex 的回复。请检查 CLI 版本并查看本轮轨迹。",
+  "assistant.codex.unknown": "无法确认 Codex 状态。请在运行 OpenDirector 的电脑上打开终端，执行 codex login status 查看详情。",
+  "assistant.codex.install": "未找到 Codex CLI。请在运行 OpenDirector 的电脑上安装后重试。",
+  "assistant.codex.check": "重新检查 Codex",
+  "assistant.codex.choose": "选择 Codex 模型",
+  "assistant.codex.trace": "查看本轮轨迹",
+  "assistant.codex.checked": "Codex 登录检查通过。请确认模型可用后再发送消息。",
   "assistant.failure.login":
     "Agent 命令行未登录或凭据被拒绝：先用该命令行登录，或在助手面板改用其他运行时。",
   "assistant.failure.dsh.workspace": "工作目录准备被拒，未启动 DeepSeek Harness，未提交生成任务。请仅检查当前账户对该目录的读写权限，恢复后选择「编辑并重发」。",

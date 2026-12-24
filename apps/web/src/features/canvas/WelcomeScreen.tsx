@@ -16,6 +16,7 @@ import welcomeCanvasEn from "../../assets/welcome/canvas-en-US.webp";
 import { rememberedHarnessModel, rememberAgentSelection, restoreAgentSelection, separateApiModelSelection } from "../assistant/agentPreferences";
 import { CanvasIcon } from "./CanvasIcon";
 import { HarnessLogo } from "../assistant/HarnessLogo";
+import { codexSetupHint } from "../assistant/assistantFailure";
 import { firstRunCapabilities, firstRunModelIssue, firstRunModelKind, hasFirstCanvasModel, type FirstRunCapability, type FirstRunMedia, type FirstRunSelection } from "../providers/firstRunModels";
 import { LocalModelsPanel } from "../providers/LocalModelsPanel";
 import { ModelServiceForm } from "../providers/ModelServiceForm";
@@ -505,6 +506,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
     const needsModel = status === "ready" && Boolean(agent) && !languagePicked;
     const missing = status === "not_installed";
     const hint = item === "failed" ? "firstRun.dshUnavailable" : id === "deepseek" ? dshHints[status] : null;
+    const codexHint = id === "codex" ? codexSetupHint(status) : undefined;
     const statusKey = id === "deepseek" && missing ? "firstRun.dshMissing"
       : needsModel ? "firstRun.harnessNeedsModel"
       : isIntro && status === "ready" ? "firstRun.dshConnect" : runtimeStatusKeys[status];
@@ -515,7 +517,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
         <HarnessLogo harness={id} />
         <span>
           <strong>{runtime?.label ?? t("firstRun.dshName")}</strong>
-          <small aria-live={id === "deepseek" ? "polite" : undefined} className="cw-welcome-runtime-status">{t(statusKey)}</small>
+          <small aria-live={id === "deepseek" ? "polite" : undefined} className="cw-welcome-runtime-status">{t(codexHint ?? statusKey)}</small>
         </span>
       </button>
       {hint && <div className="cw-welcome-dsh">

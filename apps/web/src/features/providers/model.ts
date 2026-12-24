@@ -87,6 +87,7 @@ export interface GenerationSettings {
   sourceLanguage?: string;
   generateSubtitles?: boolean;
   videoUrl?: string;
+  speechSubjectId?: string;
   voiceName?: string;
   voiceSelection?: VoiceSelection;
   /** Music models: words to sing; empty asks for an instrumental piece. */
@@ -190,6 +191,7 @@ export interface TimelineData {
 }
 
 export interface SubjectData {
+  defaultSpeechVoice?: import("../../contracts/generated.ts").SubjectSpeechVoice;
   /** User-facing annotation; excluded from subject content and all model references. */
   description: string;
   category: string;
@@ -681,6 +683,7 @@ function applyCanvasCommand(
   document: CanvasDocument,
   command: CanvasCommand,
   frames?: FrameCapabilities,
+  hiding = false,
 ): CanvasDocument {
   if (command.type === "batch")
     return command.commands.reduce(
@@ -702,10 +705,10 @@ function applyCanvasCommand(
     };
   }
   if (command.type === "hide-nodes") {
-    const removed = applyCommand(document, {
+    const removed = applyCanvasCommand(document, {
       type: "remove-nodes",
       ids: command.ids,
-    });
+    }, frames, true);
     const visible = new Set(removed.nodes.map((node) => node.id));
     if (visible.size === document.nodes.length) return document;
     return {
@@ -955,7 +958,8 @@ function applyCanvasCommand(
     for (const node of document.nodes.filter(locked)) {
       protectedIds.add(node.id);
       for (const id of node.data.stack?.nodeIds ?? []) protectedIds.add(id);
-      for (const key of ["firstFrameNodeId", "lastFrameNodeId"] as const) {
+      for (const key of ["firstFrameNodeId", "lastFrameNodeId", "speechSubjectId"] as const) {
+        if (hiding && key === "speechSubjectId") continue;
         const id = node.data.settings?.[key];
         if (id) protectedIds.add(id);
       }
@@ -1222,7 +1226,8 @@ function applyCanvasCommand(
         };
       }
       if (!node.data.settings) return node;
-      const settings = mapSettingsNodeReferences(node.data.settings, (id) =>
+      const settings = mapSettingsNodeReferences(node.data.settings, (id, key) =>
+        key !== "speechSubjectId" &&
         disconnected.some(
           (edge) => edge.source === id && edge.target === node.id,
         ) &&
@@ -1245,13 +1250,16 @@ function applyCanvasCommand(
 /** Node references are identities, unlike retained timeline/subject source snapshots. */
 export function mapSettingsNodeReferences(
   settings: GenerationSettings,
-  resolve: (id: string) => string | undefined,
+  resolve: (
+    id: string,
+    key?: "firstFrameNodeId" | "lastFrameNodeId" | "speechSubjectId",
+  ) => string | undefined,
 ): GenerationSettings {
   let next = settings;
-  for (const key of ["firstFrameNodeId", "lastFrameNodeId"] as const) {
+  for (const key of ["firstFrameNodeId", "lastFrameNodeId", "speechSubjectId"] as const) {
     const before = settings[key];
     if (before === undefined) continue;
-    const after = resolve(before);
+    const after = resolve(before, key);
     if (after === before) continue;
     if (next === settings) next = { ...settings };
     if (after === undefined) delete next[key];

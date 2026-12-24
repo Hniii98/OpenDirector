@@ -130,9 +130,13 @@ Normal and forced CLI shutdown both use bounded waits. If tree cleanup cannot be
 
 English summary: Once the user starts a refinement or edits a draft, a late completion, interruption or stop from the previous turn cannot change the current plan’s approval state. The store checks the persisted turn and revision when finalizing the current planning turn or an authorized continuation or execution segment, including after reopening the project. Stopping or interrupting a dispatched execution turn revokes its permission to write immediately. Saved receipts remain available for reconciliation.
 
-原生 CLI 的 stdout 不保证每行都是事件：它会在事件之间输出警告、横幅、纯文本错误或结构化日志。事件按各运行时自己的类型集合与必需字段识别，其余行按诊断记入本轮轨迹（截断到 2000 字符，并替换本轮任务令牌与 provider 密钥），本轮继续；失败信息里保留它的首行，按 200 字符截断；只有整轮没有任何可读事件才判为失败。失败的一轮在助手消息上同时保存解释文字和稳定的 `errorCode`：`agent_cli_login` 表示命令行凭据被拒绝，`agent_cli_exit` 表示进程退出并附带它自己的首行输出，`agent_cli_output_invalid` 表示只有不可读输出而没有事件。界面按当前显示语言重新渲染该代码，事后切换语言仍是同一句解释；原始输出留在轨迹与错误文本里供排查。
+原生 CLI 的 stdout 可能夹杂警告、横幅或纯文本。运行时按事件类型和必需字段识别事件，遇到其他输出时记录诊断并继续读取。一般诊断最多保留 2000 个字符，替换本轮任务令牌和服务密钥。失败消息同时保存解释文字和稳定的 `errorCode`，重开时按当前语言展示。`agent_cli_exit` 表示进程提前退出，`agent_cli_output_invalid` 表示没有可用的输出。
 
-English summary: a native CLI line is not guaranteed to be an event. Events are recognized by each runtime's own type set and required fields; other lines are kept as diagnostics in the turn's trace, truncated to 2000 characters with the turn token and provider key redacted, and the turn continues; only a turn whose output holds no readable event fails. A failed turn stores both an explanatory text and a stable `errorCode` (`agent_cli_login` for a rejected CLI credential, `agent_cli_exit` for a process that exited, carrying its own first output line, and `agent_cli_output_invalid` for unreadable output only), so reopening the project still explains the failure. The UI renders that code in the language currently shown, and the raw output stays in the trace.
+Codex 的错误事件和纯文本诊断可能包含配置内容或凭据。写入轨迹前只提取错误类别、HTTP 状态、配置行列等受限线索。凭据被拒绝、配置无效、模型不可用分别使用 `agent_cli_login`、`agent_cli_configuration`、`agent_cli_model`。原因不明的失败事件使用 `agent_cli_turn_failed`。检查登录状态与重新发送消息是两个独立操作。
+
+Native CLI output can mix events with warnings, banners and plain text. Each runtime checks event types and required fields. Other lines are recorded as diagnostics and reading continues. Ordinary diagnostics are capped at 2,000 characters with the turn token and provider key redacted. Failed replies store an explanation and a stable `errorCode` for rendering in the current language after reopening. An early exit uses `agent_cli_exit` and unusable output uses `agent_cli_output_invalid`.
+
+Codex error events and plain diagnostics can expose settings or credentials. The trace keeps limited clues such as the category, HTTP status and configuration line and column. Rejected credentials, invalid configuration and unavailable models use `agent_cli_login`, `agent_cli_configuration` and `agent_cli_model` respectively. An unclassified failure event uses `agent_cli_turn_failed`. Checking sign-in and resending a message are separate actions.
 
 ## 问答与计划状态存储
 

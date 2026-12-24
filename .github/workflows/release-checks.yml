@@ -10,6 +10,11 @@ on:
         required: false
         type: boolean
         default: false
+      review-first-wait:
+        description: 'Pilot: only static checks until an independent PRECHECK PASS'
+        required: false
+        type: boolean
+        default: false
       python-mark-expression:
         description: 'Pytest selection; empty preserves the full suite / pytest 筛选，空值保留全量'
         required: false
@@ -75,15 +80,26 @@ jobs:
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BASE_SHA: ${{ github.event.before }}
         run: python scripts/ci/select_checks.py
+      - name: Record static pass for this exact pilot merge candidate
+        if: inputs.review-first-wait && steps.scope.outputs.run-heavy != 'false'
+        run: printf '%s\n' "$GITHUB_SHA" > review-first-static.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: inputs.review-first-wait && steps.scope.outputs.run-heavy != 'false'
+        with:
+          name: review-first-static-${{ github.event.pull_request.number }}-${{ github.sha }}
+          path: review-first-static.txt
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
 
   desktop:
     needs: static
-    if: ${{ !cancelled() && ((needs.static.result == 'success' && needs.static.outputs.run-desktop != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    if: ${{ !cancelled() && !inputs.review-first-wait && ((needs.static.result == 'success' && needs.static.outputs.run-desktop != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     uses: ./.github/workflows/desktop-installers.yml
 
   windows-cli:
     needs: static
-    if: ${{ !cancelled() && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    if: ${{ !cancelled() && !inputs.review-first-wait && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -138,7 +154,7 @@ jobs:
 
   python:
     needs: static
-    if: ${{ !cancelled() && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    if: ${{ !cancelled() && !inputs.review-first-wait && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -229,7 +245,7 @@ jobs:
 
   python-native:
     needs: static
-    if: ${{ !cancelled() && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    if: ${{ !cancelled() && !inputs.review-first-wait && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -334,7 +350,7 @@ jobs:
 
   frontend:
     needs: static
-    if: ${{ !cancelled() && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    if: ${{ !cancelled() && !inputs.review-first-wait && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -415,7 +431,7 @@ jobs:
 
   browser:
     needs: static
-    if: ${{ !cancelled() && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    if: ${{ !cancelled() && !inputs.review-first-wait && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -623,6 +639,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Explain pilot wait without passing the release gate
+        if: inputs.review-first-wait && needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false'
+        run: |
+          echo 'Static passed; awaiting independent PRECHECK PASS for this commit. Full Release checks have not run.' | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
       - name: Require every release-check lane / 汇总发布检查
         env:
           CHECK_RESULTS: ${{ toJSON(needs) }}

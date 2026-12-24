@@ -37,6 +37,8 @@
 
 选择外部 Agent harness（Codex、OpenCode、Claude Code、DeepSeek Harness、JiuwenSwarm、Pi、Antigravity 和 WorkBuddy Code）时，OpenDirector 优先检查后端的 `PATH`，再查找常见 CLI 安装目录，包括用户命令目录、npm/nvm、Bun、Volta、Windows Scoop 与 Python Scripts，以及 macOS Homebrew 和用户 Python 命令目录。同时检查 Codex 桌面版、OpenCode 的 `.opencode/bin`、Claude 的 `.claude/local`，Pi 的 `~/.pi/agent/bin`、Antigravity 的 `~/.gemini/bin`、WorkBuddy 桌面应用内置的 CLI 目录，以及配置的 npm、pipx 和 uv 命令目录。检测仅访问已知目录，不扫描整个磁盘；找到 CLI 后仍需检查认证与配置是否就绪。其他安装位置可加入后端的 `PATH`，然后重启后端。
 
+如果首启或对话中提示 Codex 配置有误，请在运行 OpenDirector 的电脑上打开终端，执行 `codex login status`。按终端提示修正 `config.toml`。如果提示未登录，请执行 `codex login`，使用自定义服务时检查该服务的凭据。回到首启列表点“重新读取”，或在失败的回复下点“重新检查 Codex”。登录检查通过后，若当前模型仍不可用，点“选择 Codex 模型”更换模型。原因不明时点“查看本轮轨迹”。检查和切换模型都会保留草稿，由你决定何时重发。
+
 桌面端的**默认智能体**使用内置 Pi 和你在 OpenDirector 保存的语言模型。无需单独安装或登录 Pi，也无需重新填写模型配置。打开原对话，直接发送下一条消息即可。升级后的首次续聊会读取项目中保存的对话，原有轮次仍可查看 OpenCode 轨迹。
 
 要使用自己安装的命令行工具及其配置，请在外部引擎中选择 **Pi** 或 **OpenCode**。源码安装和独立 Python 安装的默认智能体继续使用内置 OpenCode。
@@ -227,6 +229,17 @@ MiniMax 配音使用[同步语音合成接口](https://platform.minimax.cn/docs/
 所选音色随工程保存，收藏作为浏览器偏好保存，均按服务连接和账户隔离。同一连接下的兼容模型可以保留选择；其他服务或账户必须单独注册音色。音色的更多操作菜单可复制服务端 ID，或在服务支持时删除上传音色。删除前需要确认；MOSS 尚未开放删除操作。服务错误不会显示凭据；不支持音色库的模型保留原有音色控件。
 
 Agent 通过 `voice_list`、`voice_create`、`voice_delete` 使用同一套校验；[业务 CLI](cli.md) 也提供 `voice list`、`voice create`、`voice delete`。
+
+### 复用角色的对白音色
+
+1. 在画布上为角色创建主体，例如“小明”。
+2. 新建一个音频节点，输入小明要说的台词，选择语音模型，再从音色库选择音色。角色还没有默认音色时，需要先手动选择。
+3. 在**对白角色**中选择“小明”，点击**设为角色默认音色**。
+4. 新建另一个音频节点，填写下一句台词，选择同一模型配置和“小明”，即可带入保存的默认音色。
+
+要只改第二句，请打开填写第二句台词的音频节点，在该节点的音色控件中选择另一个音色。第一句和小明的默认音色各自保存。
+
+修改或清除角色默认音色，会影响以后选择角色时带入的音色，已保存的对白保留各自的音色。在画布上删除角色节点时，系统会隐藏该节点；已有对白保存的音色仍然保留。重新选择其他角色或音色时，请检查当前对白的音色设置。
 
 ## 查看和处理生成任务
 

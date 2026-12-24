@@ -314,6 +314,13 @@ if args.assistant_fixture:
             yield {'type': 'delta', 'text': f'Here it is: [Linked item]({target})'}
             await assistant_gate.wait()
             return
+        if run.runtime == 'codex' and prompt.startswith('Codex fixture: '):
+            from opendirector.agent.native import text_events
+            code = prompt.removeprefix('Codex fixture: ')
+            if code == 'invalid_config':
+                yield {'type': 'delta', 'text': 'Partial response.'}
+            text_events('codex', {'type': 'turn.failed', 'error': {
+                'code': code, 'message': 'private-fixture-diagnostic'}})
         if prompt == 'Result card: timeline':
             # A timeline-only delivery uses the same command and run ledger as an Agent turn.
             editor_id, item_id = str(uuid4()), str(uuid4())

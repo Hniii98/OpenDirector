@@ -37,6 +37,8 @@ Choose **Generate an image** to configure an online service or select **Set up a
 
 For external agent harnesses (Codex, OpenCode, Claude Code, DeepSeek Harness, JiuwenSwarm, Pi, Antigravity and WorkBuddy Code), OpenDirector checks the backend's `PATH` first, then common CLI installation directories. These include user bins, npm/nvm, Bun, Volta, Windows Scoop and Python Scripts, and macOS Homebrew and user Python bins. It also checks Codex desktop installs, OpenCode's `.opencode/bin`, Claude's `.claude/local`, Pi's `~/.pi/agent/bin`, Antigravity's `~/.gemini/bin`, the WorkBuddy desktop app's bundled CLI directory, and configured npm, pipx and uv bin directories. It checks known directories without scanning the whole disk. Finding a CLI does not establish authentication or configuration readiness. For other locations, add the CLI directory to the backend's `PATH` and restart the backend.
 
+If Codex reports a configuration problem during setup or in chat, run `codex login status` in a terminal on the computer running OpenDirector. Follow the terminal instructions to correct `config.toml`. If you are signed out, run `codex login`. For a custom provider, check its credentials. Choose **Reload** in setup or **Check Codex again** under the failed reply. If sign-in succeeds but the model is unavailable, use **Choose Codex model**. For an unexplained failure, select **View turn trace**. Checking the connection or changing models keeps your draft and leaves it up to you when to resend.
+
 The desktop **Default** agent uses the bundled Pi runtime and the language model you saved in OpenDirector. You do not need to install Pi, sign in to Pi, or reenter your model settings. Open an existing conversation and send your next message. The first turn after the upgrade uses the conversation saved in the project. Earlier turns retain their OpenCode traces.
 
 Choose **Pi** or **OpenCode** under external harnesses to use your own CLI and its settings. Source and standalone Python installations still use bundled OpenCode for **Default**.
@@ -227,6 +229,17 @@ The same provider also offers conversation models: select the Agent category and
 Selected voices are saved in the project; favorites are saved as browser preferences. Both are scoped to the configured service and account. Compatible models sharing a service can retain the selection; another service or account requires its own registered voice. Use a voice’s secondary menu to copy its provider ID or delete an uploaded voice where supported. Deletion requires confirmation; MOSS deletion is unavailable until its API supports it. Service errors are shown without credentials; an unsupported model keeps its existing voice controls.
 
 Agents use the same validation through `voice_list`, `voice_create`, and `voice_delete`. The [business CLI](cli.md) also exposes `voice list`, `voice create`, and `voice delete`.
+
+### Reuse a character's dialogue voice
+
+1. Create a Subject for the character, such as Alex, on the canvas.
+2. Add an audio node, enter Alex's dialogue, select a speech model, and choose a voice. If the character has no default voice yet, choose one manually.
+3. Choose Alex under **Dialogue character**, then select **Save as character default**.
+4. Add another audio node for the next line. Select the same model configuration and Alex to copy the saved default voice.
+
+To change only the second line, open the audio node containing that line and choose another voice in that node's voice control. The first line and Alex's default voice are stored independently.
+
+Changing or clearing the character default affects future character selections. Saved dialogue keeps its own voice. Deleting the character node from the canvas hides that node; voices saved in existing dialogue are retained. Check the current line's voice settings when selecting another character or voice.
 
 ## Monitor and manage generation tasks
 

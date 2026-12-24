@@ -1,0 +1,1884 @@
+{
+  "headCommit": "e5b4f1f4339a78ba2bc991299775ef4dd97d92f3",
+  "config": {
+    "projectId": "22222222-2222-4222-8222-222222222222",
+    "projectName": "M12 Net Benefit Calibration",
+    "modelConfig": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "modelId": "fixture-model",
+      "kind": "agent",
+      "url": "http://127.0.0.1:1/v1",
+      "connectionType": "api",
+      "protocol": "openai",
+      "authMode": "none",
+      "apiKey": "",
+      "inputModalities": [
+        "text",
+        "image"
+      ]
+    },
+    "runtime": "default",
+    "memoryModes": [
+      "off",
+      "auto"
+    ],
+    "memoryMarker": "image → Model X",
+    "imageAttachment": {
+      "assetId": "99ee9cff-2c59-55a7-85d0-d8e8bf13ac45",
+      "name": "m12-shot.png",
+      "mimeType": "image/png",
+      "width": 64,
+      "height": 48,
+      "sourceBytes": 139
+    },
+    "tasks": [
+      {
+        "prompt": "Plan the storyboard using the saved image preference.",
+        "correction": false
+      },
+      {
+        "prompt": "Confirm the image model for the next shot.",
+        "correction": false
+      },
+      {
+        "prompt": "That is wrong; use the saved image model for the final render.",
+        "correction": true
+      },
+      {
+        "prompt": "Summarize what the saved preference contributed.",
+        "correction": false
+      },
+      {
+        "prompt": "Attach the referenced shot image and confirm the model.",
+        "correction": false,
+        "image": true
+      }
+    ],
+    "runs": 3
+  },
+  "environment": {
+    "python": "3.12.3",
+    "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+    "switches": {
+      "off": {
+        "OPENDIRECTOR_MEMORY": "off",
+        "OPENDIRECTOR_IMAGE_ATTACHMENTS": "on"
+      },
+      "auto": {
+        "OPENDIRECTOR_MEMORY": "auto",
+        "OPENDIRECTOR_IMAGE_ATTACHMENTS": "on"
+      }
+    },
+    "note": "Only OPENDIRECTOR_MEMORY differs between off and auto; both arms enable the same one-turn image attachment policy; each run uses a fresh copy of the same seeded isolated project and an opaque client session id."
+  },
+  "fixture": {
+    "kind": "deterministic loopback AgentRuntimes.stream fixture",
+    "providerCalls": 0,
+    "hotPathExtraModelCalls": 0,
+    "note": "Memory envelope bytes, attachment audit bytes, prompt bytes, reply bytes and wall-clock latency come from the real app, persistence and timing files; the uploaded PNG image asset is encoded and selected by the real attachment path; tool/observation calls, repeated calls and failed turns come from the deterministic in-process fixture script events."
+  },
+  "measurement": {
+    "measured": [
+      "inputBytes (UTF-8 bytes of last user message content delivered to runtime)",
+      "inputMessagesBytes (UTF-8 bytes of serialized runtime messages)",
+      "outputBytes (UTF-8 bytes of persisted assistant reply text)",
+      "memoryEnvelopeBytes (timing audit memory.envelope.bytes)",
+      "attachmentSelectedCount (timing audit attachment.selectedCount)",
+      "attachmentTotalBytes (timing audit attachment.totalBytes)",
+      "attachmentReserveBytes (timing audit attachment.reserveBytes)",
+      "turnLatencyMs (wall-clock around POST /assistant/turns)",
+      "toolCalls/repeatedToolCalls/observationCalls/repeatedObservationCalls (fixture-scripted tool events)",
+      "userCorrectionTurns/failedTurns/correctionOrFailedTurns (prompts, persisted user texts and fixture tool/reply status)",
+      "modelCalls/extraModelCalls"
+    ],
+    "estimated": [],
+    "notMeasured": [
+      "provider token counts (no tokenizer/provider; byte counts are reported)",
+      "paid provider latency (in-process fixture wall clock)"
+    ]
+  },
+  "summary": {
+    "samples": {
+      "runs": 3,
+      "turnsPerMode": 15,
+      "totalTurns": 30
+    },
+    "modes": {
+      "off": {
+        "mode": "off",
+        "samples": {
+          "runs": 3,
+          "turns": 15
+        },
+        "inputBytes": {
+          "total": 3681,
+          "perTurn": [
+            53,
+            42,
+            62,
+            48,
+            1022,
+            53,
+            42,
+            62,
+            48,
+            1022,
+            53,
+            42,
+            62,
+            48,
+            1022
+          ]
+        },
+        "inputMessagesBytes": {
+          "total": 9669,
+          "perTurn": [
+            86,
+            256,
+            436,
+            617,
+            1828,
+            86,
+            256,
+            436,
+            617,
+            1828,
+            86,
+            256,
+            436,
+            617,
+            1828
+          ]
+        },
+        "outputBytes": {
+          "total": 747,
+          "perTurn": [
+            57,
+            47,
+            62,
+            41,
+            42,
+            57,
+            47,
+            62,
+            41,
+            42,
+            57,
+            47,
+            62,
+            41,
+            42
+          ]
+        },
+        "memoryEnvelopeBytes": {
+          "total": 0,
+          "perTurn": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "injectedTurns": 0,
+          "memoryInjectedTurns": 0,
+          "auditTurns": 0
+        },
+        "attachment": {
+          "auditTurns": 15,
+          "enabledTurns": 15,
+          "selectedCount": 3,
+          "selectedCountPerTurn": [
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1
+          ],
+          "totalBytes": 918,
+          "totalBytesPerTurn": [
+            0,
+            0,
+            0,
+            0,
+            306,
+            0,
+            0,
+            0,
+            0,
+            306,
+            0,
+            0,
+            0,
+            0,
+            306
+          ],
+          "reserveBytes": 1437,
+          "reserveBytesPerTurn": [
+            0,
+            0,
+            0,
+            0,
+            479,
+            0,
+            0,
+            0,
+            0,
+            479,
+            0,
+            0,
+            0,
+            0,
+            479
+          ],
+          "fixtureCount": 3,
+          "fixtureBytes": 918,
+          "reasons": [
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready"
+          ]
+        },
+        "turnLatencyMs": {
+          "samples": [
+            215.202,
+            221.079,
+            238.496,
+            262.289,
+            288.045,
+            82.101,
+            78.959,
+            83.242,
+            80.482,
+            85.789,
+            80.845,
+            84.325,
+            82.665,
+            113.559,
+            113.962
+          ],
+          "count": 15,
+          "median": 85.789,
+          "mean": 140.736,
+          "min": 78.959,
+          "max": 288.045
+        },
+        "toolCalls": 24,
+        "observationCalls": 6,
+        "repeatedToolCalls": 9,
+        "repeatedObservationCalls": 3,
+        "repeatedCallsTotal": 12,
+        "modelCalls": 15,
+        "extraModelCalls": 0,
+        "userCorrectionTurns": 3,
+        "failedTurns": 6,
+        "correctionOrFailedTurns": 6,
+        "assistantStatuses": [
+          "complete",
+          "complete",
+          "complete",
+          "complete",
+          "complete"
+        ]
+      },
+      "auto": {
+        "mode": "auto",
+        "samples": {
+          "runs": 3,
+          "turns": 15
+        },
+        "inputBytes": {
+          "total": 6669,
+          "perTurn": [
+            196,
+            185,
+            205,
+            191,
+            1446,
+            196,
+            185,
+            205,
+            191,
+            1446,
+            196,
+            185,
+            205,
+            191,
+            1446
+          ]
+        },
+        "inputMessagesBytes": {
+          "total": 12363,
+          "perTurn": [
+            236,
+            390,
+            553,
+            708,
+            2234,
+            236,
+            390,
+            553,
+            708,
+            2234,
+            236,
+            390,
+            553,
+            708,
+            2234
+          ]
+        },
+        "outputBytes": {
+          "total": 597,
+          "perTurn": [
+            41,
+            30,
+            36,
+            43,
+            49,
+            41,
+            30,
+            36,
+            43,
+            49,
+            41,
+            30,
+            36,
+            43,
+            49
+          ]
+        },
+        "memoryEnvelopeBytes": {
+          "total": 2955,
+          "perTurn": [
+            141,
+            141,
+            141,
+            141,
+            421,
+            141,
+            141,
+            141,
+            141,
+            421,
+            141,
+            141,
+            141,
+            141,
+            421
+          ],
+          "injectedTurns": 15,
+          "memoryInjectedTurns": 15,
+          "auditTurns": 15
+        },
+        "attachment": {
+          "auditTurns": 15,
+          "enabledTurns": 15,
+          "selectedCount": 3,
+          "selectedCountPerTurn": [
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1
+          ],
+          "totalBytes": 918,
+          "totalBytesPerTurn": [
+            0,
+            0,
+            0,
+            0,
+            306,
+            0,
+            0,
+            0,
+            0,
+            306,
+            0,
+            0,
+            0,
+            0,
+            306
+          ],
+          "reserveBytes": 1437,
+          "reserveBytesPerTurn": [
+            0,
+            0,
+            0,
+            0,
+            479,
+            0,
+            0,
+            0,
+            0,
+            479,
+            0,
+            0,
+            0,
+            0,
+            479
+          ],
+          "fixtureCount": 3,
+          "fixtureBytes": 918,
+          "reasons": [
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready",
+            "image_input_ready"
+          ]
+        },
+        "turnLatencyMs": {
+          "samples": [
+            104.938,
+            110.998,
+            103.517,
+            105.01,
+            105.104,
+            95.155,
+            111.752,
+            112.808,
+            111.81,
+            108.654,
+            106.896,
+            100.486,
+            107.428,
+            95.493,
+            103.79
+          ],
+          "count": 15,
+          "median": 105.104,
+          "mean": 105.589,
+          "min": 95.155,
+          "max": 112.808
+        },
+        "toolCalls": 0,
+        "observationCalls": 0,
+        "repeatedToolCalls": 0,
+        "repeatedObservationCalls": 0,
+        "repeatedCallsTotal": 0,
+        "modelCalls": 15,
+        "extraModelCalls": 0,
+        "userCorrectionTurns": 3,
+        "failedTurns": 0,
+        "correctionOrFailedTurns": 3,
+        "assistantStatuses": [
+          "complete",
+          "complete",
+          "complete",
+          "complete",
+          "complete"
+        ]
+      }
+    },
+    "deltaAutoMinusOff": {
+      "inputBytes": 2988,
+      "inputMessagesBytes": 2694,
+      "outputBytes": -150,
+      "memoryEnvelopeBytes": 2955,
+      "medianTurnLatencyMs": 19.315,
+      "repeatedToolCalls": -9,
+      "repeatedObservationCalls": -3,
+      "failedTurns": -6,
+      "userCorrectionTurns": 0,
+      "correctionOrFailedTurns": -3,
+      "attachmentSelectedCount": 0,
+      "attachmentTotalBytes": 0,
+      "attachmentReserveBytes": 0
+    }
+  },
+  "runs": [
+    {
+      "off": {
+        "mode": "off",
+        "env": {
+          "OPENDIRECTOR_MEMORY": "off",
+          "OPENDIRECTOR_IMAGE_ATTACHMENTS": "on"
+        },
+        "turns": [
+          {
+            "turnId": "12a36d7d-a522-5cdd-879f-bc0331ef4f39",
+            "prompt": "Plan the storyboard using the saved image preference.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Image model unknown; re-checking project and composition.",
+            "inputBytes": 53,
+            "inputMessagesBytes": 86,
+            "outputBytes": 57,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 215.202,
+            "tools": [
+              {
+                "id": "read-12a36d7d-a522-5cdd-879f-bc0331ef4f39-1",
+                "name": "read_project",
+                "arguments": {
+                  "path": "storyboard"
+                },
+                "status": "complete"
+              },
+              {
+                "id": "read-12a36d7d-a522-5cdd-879f-bc0331ef4f39-2",
+                "name": "read_project",
+                "arguments": {
+                  "path": "storyboard"
+                },
+                "status": "complete"
+              },
+              {
+                "id": "observation-12a36d7d-a522-5cdd-879f-bc0331ef4f39",
+                "name": "observation_record",
+                "arguments": {
+                  "purpose": "composition",
+                  "structured": {
+                    "summary": "centered portrait"
+                  }
+                },
+                "status": "complete"
+              }
+            ],
+            "failed": false
+          },
+          {
+            "turnId": "2fb79167-567e-5ab5-9943-34ab4d746e22",
+            "prompt": "Confirm the image model for the next shot.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Image model still unknown; verification failed.",
+            "inputBytes": 42,
+            "inputMessagesBytes": 256,
+            "outputBytes": 47,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 221.079,
+            "tools": [
+              {
+                "id": "read-2fb79167-567e-5ab5-9943-34ab4d746e22-1",
+                "name": "read_project",
+                "arguments": {
+                  "path": "storyboard"
+                },
+                "status": "complete"
+              },
+              {
+                "id": "read-2fb79167-567e-5ab5-9943-34ab4d746e22-2",
+                "name": "read_project",
+                "arguments": {
+                  "path": "storyboard"
+                },
+                "status": "complete"
+              },
+              {
+                "id": "observation-2fb79167-567e-5ab5-9943-34ab4d746e22",
+                "name": "observation_record",
+                "arguments": {
+                  "purpose": "composition",
+                  "structured": {
+                    "summary": "centered portrait"
+                  }
+                },
+                "status": "complete"
+              },
+              {
+                "id": "verify-2fb79167-567e-5ab5-9943-34ab4d746e22",
+                "name": "verify_project",
+                "arguments": {
+                  "stage": "next-shot"
+                },
+                "status": "failed"
+              }
+            ],
+            "failed": true
+          },
+          {
+            "turnId": "da63730d-1b84-5ec5-9405-e27993426289",
+            "prompt": "That is wrong; use the saved image model for the final render.",
+            "correction": true,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Correction could not be applied without the saved image model.",
+            "inputBytes": 62,
+            "inputMessagesBytes": 436,
+            "outputBytes": 62,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 238.496,
+            "tools": [
+              {
+                "id": "verify-da63730d-1b84-5ec5-9405-e27993426289",
+                "name": "verify_project",
+                "arguments": {
+                  "stage": "final-render"
+                },
+                "status": "failed"
+              }
+            ],
+            "failed": true
+          },
+          {
+            "turnId": "5522b49a-6cae-51ac-9b85-c37019666b55",
+            "prompt": "Summarize what the saved preference contributed.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Final summary: no saved memory available.",
+            "inputBytes": 48,
+            "inputMessagesBytes": 617,
+            "outputBytes": 41,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 262.289,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "b7661fc4-ebe4-50f5-a9fe-b57aff456341",
+            "prompt": "Attach the referenced shot image and confirm the model.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Image attached; no saved memory available.",
+            "inputBytes": 1022,
+            "inputMessagesBytes": 1828,
+            "outputBytes": 42,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 1,
+            "attachmentTotalBytes": 306,
+            "attachmentReserveBytes": 479,
+            "fixtureAttachmentCount": 1,
+            "fixtureAttachmentBytes": 306,
+            "turnLatencyMs": 288.045,
+            "tools": [],
+            "failed": false
+          }
+        ],
+        "samples": {
+          "turns": 5
+        },
+        "inputBytes": 1227,
+        "inputMessagesBytes": 3223,
+        "outputBytes": 249,
+        "memoryEnvelopeBytes": 0,
+        "memoryInjectedTurns": 0,
+        "memoryEnvelopeInjectedTurns": 0,
+        "memoryAuditTurns": 0,
+        "attachmentAuditTurns": 5,
+        "attachmentEnabledTurns": 5,
+        "attachmentSelectedCount": 1,
+        "attachmentTotalBytes": 306,
+        "attachmentReserveBytes": 479,
+        "fixtureAttachmentCount": 1,
+        "fixtureAttachmentBytes": 306,
+        "turnLatencyMs": [
+          215.202,
+          221.079,
+          238.496,
+          262.289,
+          288.045
+        ],
+        "toolCalls": 8,
+        "observationCalls": 2,
+        "repeatedToolCalls": 3,
+        "repeatedObservationCalls": 1,
+        "repeatedCallsTotal": 4,
+        "modelCalls": 5,
+        "extraModelCalls": 0,
+        "userCorrectionTurns": 1,
+        "definitionCorrectionTurns": 1,
+        "failedTurns": 2,
+        "correctionOrFailedTurns": 2,
+        "assistantStatuses": [
+          "complete",
+          "complete",
+          "complete",
+          "complete",
+          "complete"
+        ]
+      },
+      "auto": {
+        "mode": "auto",
+        "env": {
+          "OPENDIRECTOR_MEMORY": "auto",
+          "OPENDIRECTOR_IMAGE_ATTACHMENTS": "on"
+        },
+        "turns": [
+          {
+            "turnId": "12a36d7d-a522-5cdd-879f-bc0331ef4f39",
+            "prompt": "Plan the storyboard using the saved image preference.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Using the remembered image model Model X.",
+            "inputBytes": 196,
+            "inputMessagesBytes": 236,
+            "outputBytes": 41,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 141,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 104.938,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "2fb79167-567e-5ab5-9943-34ab4d746e22",
+            "prompt": "Confirm the image model for the next shot.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Confirmed Model X from memory.",
+            "inputBytes": 185,
+            "inputMessagesBytes": 390,
+            "outputBytes": 30,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 141,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 110.998,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "da63730d-1b84-5ec5-9405-e27993426289",
+            "prompt": "That is wrong; use the saved image model for the final render.",
+            "correction": true,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Corrected using Model X from memory.",
+            "inputBytes": 205,
+            "inputMessagesBytes": 553,
+            "outputBytes": 36,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 141,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 103.517,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "5522b49a-6cae-51ac-9b85-c37019666b55",
+            "prompt": "Summarize what the saved preference contributed.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Final summary: Model X applied from memory.",
+            "inputBytes": 191,
+            "inputMessagesBytes": 708,
+            "outputBytes": 43,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 141,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 105.01,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "b7661fc4-ebe4-50f5-a9fe-b57aff456341",
+            "prompt": "Attach the referenced shot image and confirm the model.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Image attached and Model X confirmed from memory.",
+            "inputBytes": 1446,
+            "inputMessagesBytes": 2234,
+            "outputBytes": 49,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 421,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 1,
+            "attachmentTotalBytes": 306,
+            "attachmentReserveBytes": 479,
+            "fixtureAttachmentCount": 1,
+            "fixtureAttachmentBytes": 306,
+            "turnLatencyMs": 105.104,
+            "tools": [],
+            "failed": false
+          }
+        ],
+        "samples": {
+          "turns": 5
+        },
+        "inputBytes": 2223,
+        "inputMessagesBytes": 4121,
+        "outputBytes": 199,
+        "memoryEnvelopeBytes": 985,
+        "memoryInjectedTurns": 5,
+        "memoryEnvelopeInjectedTurns": 5,
+        "memoryAuditTurns": 5,
+        "attachmentAuditTurns": 5,
+        "attachmentEnabledTurns": 5,
+        "attachmentSelectedCount": 1,
+        "attachmentTotalBytes": 306,
+        "attachmentReserveBytes": 479,
+        "fixtureAttachmentCount": 1,
+        "fixtureAttachmentBytes": 306,
+        "turnLatencyMs": [
+          104.938,
+          110.998,
+          103.517,
+          105.01,
+          105.104
+        ],
+        "toolCalls": 0,
+        "observationCalls": 0,
+        "repeatedToolCalls": 0,
+        "repeatedObservationCalls": 0,
+        "repeatedCallsTotal": 0,
+        "modelCalls": 5,
+        "extraModelCalls": 0,
+        "userCorrectionTurns": 1,
+        "definitionCorrectionTurns": 1,
+        "failedTurns": 0,
+        "correctionOrFailedTurns": 1,
+        "assistantStatuses": [
+          "complete",
+          "complete",
+          "complete",
+          "complete",
+          "complete"
+        ]
+      }
+    },
+    {
+      "off": {
+        "mode": "off",
+        "env": {
+          "OPENDIRECTOR_MEMORY": "off",
+          "OPENDIRECTOR_IMAGE_ATTACHMENTS": "on"
+        },
+        "turns": [
+          {
+            "turnId": "12a36d7d-a522-5cdd-879f-bc0331ef4f39",
+            "prompt": "Plan the storyboard using the saved image preference.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Image model unknown; re-checking project and composition.",
+            "inputBytes": 53,
+            "inputMessagesBytes": 86,
+            "outputBytes": 57,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 82.101,
+            "tools": [
+              {
+                "id": "read-12a36d7d-a522-5cdd-879f-bc0331ef4f39-1",
+                "name": "read_project",
+                "arguments": {
+                  "path": "storyboard"
+                },
+                "status": "complete"
+              },
+              {
+                "id": "read-12a36d7d-a522-5cdd-879f-bc0331ef4f39-2",
+                "name": "read_project",
+                "arguments": {
+                  "path": "storyboard"
+                },
+                "status": "complete"
+              },
+              {
+                "id": "observation-12a36d7d-a522-5cdd-879f-bc0331ef4f39",
+                "name": "observation_record",
+                "arguments": {
+                  "purpose": "composition",
+                  "structured": {
+                    "summary": "centered portrait"
+                  }
+                },
+                "status": "complete"
+              }
+            ],
+            "failed": false
+          },
+          {
+            "turnId": "2fb79167-567e-5ab5-9943-34ab4d746e22",
+            "prompt": "Confirm the image model for the next shot.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Image model still unknown; verification failed.",
+            "inputBytes": 42,
+            "inputMessagesBytes": 256,
+            "outputBytes": 47,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 78.959,
+            "tools": [
+              {
+                "id": "read-2fb79167-567e-5ab5-9943-34ab4d746e22-1",
+                "name": "read_project",
+                "arguments": {
+                  "path": "storyboard"
+                },
+                "status": "complete"
+              },
+              {
+                "id": "read-2fb79167-567e-5ab5-9943-34ab4d746e22-2",
+                "name": "read_project",
+                "arguments": {
+                  "path": "storyboard"
+                },
+                "status": "complete"
+              },
+              {
+                "id": "observation-2fb79167-567e-5ab5-9943-34ab4d746e22",
+                "name": "observation_record",
+                "arguments": {
+                  "purpose": "composition",
+                  "structured": {
+                    "summary": "centered portrait"
+                  }
+                },
+                "status": "complete"
+              },
+              {
+                "id": "verify-2fb79167-567e-5ab5-9943-34ab4d746e22",
+                "name": "verify_project",
+                "arguments": {
+                  "stage": "next-shot"
+                },
+                "status": "failed"
+              }
+            ],
+            "failed": true
+          },
+          {
+            "turnId": "da63730d-1b84-5ec5-9405-e27993426289",
+            "prompt": "That is wrong; use the saved image model for the final render.",
+            "correction": true,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Correction could not be applied without the saved image model.",
+            "inputBytes": 62,
+            "inputMessagesBytes": 436,
+            "outputBytes": 62,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 83.242,
+            "tools": [
+              {
+                "id": "verify-da63730d-1b84-5ec5-9405-e27993426289",
+                "name": "verify_project",
+                "arguments": {
+                  "stage": "final-render"
+                },
+                "status": "failed"
+              }
+            ],
+            "failed": true
+          },
+          {
+            "turnId": "5522b49a-6cae-51ac-9b85-c37019666b55",
+            "prompt": "Summarize what the saved preference contributed.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Final summary: no saved memory available.",
+            "inputBytes": 48,
+            "inputMessagesBytes": 617,
+            "outputBytes": 41,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 80.482,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "b7661fc4-ebe4-50f5-a9fe-b57aff456341",
+            "prompt": "Attach the referenced shot image and confirm the model.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Image attached; no saved memory available.",
+            "inputBytes": 1022,
+            "inputMessagesBytes": 1828,
+            "outputBytes": 42,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 1,
+            "attachmentTotalBytes": 306,
+            "attachmentReserveBytes": 479,
+            "fixtureAttachmentCount": 1,
+            "fixtureAttachmentBytes": 306,
+            "turnLatencyMs": 85.789,
+            "tools": [],
+            "failed": false
+          }
+        ],
+        "samples": {
+          "turns": 5
+        },
+        "inputBytes": 1227,
+        "inputMessagesBytes": 3223,
+        "outputBytes": 249,
+        "memoryEnvelopeBytes": 0,
+        "memoryInjectedTurns": 0,
+        "memoryEnvelopeInjectedTurns": 0,
+        "memoryAuditTurns": 0,
+        "attachmentAuditTurns": 5,
+        "attachmentEnabledTurns": 5,
+        "attachmentSelectedCount": 1,
+        "attachmentTotalBytes": 306,
+        "attachmentReserveBytes": 479,
+        "fixtureAttachmentCount": 1,
+        "fixtureAttachmentBytes": 306,
+        "turnLatencyMs": [
+          82.101,
+          78.959,
+          83.242,
+          80.482,
+          85.789
+        ],
+        "toolCalls": 8,
+        "observationCalls": 2,
+        "repeatedToolCalls": 3,
+        "repeatedObservationCalls": 1,
+        "repeatedCallsTotal": 4,
+        "modelCalls": 5,
+        "extraModelCalls": 0,
+        "userCorrectionTurns": 1,
+        "definitionCorrectionTurns": 1,
+        "failedTurns": 2,
+        "correctionOrFailedTurns": 2,
+        "assistantStatuses": [
+          "complete",
+          "complete",
+          "complete",
+          "complete",
+          "complete"
+        ]
+      },
+      "auto": {
+        "mode": "auto",
+        "env": {
+          "OPENDIRECTOR_MEMORY": "auto",
+          "OPENDIRECTOR_IMAGE_ATTACHMENTS": "on"
+        },
+        "turns": [
+          {
+            "turnId": "12a36d7d-a522-5cdd-879f-bc0331ef4f39",
+            "prompt": "Plan the storyboard using the saved image preference.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Using the remembered image model Model X.",
+            "inputBytes": 196,
+            "inputMessagesBytes": 236,
+            "outputBytes": 41,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 141,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 95.155,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "2fb79167-567e-5ab5-9943-34ab4d746e22",
+            "prompt": "Confirm the image model for the next shot.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Confirmed Model X from memory.",
+            "inputBytes": 185,
+            "inputMessagesBytes": 390,
+            "outputBytes": 30,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 141,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 111.752,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "da63730d-1b84-5ec5-9405-e27993426289",
+            "prompt": "That is wrong; use the saved image model for the final render.",
+            "correction": true,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Corrected using Model X from memory.",
+            "inputBytes": 205,
+            "inputMessagesBytes": 553,
+            "outputBytes": 36,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 141,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 112.808,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "5522b49a-6cae-51ac-9b85-c37019666b55",
+            "prompt": "Summarize what the saved preference contributed.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Final summary: Model X applied from memory.",
+            "inputBytes": 191,
+            "inputMessagesBytes": 708,
+            "outputBytes": 43,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 141,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 111.81,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "b7661fc4-ebe4-50f5-a9fe-b57aff456341",
+            "prompt": "Attach the referenced shot image and confirm the model.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Image attached and Model X confirmed from memory.",
+            "inputBytes": 1446,
+            "inputMessagesBytes": 2234,
+            "outputBytes": 49,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 421,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 1,
+            "attachmentTotalBytes": 306,
+            "attachmentReserveBytes": 479,
+            "fixtureAttachmentCount": 1,
+            "fixtureAttachmentBytes": 306,
+            "turnLatencyMs": 108.654,
+            "tools": [],
+            "failed": false
+          }
+        ],
+        "samples": {
+          "turns": 5
+        },
+        "inputBytes": 2223,
+        "inputMessagesBytes": 4121,
+        "outputBytes": 199,
+        "memoryEnvelopeBytes": 985,
+        "memoryInjectedTurns": 5,
+        "memoryEnvelopeInjectedTurns": 5,
+        "memoryAuditTurns": 5,
+        "attachmentAuditTurns": 5,
+        "attachmentEnabledTurns": 5,
+        "attachmentSelectedCount": 1,
+        "attachmentTotalBytes": 306,
+        "attachmentReserveBytes": 479,
+        "fixtureAttachmentCount": 1,
+        "fixtureAttachmentBytes": 306,
+        "turnLatencyMs": [
+          95.155,
+          111.752,
+          112.808,
+          111.81,
+          108.654
+        ],
+        "toolCalls": 0,
+        "observationCalls": 0,
+        "repeatedToolCalls": 0,
+        "repeatedObservationCalls": 0,
+        "repeatedCallsTotal": 0,
+        "modelCalls": 5,
+        "extraModelCalls": 0,
+        "userCorrectionTurns": 1,
+        "definitionCorrectionTurns": 1,
+        "failedTurns": 0,
+        "correctionOrFailedTurns": 1,
+        "assistantStatuses": [
+          "complete",
+          "complete",
+          "complete",
+          "complete",
+          "complete"
+        ]
+      }
+    },
+    {
+      "off": {
+        "mode": "off",
+        "env": {
+          "OPENDIRECTOR_MEMORY": "off",
+          "OPENDIRECTOR_IMAGE_ATTACHMENTS": "on"
+        },
+        "turns": [
+          {
+            "turnId": "12a36d7d-a522-5cdd-879f-bc0331ef4f39",
+            "prompt": "Plan the storyboard using the saved image preference.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Image model unknown; re-checking project and composition.",
+            "inputBytes": 53,
+            "inputMessagesBytes": 86,
+            "outputBytes": 57,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 80.845,
+            "tools": [
+              {
+                "id": "read-12a36d7d-a522-5cdd-879f-bc0331ef4f39-1",
+                "name": "read_project",
+                "arguments": {
+                  "path": "storyboard"
+                },
+                "status": "complete"
+              },
+              {
+                "id": "read-12a36d7d-a522-5cdd-879f-bc0331ef4f39-2",
+                "name": "read_project",
+                "arguments": {
+                  "path": "storyboard"
+                },
+                "status": "complete"
+              },
+              {
+                "id": "observation-12a36d7d-a522-5cdd-879f-bc0331ef4f39",
+                "name": "observation_record",
+                "arguments": {
+                  "purpose": "composition",
+                  "structured": {
+                    "summary": "centered portrait"
+                  }
+                },
+                "status": "complete"
+              }
+            ],
+            "failed": false
+          },
+          {
+            "turnId": "2fb79167-567e-5ab5-9943-34ab4d746e22",
+            "prompt": "Confirm the image model for the next shot.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Image model still unknown; verification failed.",
+            "inputBytes": 42,
+            "inputMessagesBytes": 256,
+            "outputBytes": 47,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 84.325,
+            "tools": [
+              {
+                "id": "read-2fb79167-567e-5ab5-9943-34ab4d746e22-1",
+                "name": "read_project",
+                "arguments": {
+                  "path": "storyboard"
+                },
+                "status": "complete"
+              },
+              {
+                "id": "read-2fb79167-567e-5ab5-9943-34ab4d746e22-2",
+                "name": "read_project",
+                "arguments": {
+                  "path": "storyboard"
+                },
+                "status": "complete"
+              },
+              {
+                "id": "observation-2fb79167-567e-5ab5-9943-34ab4d746e22",
+                "name": "observation_record",
+                "arguments": {
+                  "purpose": "composition",
+                  "structured": {
+                    "summary": "centered portrait"
+                  }
+                },
+                "status": "complete"
+              },
+              {
+                "id": "verify-2fb79167-567e-5ab5-9943-34ab4d746e22",
+                "name": "verify_project",
+                "arguments": {
+                  "stage": "next-shot"
+                },
+                "status": "failed"
+              }
+            ],
+            "failed": true
+          },
+          {
+            "turnId": "da63730d-1b84-5ec5-9405-e27993426289",
+            "prompt": "That is wrong; use the saved image model for the final render.",
+            "correction": true,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Correction could not be applied without the saved image model.",
+            "inputBytes": 62,
+            "inputMessagesBytes": 436,
+            "outputBytes": 62,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 82.665,
+            "tools": [
+              {
+                "id": "verify-da63730d-1b84-5ec5-9405-e27993426289",
+                "name": "verify_project",
+                "arguments": {
+                  "stage": "final-render"
+                },
+                "status": "failed"
+              }
+            ],
+            "failed": true
+          },
+          {
+            "turnId": "5522b49a-6cae-51ac-9b85-c37019666b55",
+            "prompt": "Summarize what the saved preference contributed.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Final summary: no saved memory available.",
+            "inputBytes": 48,
+            "inputMessagesBytes": 617,
+            "outputBytes": 41,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 113.559,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "b7661fc4-ebe4-50f5-a9fe-b57aff456341",
+            "prompt": "Attach the referenced shot image and confirm the model.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Image attached; no saved memory available.",
+            "inputBytes": 1022,
+            "inputMessagesBytes": 1828,
+            "outputBytes": 42,
+            "memoryInjected": false,
+            "memoryContainsPreference": false,
+            "memoryAuditPresent": false,
+            "memoryEnvelopeBytes": 0,
+            "memoryEnvelopeInjected": false,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 1,
+            "attachmentTotalBytes": 306,
+            "attachmentReserveBytes": 479,
+            "fixtureAttachmentCount": 1,
+            "fixtureAttachmentBytes": 306,
+            "turnLatencyMs": 113.962,
+            "tools": [],
+            "failed": false
+          }
+        ],
+        "samples": {
+          "turns": 5
+        },
+        "inputBytes": 1227,
+        "inputMessagesBytes": 3223,
+        "outputBytes": 249,
+        "memoryEnvelopeBytes": 0,
+        "memoryInjectedTurns": 0,
+        "memoryEnvelopeInjectedTurns": 0,
+        "memoryAuditTurns": 0,
+        "attachmentAuditTurns": 5,
+        "attachmentEnabledTurns": 5,
+        "attachmentSelectedCount": 1,
+        "attachmentTotalBytes": 306,
+        "attachmentReserveBytes": 479,
+        "fixtureAttachmentCount": 1,
+        "fixtureAttachmentBytes": 306,
+        "turnLatencyMs": [
+          80.845,
+          84.325,
+          82.665,
+          113.559,
+          113.962
+        ],
+        "toolCalls": 8,
+        "observationCalls": 2,
+        "repeatedToolCalls": 3,
+        "repeatedObservationCalls": 1,
+        "repeatedCallsTotal": 4,
+        "modelCalls": 5,
+        "extraModelCalls": 0,
+        "userCorrectionTurns": 1,
+        "definitionCorrectionTurns": 1,
+        "failedTurns": 2,
+        "correctionOrFailedTurns": 2,
+        "assistantStatuses": [
+          "complete",
+          "complete",
+          "complete",
+          "complete",
+          "complete"
+        ]
+      },
+      "auto": {
+        "mode": "auto",
+        "env": {
+          "OPENDIRECTOR_MEMORY": "auto",
+          "OPENDIRECTOR_IMAGE_ATTACHMENTS": "on"
+        },
+        "turns": [
+          {
+            "turnId": "12a36d7d-a522-5cdd-879f-bc0331ef4f39",
+            "prompt": "Plan the storyboard using the saved image preference.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Using the remembered image model Model X.",
+            "inputBytes": 196,
+            "inputMessagesBytes": 236,
+            "outputBytes": 41,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 141,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 106.896,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "2fb79167-567e-5ab5-9943-34ab4d746e22",
+            "prompt": "Confirm the image model for the next shot.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Confirmed Model X from memory.",
+            "inputBytes": 185,
+            "inputMessagesBytes": 390,
+            "outputBytes": 30,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 141,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 100.486,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "da63730d-1b84-5ec5-9405-e27993426289",
+            "prompt": "That is wrong; use the saved image model for the final render.",
+            "correction": true,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Corrected using Model X from memory.",
+            "inputBytes": 205,
+            "inputMessagesBytes": 553,
+            "outputBytes": 36,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 141,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 107.428,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "5522b49a-6cae-51ac-9b85-c37019666b55",
+            "prompt": "Summarize what the saved preference contributed.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Final summary: Model X applied from memory.",
+            "inputBytes": 191,
+            "inputMessagesBytes": 708,
+            "outputBytes": 43,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 141,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 0,
+            "attachmentTotalBytes": 0,
+            "attachmentReserveBytes": 0,
+            "fixtureAttachmentCount": 0,
+            "fixtureAttachmentBytes": 0,
+            "turnLatencyMs": 95.493,
+            "tools": [],
+            "failed": false
+          },
+          {
+            "turnId": "b7661fc4-ebe4-50f5-a9fe-b57aff456341",
+            "prompt": "Attach the referenced shot image and confirm the model.",
+            "correction": false,
+            "replyStatus": "complete",
+            "replyError": null,
+            "replyText": "Image attached and Model X confirmed from memory.",
+            "inputBytes": 1446,
+            "inputMessagesBytes": 2234,
+            "outputBytes": 49,
+            "memoryInjected": true,
+            "memoryContainsPreference": true,
+            "memoryAuditPresent": true,
+            "memoryEnvelopeBytes": 421,
+            "memoryEnvelopeInjected": true,
+            "attachmentAuditPresent": true,
+            "attachmentEnabled": true,
+            "attachmentReason": "image_input_ready",
+            "attachmentSelectedCount": 1,
+            "attachmentTotalBytes": 306,
+            "attachmentReserveBytes": 479,
+            "fixtureAttachmentCount": 1,
+            "fixtureAttachmentBytes": 306,
+            "turnLatencyMs": 103.79,
+            "tools": [],
+            "failed": false
+          }
+        ],
+        "samples": {
+          "turns": 5
+        },
+        "inputBytes": 2223,
+        "inputMessagesBytes": 4121,
+        "outputBytes": 199,
+        "memoryEnvelopeBytes": 985,
+        "memoryInjectedTurns": 5,
+        "memoryEnvelopeInjectedTurns": 5,
+        "memoryAuditTurns": 5,
+        "attachmentAuditTurns": 5,
+        "attachmentEnabledTurns": 5,
+        "attachmentSelectedCount": 1,
+        "attachmentTotalBytes": 306,
+        "attachmentReserveBytes": 479,
+        "fixtureAttachmentCount": 1,
+        "fixtureAttachmentBytes": 306,
+        "turnLatencyMs": [
+          106.896,
+          100.486,
+          107.428,
+          95.493,
+          103.79
+        ],
+        "toolCalls": 0,
+        "observationCalls": 0,
+        "repeatedToolCalls": 0,
+        "repeatedObservationCalls": 0,
+        "repeatedCallsTotal": 0,
+        "modelCalls": 5,
+        "extraModelCalls": 0,
+        "userCorrectionTurns": 1,
+        "definitionCorrectionTurns": 1,
+        "failedTurns": 0,
+        "correctionOrFailedTurns": 1,
+        "assistantStatuses": [
+          "complete",
+          "complete",
+          "complete",
+          "complete",
+          "complete"
+        ]
+      }
+    }
+  ],
+  "rawResultPath": "docs/development/agent-memory-m12-e5b4f1f43.json"
+}

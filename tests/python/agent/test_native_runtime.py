@@ -362,8 +362,28 @@ def test_codex_reconnect_does_not_end_turn():
     assert native.text_events('codex', {'type': 'error', 'error': {'codexErrorInfo': 'unauthorized'}}) == []
     assert native.text_events('codex', {'type': 'item.completed', 'item': {
         'type': 'agent_message', 'text': 'Connected'}}) == [{'type': 'delta', 'text': 'Connected'}]
-    with pytest.raises(ProjectError):
+    with pytest.raises(ProjectError) as caught:
         native.text_events('codex', {'type': 'turn.failed'})
+    assert caught.value.code == 'agent_cli_turn_failed'
+
+
+@pytest.mark.parametrize(('error', 'code'), [
+    ({'code': 'invalid_api_key'}, 'agent_cli_login'),
+    ({'code': 'model_not_found'}, 'agent_cli_model'),
+    ({'message': "The 'example' model is not supported when using Codex with a ChatGPT account."},
+     'agent_cli_model'),
+    ({'message': 'Model metadata for the selected model not found. Defaulting to fallback metadata.'},
+     'agent_cli_turn_failed'),
+    ({'message': 'The model parameter is not supported.'}, 'agent_cli_turn_failed'),
+    ({'message': 'Invalid configuration: unexpected field'}, 'agent_cli_configuration'),
+    ({'message': 'Unable to reach the service. Check your login, model or config.toml.'}, 'agent_cli_turn_failed'),
+    ({'code': [], 'message': {'login': 'failed'}}, 'agent_cli_turn_failed'),
+])
+def test_codex_requires_terminal_evidence_for_specific_guidance(error, code):
+    assert native.text_events('codex', {'type': 'error', **error}) == []
+    with pytest.raises(ProjectError) as caught:
+        native.text_events('codex', {'type': 'turn.failed', 'error': error})
+    assert caught.value.code == code
 
 
 def test_an_event_matches_its_runtime_contract():
@@ -432,7 +452,11 @@ def test_failed_turn_does_not_save_native_session(tmp_path, monkeypatch, runtime
             assert error.value.code == 'pi_context_limit'
         else:
             assert deltas == ['partial']
-            assert '运行失败' in str(error.value)
+            if runtime == 'codex':
+                assert error.value.code == 'agent_cli_turn_failed'
+                assert '未能完成本轮对话' in str(error.value)
+            else:
+                assert '运行失败' in str(error.value)
 
     asyncio.run(consume())
     assert not (run.native_session_path() / 'session.json').exists()
@@ -1245,7 +1269,7 @@ sys.stdin.read()
 print(json.dumps({'type': 'log', 'level': 'error', 'message': 'provider unavailable'}), flush=True)
 '''
 
-def broken_cli_turn(tmp_path, monkeypatch, script, runtime='opencode', runtime_model='test-model'):
+def broken_cli_turn(tmp_path, monkeypatch, script, runtime='opencode', runtime_model='test-model', language='zh-CN'):
     local = LocalProjects(tmp_path)
     source = tmp_path / 'broken_cli.py'
     source.write_text(script)
@@ -1255,10 +1279,67 @@ def broken_cli_turn(tmp_path, monkeypatch, script, runtime='opencode', runtime_m
     with TestClient(create_app(local), headers={'X-OpenDirector-Request': '1',
             'X-OpenDirector-Session': str(uuid4())}) as client:
         path = project(client)
-        response = client.post(path + '/assistant/turns', json={'id': str(uuid4()),
+        response = client.post(path + '/assistant/turns', headers={'Accept-Language': language}, json={'id': str(uuid4()),
             'runtime': runtime, 'runtimeModel': runtime_model, 'text': 'hello'})
         events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
         return path, client, events
+
+
+@pytest.mark.parametrize(('message', 'expected', 'language', 'text'), [
+    ('unexpected status 401 Unauthorized: Incorrect API key provided: test-secret',
+     'agent_cli_login', 'zh-CN', 'codex login status'),
+    ('The model `test-secret` does not exist or you do not have access to it.',
+     'agent_cli_model', 'en-US', 'another model'),
+    ('unexpected status 503 Service Unavailable, url: https://example.invalid/?key=test-secret',
+     'agent_cli_turn_failed', 'en-US', 'trace'),
+])
+def test_codex_failed_turn_receipt_and_trace(tmp_path, monkeypatch, message, expected, language, text):
+    script = f"""import json, sys
+sys.stdin.read()
+print(json.dumps({{'type': 'item.completed', 'item': {{'type': 'error', 'id': 'item_0',
+                  'message': {message!r}, 'details': {{'token': 'test-secret'}}}}}}))
+print(json.dumps({{'type': 'error', 'message': {message!r}}}))
+print(json.dumps({{'type': 'turn.failed', 'error': {{'message': {message!r}}}}}))
+sys.exit(1)
+"""
+    path, client, events = broken_cli_turn(tmp_path, monkeypatch, script, runtime='codex', language=language)
+    end = events[-1]
+    reply = end['conversation']['messages'][-1]
+    assert (reply['runtime'], reply['status'], reply['errorCode']) == ('codex', 'interrupted', expected)
+    assert text in reply['error'] == end['error']
+    assert client.get(path + '/assistant', headers={'Accept-Language': language}).json()['messages'][-1] == reply
+    other = 'zh-CN' if language == 'en-US' else 'en-US'
+    translated = client.get(path + '/assistant', headers={'Accept-Language': other}).json()['messages'][-1]
+    assert translated['error'] and translated['error'] != reply['error']
+    assert translated == {**reply, 'error': translated['error']}
+    trace = client.get(path + '/assistant/traces/' + end['turnId'] + '/codex').text
+    assert 'turn.failed' in trace
+    assert json.loads(trace.splitlines()[0])['native']['item']['id'] == 'item_0'
+    assert ('HTTP 503' if expected == 'agent_cli_turn_failed' else expected) in trace
+    assert 'test-secret' not in trace + json.dumps(events)
+
+
+@pytest.mark.parametrize(('failure', 'expected'), [
+    ('Error loading config.toml:\nconfig.toml:1:3: invalid key', 'agent_cli_configuration'),
+    ('Unexpected exit while contacting the service', 'agent_cli_exit'),
+])
+def test_codex_startup_error_uses_private_diagnostics(tmp_path, monkeypatch, failure, expected):
+    script = f"""import sys
+sys.stdin.read()
+print({failure!r}, file=sys.stderr)
+print("api_key = test-secret", file=sys.stderr)
+sys.exit(1)
+"""
+    path, client, events = broken_cli_turn(tmp_path, monkeypatch, script, runtime='codex', language='en-US')
+    end = events[-1]
+    reply = end['conversation']['messages'][-1]
+    assert reply['errorCode'] == expected
+    assert ('codex login status' if expected == 'agent_cli_configuration' else 'exited') in reply['error']
+    trace = client.get(path + '/assistant/traces/' + end['turnId'] + '/codex').text
+    assert json.loads(trace)['native']['exitCode'] == 1
+    if expected == 'agent_cli_configuration':
+        assert 'config.toml:1:3' in trace
+    assert 'test-secret' not in trace + json.dumps(events)
 
 
 def test_a_cli_that_exits_stores_its_own_reason(tmp_path, monkeypatch):

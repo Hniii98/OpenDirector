@@ -1,4 +1,5 @@
 import { availabilityBlocker } from "../../backend/availability.ts";
+import { codexFailure } from "./assistantFailure";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { assistantModelSelection, mediaPreference, rememberAgentSelection, rememberMediaSelection, restoreAgentSelection, separateApiModelSelection } from "./agentPreferences";
 import { creationClient } from "../../backend/creationClient";
@@ -747,7 +748,8 @@ export function useAssistantChat(
             const messages = event.conversation?.messages;
             // The reply can finish before the next draft reaches autosave.
             if (messages) setValue((previous) => ({ ...previous, messages }));
-            if (event.error && !messages?.at(-1)?.errorWorkspace && messages?.at(-1)?.errorCode !== "agent_cli_cleanup_failed") {
+            const reply = messages?.at(-1);
+            if (event.error && !reply?.errorWorkspace && reply?.errorCode !== "agent_cli_cleanup_failed" && !codexFailure(reply)) {
               setError(displayError(event.error));
             }
           }

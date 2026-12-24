@@ -272,6 +272,13 @@
       "note": "Needs --assistant-fixture services. Chat DOCX selection/drop upload, filename/removal, same-name distinct versions, exact turn-reference reading, server-side corrupt/nested override rejection with no leftover chip/asset, UTF-16 reading, legacy CP437 extra-entry reading and unchanged canvas/timeline/jobs."
     },
     {
+      "file": "agent/codex_failure_guidance.mjs",
+      "fixture": true,
+      "previewSafe": true,
+      "lanes": ["extendedFixture", "production"],
+      "note": "First-run Codex readiness and failed chat turns. Uses --assistant-fixture with simulated CLI events, checks persisted errors, model changes and retry boundaries."
+    },
+    {
       "file": "agent/assistant_sessions.mjs",
       "scenario": "assistant_sessions",
       "fixture": true,

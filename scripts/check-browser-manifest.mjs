@@ -93,6 +93,7 @@ const welcomeExempt = new Set([
   "assistant_wait_outcome.mjs",
   "bilingual_defaults.mjs",
   "canvas_clipboard_order.mjs",
+  "codex_failure_guidance.mjs",
   "first_run.mjs",
   "first_run_image_reference.mjs",
   "first_run_harness_without_model.mjs",
