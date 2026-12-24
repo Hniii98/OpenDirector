@@ -140,6 +140,7 @@ class CanvasArchives:
             if set(items) != set(sources):
                 raise invalid()
             snapshot = self.projects.snapshot(pid)
+            assets_by_id = {asset.id: asset for asset in snapshot.assets}
             planned = {}
             with archive_errors():
                 for name, item in items.items():
@@ -155,9 +156,8 @@ class CanvasArchives:
                             raise invalid()
                         if set(value) == {'assetId'}:
                             aid = UUID(str(value['assetId']))
-                            stream, asset = self.assets.open_media(pid, aid, snapshot=snapshot, purpose='copy')
-                            stream.close()
-                            if (asset.metadata.size, asset.fingerprint) != (size, 'sha256:' + digest):
+                            asset = assets_by_id.get(aid)
+                            if asset is None or (asset.metadata.size, asset.fingerprint) != (size, 'sha256:' + digest):
                                 raise invalid()
                             plan.append(aid)
                         elif set(value) == {'inline'}:

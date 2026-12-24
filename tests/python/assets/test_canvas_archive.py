@@ -1,6 +1,7 @@
 """Portable .canvas archives use actual dependencies and independent upload identities."""
 import json
 from threading import Event
+import time
 from uuid import UUID, uuid4
 import zipfile
 
@@ -202,6 +203,28 @@ def test_unpack_cancel_and_close_prevent_staging_resurrection(archive, monkeypat
     assert not list(archives.projects.state_dir.glob('canvas-import-*'))
 
 
+def wait_until(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError('timed out waiting for condition')
+        time.sleep(0.01)
+
+
+def test_export_opens_each_asset_once(archive, monkeypatch):
+    archives, args, _, _, _ = archive
+    real_open = archives.assets.open_media
+    opened = []
+
+    def spy_open(pid, asset_id, **kwargs):
+        opened.append(asset_id)
+        return real_open(pid, asset_id, **kwargs)
+
+    monkeypatch.setattr(archives.assets, 'open_media', spy_open)
+    archives.export(*args)
+    assert len(opened) == 1
+
+
 def test_close_drains_inflight_unpack_and_blocks_new_operations(archive, monkeypatch):
     import threading
     from opendirector.infrastructure import canvas_archive
@@ -233,6 +256,10 @@ def test_close_drains_inflight_unpack_and_blocks_new_operations(archive, monkeyp
     assert entered.wait(5)
     closer = threading.Thread(target=archives.close)
     closer.start()
+    def close_cancelled():
+        with archives.lock:
+            return archives.closed and all(ev.is_set() for _, ev in archives.inflight.values())
+    wait_until(close_cancelled)
     proceed.set()
     worker.join(5)
     closer.join(5)
@@ -281,8 +308,13 @@ def test_stage_copy_is_interruptible_by_release(archive, monkeypatch):
     worker = threading.Thread(target=run_stage)
     worker.start()
     assert entered.wait(5)
+    staged_task = archives.staged[session, operation]
     releaser = threading.Thread(target=archives.release, args=(session,))
     releaser.start()
+    def release_cancelled():
+        with archives.lock:
+            return staged_task.cancel.is_set() and (session, operation) not in archives.staged
+    wait_until(release_cancelled)
     proceed.set()
     worker.join(5)
     releaser.join(5)
