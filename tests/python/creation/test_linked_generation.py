@@ -647,7 +647,7 @@ def test_f5_restart_does_not_reauthorize_already_accepted_pipeline_job(project, 
         await restarted.start()
         await restarted_pipelines.start()
         try:
-            async def fake_wait(_pid, _jid, *, recover_only=False):
+            async def fake_wait(_pid, _jid, *, recover_only=False, explicit_recover=False):
                 return restarted.get_job(pid, job.id)
 
             restarted_pipelines._wait_job = fake_wait
@@ -659,3 +659,47 @@ def test_f5_restart_does_not_reauthorize_already_accepted_pipeline_job(project, 
 
     asyncio.run(resume())
     assert not restarted.media_inputs.authorizations
+
+
+def test_f6_pipeline_retry_recovers_after_pre_submit_dispatch_failure(project, tmp_path, monkeypatch):
+    import asyncio
+    from test_pipeline import _make_text_node, _make_runtime, _wait_pipeline, StubProvider
+
+    store, pid, session = project
+    store.media_bindings = MediaBindings(store, tmp_path / 'profile')
+
+    async def run():
+        provider = StubProvider()
+        generation, pipelines, config = _make_runtime(project, provider)
+        await generation.start()
+        await pipelines.start()
+        try:
+            node, _ = _make_text_node(project, config, 'dispatch-retry')
+            original_recover = generation.recover
+
+            async def fail_once(*_args, **_kwargs):
+                raise OSError('dispatch unavailable')
+
+            with monkeypatch.context() as patch:
+                patch.setattr(generation, 'recover', fail_once)
+                start = parse_command(dict(type='pipeline.start', projectId=pid, commandId=uuid4(),
+                    payload=dict(scope=dict(kind='selection', itemIds=[node.id]), cachePolicy='force_all')))
+                await generation.execute(start, session=session)
+                failed = await _wait_pipeline(pipelines, pid, start.commandId)
+            assert failed['status'] == 'failed'
+            job, = store.snapshot(pid).jobs
+            assert job.status == 'interrupted' and job.resumeAllowed
+            assert job.errorDetails is not None and job.errorDetails.stage == 'prepare'
+            generation.recover = original_recover
+            retry = parse_command(dict(type='pipeline.retry', projectId=pid, commandId=uuid4(),
+                                       payload=dict(executionId=start.commandId)))
+            await generation.execute(retry, session=session)
+            recovered = await _wait_pipeline(pipelines, pid, start.commandId)
+            assert recovered['status'] == 'succeeded'
+            assert len(store.snapshot(pid).jobs) == 1
+            assert len(provider.calls) == 1
+        finally:
+            await pipelines.close()
+            await generation.close()
+
+    asyncio.run(run())

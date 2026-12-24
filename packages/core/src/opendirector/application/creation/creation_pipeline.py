@@ -607,11 +607,16 @@ class PipelineExecutor:
                 step['status'] = 'succeeded' if job.status == 'succeeded' else 'pending'
                 step['assetId'] = str(job.asset.assetId) if job.asset else None
                 step['issue'] = None
+                if self.generation._dispatch_requires_explicit_recovery(job):
+                    step['explicitRecover'] = True
+                else:
+                    step.pop('explicitRecover', None)
 
-    async def _wait_job(self, project_id: UUID, job_id: str, *, recover_only=False):
+    async def _wait_job(self, project_id: UUID, job_id: str, *, recover_only=False, explicit_recover=False):
         job = await asyncio.to_thread(self.generation.get_job, project_id, job_id)
         if job and (job.status in {'queued', 'running'} or job.status in {'interrupted', 'failed'} and job.resumeAllowed):
-            await self.generation.recover(str(project_id), str(job_id), explicit=recover_only, allow_submit=not recover_only)
+            await self.generation.recover(
+                str(project_id), str(job_id), explicit=recover_only or explicit_recover, allow_submit=not recover_only)
         while True:
             job = await asyncio.to_thread(self.generation.get_job, project_id, job_id)
             if job is None:
@@ -766,7 +771,12 @@ class PipelineExecutor:
                             str(self.generation.directory(project_id))) == 'submit'
                         and self.generation.media_inputs.recovery_scope(project_id, step['jobId'])):
                     self.generation.media_inputs.authorize_step(execution_id, parse_command(step['command']), scope)
-            job = await self._wait_job(project_id, step['jobId'], recover_only=step.get('recoverOnly', False))
+            job = await self._wait_job(
+                project_id, step['jobId'],
+                recover_only=step.get('recoverOnly', False),
+                explicit_recover=step.get('explicitRecover', False),
+            )
+            step.pop('explicitRecover', None)
             step['status'] = 'succeeded'
             step['assetId'] = str(job.asset.assetId) if job.asset else None
             if (job.inputSnapshot.model.protocol == HARNESS_PROTOCOL and not job.adopted

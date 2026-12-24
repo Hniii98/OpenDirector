@@ -708,7 +708,7 @@ class CreationGeneration(GenerationRuntime):
             token = _INPUTS.set(latest)
             if mode == 'submit':
                 try:
-                    helper = self._helper_for_job(latest)
+                    helper = self._helper_for_job(latest, task)
                     context = self.media_inputs.execution(latest, config, helper=helper)
                     context.__enter__()
                 except ProjectError as error:
@@ -859,8 +859,10 @@ class CreationGeneration(GenerationRuntime):
             return self._score_model()
         return None
 
-    def _helper_for_job(self, job):
-        score = (self.task(job).get('parameters') or {}).get('score_model')
+    def _helper_for_job(self, job, task=None):
+        if self.media_inputs.recovery_scope(job.projectId, job.id) is None:
+            return None
+        score = ((task if task is not None else self.task(job)).get('parameters') or {}).get('score_model')
         if not score:
             return None
         live = next((item for item in self.configs.list() if item.get('id') == score.get('id')), None)
@@ -1438,7 +1440,7 @@ class CreationGeneration(GenerationRuntime):
                         self.disclosure(command) or self.media_inputs.requires_freeze(original)):
                     task = self.task(original)
                     config = self.configs.resolve(task['modelConfigId'], 'agent' if task['kind'] == 'text' else task['kind'], require_running=True)
-                    self.media_inputs.validate_execution(original, config, helper=self._helper_for_job(original))
+                    self.media_inputs.validate_execution(original, config, helper=self._helper_for_job(original, task))
         receipt = await asyncio.to_thread(self.projects.commit, command, control, session=session, source=source)
         if receipt.status != 'rejected':
             if command.type == 'job.cancel':
@@ -1823,7 +1825,7 @@ class CreationGeneration(GenerationRuntime):
             launch_mode = 'submit-explicit' if explicit else 'submit-queued' if queued_only else mode
             try:
                 await asyncio.to_thread(
-                    lambda: self.media_inputs.validate_execution(job, config, helper=self._helper_for_job(job)))
+                    lambda: self.media_inputs.validate_execution(job, config, helper=self._helper_for_job(job, task)))
             except ProjectError as error:
                 if explicit:
                     raise
