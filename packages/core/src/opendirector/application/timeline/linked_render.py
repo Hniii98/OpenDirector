@@ -126,10 +126,13 @@ class TimelineRenders:
         self.active = {}
         self.starting = {}
         self._running = set()
+        self.closed = False
 
     def begin(self, key, editor_id, revision):
         token = object()
         with self.lock:
+            if self.closed:
+                raise stale()
             self.starting[token] = key
         try:
             return self._begin(key, editor_id, revision, token)
@@ -155,7 +158,7 @@ class TimelineRenders:
             originals[asset.id] = (asset, registration)
         new_render = None
         with self.lock:
-            if token not in self.starting:
+            if self.closed or token not in self.starting:
                 raise stale()
             current = self.active.get(key)
             if current:
@@ -285,6 +288,8 @@ class TimelineRenders:
                 task.close()
 
     def close(self):
+        with self.lock:
+            self.closed = True
         self.release()
         with self.lock:
             while self._running:

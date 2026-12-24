@@ -366,3 +366,50 @@ def test_rebegin_same_key_while_prior_worker_unwinding_tracks_both_workers(timel
     assert not renders._running
     assert renders.active_count() == 0
     source.unlink()
+
+
+def test_begin_during_and_after_close_is_rejected(timeline, monkeypatch):
+    from threading import Thread
+    import time
+    from opendirector.infrastructure import linked_bindings
+
+    renders, key, editor_id, _, source = timeline
+    started, proceed = Event(), Event()
+    original = linked_bindings.stream_identity
+
+    def hold(stream, *, check):
+        started.set()
+        assert proceed.wait(10)
+        return original(stream, check=check)
+
+    monkeypatch.setattr(linked_bindings, 'stream_identity', hold)
+    renders.begin(key, editor_id, 1)
+    first = renders._get(key)
+    closer = Thread(target=renders.close, daemon=True)
+    try:
+        assert started.wait(5)
+        closer.start()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with renders.lock:
+                if renders.closed:
+                    break
+            time.sleep(0.01)
+        with renders.lock:
+            assert renders.closed
+        with pytest.raises(ProjectError) as during:
+            renders.begin((key[0], key[1], uuid4()), editor_id, 1)
+        assert during.value.code == 'render_stale'
+        assert not renders.active and not renders.starting
+    finally:
+        proceed.set()
+    with pytest.raises(ProjectError):
+        first.future.result(timeout=5)
+    closer.join(timeout=5)
+    assert not closer.is_alive()
+    with pytest.raises(ProjectError) as after:
+        renders.begin((key[0], key[1], uuid4()), editor_id, 1)
+    assert after.value.code == 'render_stale'
+    assert renders.active_count() == 0
+    assert not renders.active and not renders.starting and not renders._running
+    source.unlink()
