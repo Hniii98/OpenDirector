@@ -343,7 +343,7 @@ class GenerationInputs:
         with self.lock:
             self.authorizations.pop((job.projectId, job.id), None)
 
-    def reconcile(self, snapshots=None, dispatch_claim=None):
+    def reconcile(self, dispatch_claim=None):
         base = gateway().directory(gateway().child(self.projects.state_dir, 'creation-job-inputs'))
         if not base.is_dir():
             return
@@ -369,18 +369,15 @@ class GenerationInputs:
                     except Timeout:
                         continue
                     claims.callback(job_claim.release)
-                if snapshots is not None and project_id in snapshots:
-                    snapshot = snapshots[project_id]
-                else:
-                    try:
-                        snapshot = self.projects.snapshot(project_id)
-                    except ProjectError as error:
-                        if error.status == 404:
-                            snapshot = None
-                        else:
-                            continue
-                    except OSError:
+                try:
+                    snapshot = self.projects.snapshot(project_id)
+                except ProjectError as error:
+                    if error.status == 404:
+                        snapshot = None
+                    else:
                         continue
+                except OSError:
+                    continue
                 job = None if snapshot is None else next((j for j in snapshot.jobs if j.id == job_id), None)
                 terminal = job is not None and (
                     job.status == 'succeeded'

@@ -834,3 +834,41 @@ def test_startup_reconcile_cleans_orphan_and_terminal_freezes_preserving_live_an
         assert live_folder.is_dir()
     finally:
         live_lock.release()
+
+
+def test_startup_reconcile_preserves_job_committed_after_startup_begins(project, generation_input, monkeypatch):
+    import asyncio
+    from uuid import uuid5
+    from opendirector.application.creation import linked_generation
+
+    store, pid, session = project
+    runner, cmd, _, asset = generation_input
+    runner.media_inputs.confirm(session, cmd, runner.media_scope(cmd))
+    job_id = uuid5(cmd.commandId, 'job')
+    folder = runner.media_inputs._folder(pid, job_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / str(asset.id)).write_bytes(b'partial')
+
+    real_file_lock = linked_generation.FileLock
+    committed = False
+
+    def racing_file_lock(lock_path, *args, **kwargs):
+        nonlocal committed
+        if not committed and str(lock_path).endswith(folder.name + '.lock'):
+            committed = True
+            assert runner.prepare(cmd, session=session).status == 'accepted'
+        return real_file_lock(lock_path, *args, **kwargs)
+
+    monkeypatch.setattr(linked_generation, 'FileLock', racing_file_lock)
+    restarted = CreationGeneration(store, runner.configs, Provider())
+
+    async def run():
+        await restarted.start()
+        await restarted.close()
+
+    asyncio.run(run())
+    assert committed
+    assert restarted.get_job(pid, job_id) is not None
+    assert folder.is_dir()
+    assert (folder / 'inputs.json').is_file()
+    assert (folder / str(asset.id)).is_file()

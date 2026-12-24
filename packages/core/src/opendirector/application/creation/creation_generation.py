@@ -12,7 +12,7 @@ import hmac
 import logging
 import re
 import secrets
-from uuid import UUID, uuid4, uuid5
+from uuid import uuid4, uuid5
 
 from filelock import FileLock, Timeout
 
@@ -1888,11 +1888,9 @@ class CreationGeneration(GenerationRuntime):
         self.cancelled.discard(job_id)
 
     async def start(self, *, workshop=None):
-        projects = self.projects.list_projects()['projects']
-        snapshots = {UUID(str(project['id'])): self.projects.snapshot(project['id']) for project in projects}
-        await asyncio.to_thread(self.media_inputs.reconcile, snapshots, self._dispatch_claim)
-        for project in projects:
-            snapshot = snapshots[UUID(str(project['id']))]
+        await asyncio.to_thread(self.media_inputs.reconcile, self._dispatch_claim)
+        for project in self.projects.list_projects()['projects']:
+            snapshot = self.projects.snapshot(project['id'])
             if workshop and snapshot.editorDocuments:
                 await asyncio.to_thread(workshop.recover_interrupted_runs, snapshot.editorDocuments)
             for job in snapshot.jobs:
