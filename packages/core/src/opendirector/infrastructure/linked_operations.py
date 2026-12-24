@@ -57,7 +57,7 @@ class LinkedOperations:
         if row is None:
             return None
         if row['receipt'] is None:
-            return dict(operationId=operation_id, status='unknown', errorCode=None, receipt=None)
+            return dict(operationId=operation_id, assetId=None, status='unknown', errorCode=None, receipt=None)
         receipt = json.loads(row['receipt'])
         return dict(
             operationId=operation_id,
@@ -129,7 +129,7 @@ class LinkedOperations:
     def _matched(self, asset, path, folder, preferred, check):
         candidates = self._folder_candidates(path, preferred.name if preferred else asset.name,
                                              preferred, check) if folder else (path,)
-        match = error = None
+        match = matched_stream = matched_sig = verified = error = None
         with ExitStack() as retained:
             for candidate in candidates:
                 check()
@@ -150,13 +150,15 @@ class LinkedOperations:
                     if match:
                         raise ProjectError('找到多个匹配原件，请单独选择文件。', 409, code='source_ambiguous')
                     retained.enter_context(attempt.pop_all())
-                    match = candidate
+                    match, matched_stream, matched_sig = candidate, stream, signature
                     verified = json.dumps(signature) if signature[1] else None
                     if preferred and path / preferred == candidate:
                         break
             if not match:
                 raise error or ProjectError('未找到原件。', 409, code='source_offline')
-            yield match, verified
+            if file_signature(matched_stream) != matched_sig:
+                raise ProjectError('文件内容与原件不一致。', 409, code='content_changed')
+            yield match, verified, matched_stream, matched_sig
 
     def relink(self, pid: UUID, aid: UUID, command_id: UUID, version, operation_id: UUID, session, candidate,
                *, check=lambda: None, folder=False, preferred=None):
@@ -170,9 +172,11 @@ class LinkedOperations:
             with self.projects._publication_lock(pid):
                 asset, _, _ = self._resolve(pid, aid, command_id, version, session)
             check()
-            with self._matched(asset, candidate, folder, preferred, check) as (candidate, verified):
+            with self._matched(asset, candidate, folder, preferred, check) as (candidate, verified, stream, signature):
                 with self.projects._publication_lock(pid):
                     check()
+                    if file_signature(stream) != signature or not self._same_signature(candidate, signature):
+                        raise ProjectError('文件内容与原件不一致。', 409, code='content_changed')
                     current, _, _ = self._resolve(pid, aid, command_id, version, session)
                     if current.fingerprint != asset.fingerprint:
                         raise _conflict()

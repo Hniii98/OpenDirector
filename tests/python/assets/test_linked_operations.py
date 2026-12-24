@@ -457,3 +457,65 @@ def test_consolidation_cleanup_preserves_replaced_staging_file(published, monkey
         assert replaced and replaced[0].read_bytes() == b'must survive'
     assert side.exists() and not (side.parent / asset.path).exists()
     assert source.exists()
+
+
+def test_relink_rejects_candidate_changed_before_publication_lock(published, monkeypatch):
+    service, _, asset, source, _ = published
+    operations, args = params(published)
+    moved = source.with_name('moved-relink.png')
+    moved.write_bytes(source.read_bytes())
+    original_lock = service.projects._publication_lock
+    calls = 0
+
+    if os.name == 'nt':
+        blocked = []
+
+        def tamper_or_mismatch(project_id):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                try:
+                    moved.write_bytes(b'!' * moved.stat().st_size)
+                except PermissionError:
+                    blocked.append(True)
+            return original_lock(project_id)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service.projects, '_publication_lock', tamper_or_mismatch)
+            receipt = operations.relink(*args, moved)
+        assert blocked == [True]
+        assert receipt['bindingVersion'] == 2
+        assert operations.bindings.binding(*args[:2]).path == moved
+
+        second_op = (*args[:3], 2, uuid4(), args[-1])
+        calls = 0
+        with monkeypatch.context() as patch:
+            patch.setattr(operations, '_same_signature', lambda *a, **kw: False)
+            with pytest.raises(ProjectError) as error:
+                operations.relink(*second_op, moved)
+        assert error.value.code == 'content_changed'
+        assert operations.bindings.binding(*args[:2]).binding_version == 2
+        return
+
+    def tamper_before_lock(project_id):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            before = moved.stat()
+            moved.write_bytes(b'!' * before.st_size)
+            os.utime(moved, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return original_lock(project_id)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service.projects, '_publication_lock', tamper_before_lock)
+        with pytest.raises(ProjectError) as error:
+            operations.relink(*args, moved)
+    assert error.value.code == 'content_changed'
+    assert operations.bindings.binding(*args[:2]).path == source
+    assert operations.bindings.binding(*args[:2]).binding_version == 1
+    with operations.bindings._db() as db:
+        row = db.execute(
+            'SELECT receipt FROM linked_media_operations WHERE repository_key=? AND project_id=? AND operation_id=?',
+            (operations.bindings.repository, str(args[0]), str(args[4])),
+        ).fetchone()
+    assert row is not None and row['receipt'] is None
