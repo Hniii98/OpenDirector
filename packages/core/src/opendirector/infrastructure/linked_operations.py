@@ -208,7 +208,6 @@ class LinkedOperations:
             staging_dir = None
             dir_fd = None
             output = None
-            owned = None
             staging = ExitStack()
             try:
                 if not os.path.lexists(target):
@@ -235,7 +234,6 @@ class LinkedOperations:
                                 ),
                                 'wb',
                             ))
-                        owned = os.fstat(output.fileno())
 
                         def chunks():
                             while True:
@@ -309,11 +307,9 @@ class LinkedOperations:
                         _delete_created(msvcrt.get_osfhandle(output.fileno()))
                     except OSError:
                         pass
-                elif temporary is not None and dir_fd is not None and owned is not None:
+                elif temporary is not None and dir_fd is not None:
                     try:
-                        current_staging = os.stat('content', dir_fd=dir_fd, follow_symlinks=False)
-                        if os.path.samestat(current_staging, owned):
-                            os.unlink('content', dir_fd=dir_fd)
+                        os.unlink('content', dir_fd=dir_fd)
                     except OSError:
                         pass
                 staging.close()

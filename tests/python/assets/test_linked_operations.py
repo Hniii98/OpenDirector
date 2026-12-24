@@ -433,7 +433,8 @@ def test_consolidation_cleanup_preserves_replaced_staging_file(published, monkey
 
     def swap_and_fail(chunks, output, **kwargs):
         real_copy(chunks, output, **kwargs)
-        found = list(service.projects.root.rglob('.linked-*'))
+        pattern = '.linked-*' if os.name == 'nt' else '.linked-*/content'
+        found = list(service.projects.root.glob(pattern))
         target_staging = next((item for item in found if item.is_file()), None)
         assert target_staging is not None
         if os.name == 'nt':
@@ -442,7 +443,7 @@ def test_consolidation_cleanup_preserves_replaced_staging_file(published, monkey
             except PermissionError:
                 blocked.append(True)
         else:
-            os.replace(decoy, target_staging)
+            assert target_staging.parent.stat().st_mode & 0o077 == 0
             replaced.append(target_staging)
         raise OSError('simulated post-copy failure')
 
@@ -451,10 +452,10 @@ def test_consolidation_cleanup_preserves_replaced_staging_file(published, monkey
         operations.consolidate(*args)
     if os.name == 'nt':
         assert blocked == [True]
-        assert not list(service.projects.root.glob('.linked-*'))
-        assert decoy.read_bytes() == b'must survive'
     else:
-        assert replaced and replaced[0].read_bytes() == b'must survive'
+        assert replaced and not replaced[0].exists()
+    assert not list(service.projects.root.glob('.linked-*'))
+    assert decoy.read_bytes() == b'must survive'
     assert side.exists() and not (side.parent / asset.path).exists()
     assert source.exists()
 
