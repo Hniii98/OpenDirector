@@ -2,13 +2,12 @@
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 import os
-from threading import Event, Lock
+from threading import Condition, Event, Lock
 from typing import Callable, ContextManager
 from uuid import UUID
 
 from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.domain.projects import ProjectError
-from opendirector.ports.files import stream_identity
 from .creation_timeline import timeline_source_refs
 
 
@@ -90,17 +89,16 @@ class Render:
         with ExitStack() as stack, self.read_lease() as check_lease:
             for aid, (asset, command_id) in self.originals.items():
                 self.check()
-                stream = stack.enter_context(bindings.open_media(asset, command_id, purpose='render'))
                 start = self.progress
 
-                def progress():
+                def progress(offset, *, base=start):
                     self.check()
                     check_lease()
-                    self.progress = start + stream.tell()
+                    self.progress = base + offset
 
-                if stream_identity(stream, check=progress) != (asset.fingerprint, asset.metadata.size):
-                    bindings.invalidate(asset, stream)
-                    raise ProjectError('原件内容已变化，请确认替换。', 409, code='content_changed')
+                stream = stack.enter_context(
+                    bindings.open_media(asset, command_id, purpose='render', check=progress))
+                self.progress = start + asset.metadata.size
                 self.evidence[aid] = (asset, command_id, stream.binding_version)
                 streams[aid] = stream
             with self.lock:
@@ -123,8 +121,10 @@ class TimelineRenders:
     def __init__(self, projects):
         self.projects = projects
         self.lock = Lock()
+        self.idle = Condition(self.lock)
         self.active = {}
         self.starting = {}
+        self._running = set()
 
     def begin(self, key, editor_id, revision):
         token = object()
@@ -172,7 +172,22 @@ class TimelineRenders:
 
                 current = Render(editor_id, revision, refs, originals, {a.id for a in snapshot.assets}, read_lease)
                 bindings = self.projects.media_bindings
-                current.future = bindings.verifiers.submit(current.verify, bindings)
+                self._running.add(key)
+
+                def run_verify(task=current, target=bindings, render_key=key):
+                    try:
+                        task.verify(target)
+                    finally:
+                        with self.lock:
+                            self._running.discard(render_key)
+                            self.idle.notify_all()
+
+                try:
+                    current.future = bindings.verifiers.submit(run_verify)
+                except BaseException:
+                    self._running.discard(key)
+                    self.idle.notify_all()
+                    raise
                 self.active[key] = current
         return self.status(key)
 
@@ -251,7 +266,9 @@ class TimelineRenders:
 
     def active_count(self):
         with self.lock:
-            return len(self.starting) + len(self.active)
+            pending = sum(1 for k, t in self.active.items()
+                          if not t.finished and not t.cancelled.is_set() and k not in self._running)
+            return len(self.starting) + len(self._running) + pending
 
     def release(self, session=None, *, key=None):
         with self.lock:
@@ -265,3 +282,9 @@ class TimelineRenders:
             task.future.cancel()
             with task.lock:
                 task.close()
+
+    def close(self):
+        self.release()
+        with self.lock:
+            while self._running:
+                self.idle.wait()

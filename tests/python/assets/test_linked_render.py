@@ -1,6 +1,7 @@
 """The client can read only the objects verified for this render."""
 import os
 import subprocess
+from threading import Event
 from uuid import uuid4
 
 import pytest
@@ -11,15 +12,18 @@ from opendirector.application.media_tools.creation_tool_assets import CreationTo
 from opendirector.domain.creation.assets import AssetProvenance
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.projects import ProjectError
+from opendirector.infrastructure.linked_bindings import MediaBindings
 from test_linked_reads import published
 from test_linked_registration import command, linked
 
 
-pytestmark = [pytest.mark.cpu, pytest.mark.skipif(os.name != 'nt', reason='Deny-write handle required')]
+pytestmark = pytest.mark.cpu
 
 
 @pytest.fixture
-def timeline(published):
+def timeline(published, monkeypatch):
+    if os.name != 'nt':
+        monkeypatch.setattr(MediaBindings, '_is_pinned_drive', staticmethod(lambda _path: True))
     service, session, asset, source, _ = published
     store, pid = service.projects, asset.projectId
     document = dict(id=uuid4(), projectId=pid, kind='timeline', data=dict(width=64, height=64, fps=24,
@@ -59,8 +63,9 @@ def test_pinned_ranges_and_revocation(timeline):
     renders, key, editor_id, asset, source = timeline
     data = source.read_bytes()
     assert start(renders, key, editor_id) == dict(status='ready', sizes={str(asset.id): len(data)})
-    with pytest.raises(PermissionError):
-        source.write_bytes(b'blocked')
+    if os.name == 'nt':
+        with pytest.raises(PermissionError):
+            source.write_bytes(b'blocked')
     a, _ = renders.reader(key, asset.id)
     b, _ = renders.reader(key, asset.id)
     b.seek(len(data) - 3)
@@ -86,12 +91,16 @@ def test_cancel_closes_handles_even_after_verification(timeline):
         renders.reader(key, asset.id)
 
 
-def test_publish_requires_e2_and_registered_output_then_replays(timeline):
+def test_publish_requires_e2_reads_pinned_input_and_replays(timeline):
     renders, key, editor_id, asset, source = timeline
     store = renders.projects
     pid, session, operation = key
+    original = source.read_bytes()
     start(renders, key, editor_id)
+    reader, _ = renders.reader(key, asset.id)
+    assert reader.read(len(original)) == original
     renders.finish(key)
+    assert renders.active_count() == 0
     with pytest.raises(ProjectError):
         renders.reader(key, asset.id)
     data = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=64x64:r=24',
@@ -113,36 +122,87 @@ def test_publish_requires_e2_and_registered_output_then_replays(timeline):
     renders.attach(key, asset_ref(output))
     receipt = store.execute(cmd, session=session, source='agent')
     assert receipt.status == 'applied', receipt
+    assert key not in renders.active
+    assert renders.active_count() == 0
     source.unlink()
     assert store.execute(cmd, session=session, source='agent') == receipt
     assert tools.assets.get(pid, output.id).provenance.sources == (asset_ref(asset),)
 
 
-def test_cancel_during_verification_only_closes_worker_owned_handles_on_exit(timeline, monkeypatch):
-    from threading import Event
-    from opendirector.application.timeline import linked_render
+def test_publish_without_render_record_fails_closed_for_linked_timeline(timeline):
+    renders, key, editor_id, asset, source = timeline
+    store = renders.projects
+    pid, session, _ = key
+    data = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=64x64:r=24',
+        '-t', '2', '-threads', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+        '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'], check=True, capture_output=True).stdout
+    tools = CreationToolAssets(store)
+    row = tools.import_file(pid, uuid4(), 'out.mp4', data, session, provenance=AssetProvenance(source='upload'))
+    output = tools.assets.get(pid, row['id'])
+    snapshot = store.snapshot(pid)
+    doc, item = snapshot.editorDocuments[0], snapshot.canvasItems[0]
+    versions = [dict(objectType=kind, id=obj.id, revision=obj.revision) for kind, obj in
+                [('canvas_item', item), ('editor_document', doc), ('asset', output)]]
+    cmd = parse_command(dict(commandId=uuid4(), projectId=pid, type='timeline.publishRender',
+                             expectedVersions=versions,
+                             payload=dict(itemId=item.id, editorId=doc.id, asset=asset_ref(output),
+                                          outputId=uuid4(), title='Unverified')))
+    with pytest.raises(ProjectError) as error:
+        store.execute(cmd, session=session, source='agent')
+    assert error.value.code == 'render_stale'
+
+
+def test_single_pass_verification_reports_progress_and_cancels_cleanly(timeline, monkeypatch):
+    from opendirector.infrastructure import linked_bindings
 
     renders, key, editor_id, asset, source = timeline
     started, proceed = Event(), Event()
-    original = linked_render.stream_identity
+    original = linked_bindings.stream_identity
+    calls = []
 
     def hold(stream, *, check):
+        calls.append(1)
+        check()
         started.set()
         assert proceed.wait(10)
         return original(stream, check=check)
 
-    monkeypatch.setattr(linked_render, 'stream_identity', hold)
+    monkeypatch.setattr(linked_bindings, 'stream_identity', hold)
     renders.begin(key, editor_id, 1)
     task = renders._get(key)
     try:
         assert started.wait(5)
+        assert renders.active_count() == 1
         renders.release(key=key)
         assert not task.streams
     finally:
         proceed.set()
-    with pytest.raises(ProjectError):
+    with pytest.raises(ProjectError) as error:
         task.future.result(timeout=5)
+    assert error.value.code == 'render_stale'
+    assert len(calls) == 1
+    assert not renders.projects.media_bindings._verification_errors
+    renders.close()
+    assert renders.active_count() == 0
     source.unlink()
+
+
+def test_single_pass_hashes_only_once(timeline, monkeypatch):
+    from opendirector.infrastructure import linked_bindings
+
+    renders, key, editor_id, asset, source = timeline
+    original = linked_bindings.stream_identity
+    calls = []
+
+    def count(stream, *, check):
+        calls.append(1)
+        return original(stream, check=check)
+
+    monkeypatch.setattr(linked_bindings, 'stream_identity', count)
+    result = start(renders, key, editor_id)
+    assert result == dict(status='ready', sizes={str(asset.id): source.stat().st_size})
+    assert len(calls) == 1
+    assert renders._get(key).progress == source.stat().st_size
 
 
 def test_release_during_snapshot_cannot_resurrect_render(timeline, monkeypatch):

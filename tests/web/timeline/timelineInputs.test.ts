@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { TimelineInputs } from "../../../apps/web/src/backend/timelineInputs.ts";
+import { TimelineInputs, timelineInputs } from "../../../apps/web/src/backend/timelineInputs.ts";
 import type { TimelineDocument } from "../../../apps/web/src/contracts/generated.ts";
 
 const editor = {
@@ -58,4 +58,32 @@ test("abort while starting releases only after the server has accepted the opera
   });
   await assert.rejects(inputs.begin(controller.signal, () => {}), { name: "AbortError" });
   assert.deepEqual(calls, ["POST", "DELETE"]);
+});
+
+test("timelineInputs activates without confirmMedia bridge and fails closed on render_unpinned", async (t) => {
+  const inputs = timelineInputs("p", "cmd", editor);
+  assert.ok(inputs instanceof TimelineInputs);
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
+    calls.push(options.method!);
+    if (options.method === "POST")
+      return Response.json(
+        { code: "render_unpinned", detail: "Consolidate first." },
+        { status: 409 },
+      );
+    return Response.json(null);
+  });
+  await assert.rejects(inputs.begin(new AbortController().signal, () => {}), {
+    code: "render_unpinned",
+  });
+  assert.deepEqual(calls, ["POST", "DELETE"]);
+});
+
+test("bare 404 from non-desktop server without render routes skips pinning", async (t) => {
+  const inputs = new TimelineInputs("p", "cmd", editor);
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ detail: "Not Found" }, { status: 404 }),
+  );
+  await inputs.begin(new AbortController().signal, () => {});
+  assert.equal(inputs.source("c", new AbortController().signal), undefined);
 });

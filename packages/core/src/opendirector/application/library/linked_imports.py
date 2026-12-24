@@ -314,7 +314,7 @@ class LinkedImports:
             self.release()
             while self._settling:
                 self._settled.wait()
-        self.bindings.renders.release()
+        self.bindings.renders.close()
         self.changes.close()
         self.probes.shutdown(wait=True, cancel_futures=True)
         self.verifiers.shutdown(wait=True, cancel_futures=True)

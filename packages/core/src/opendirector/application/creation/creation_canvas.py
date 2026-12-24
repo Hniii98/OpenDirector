@@ -5,6 +5,7 @@ entire transaction once, including versions, receipt and outbox event.
 """
 import asyncio
 from functools import cache, partial
+import os
 from uuid import UUID, uuid4
 
 from pydantic import JsonValue
@@ -362,6 +363,16 @@ class CreationCanvas:
                     service = CreationCanvas(self.projects)
                     service.render = render
                     service.assets._prepared.update(render.evidence)
+                else:
+                    snapshot = self.projects.snapshot(command.projectId)
+                    doc = next((d for d in snapshot.editorDocuments if d.id == command.payload.editorId), None)
+                    if doc is not None and doc.kind == 'timeline':
+                        from ..timeline.creation_timeline import timeline_source_refs
+                        path, _ = self.projects._published_manifest(command.projectId)
+                        for ref in timeline_source_refs(doc.data):
+                            asset = CreationAssets._reference(snapshot, ref)
+                            if not os.path.lexists(path / asset.path):
+                                raise ProjectError('时间线或输入已变化，请重新导出。', 409, code='render_stale')
             operations = command.payload.operations if command.type == 'creation.batch' else (command,)
             ids, references, editors = set(), [], set()
             shown_subjects = {}
@@ -411,10 +422,11 @@ class CreationCanvas:
                 service.assets.prepare_references(snapshot, ids)
         apply = partial(service.apply, command=command, source=source, preferred_image_model=preferred_image_model,
                         assignment_models=assignment_models)
-        receipt = self.projects.commit(command, apply, session=session, source=source)
-        if render_key:
-            self.projects.media_bindings.renders.release(key=render_key)
-        return receipt
+        try:
+            return self.projects.commit(command, apply, session=session, source=source)
+        finally:
+            if render_key:
+                self.projects.media_bindings.renders.release(key=render_key)
 
     def apply(self, before, command, *, source='ui', preferred_image_model=None, assignment_models=None):
         data = before.model_dump(mode='json')

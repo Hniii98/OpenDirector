@@ -1,5 +1,5 @@
 import type { AssetRef, TimelineDocument } from "../contracts/generated.ts";
-import { headers, json, request, responseError } from "./api.ts";
+import { ApiError, headers, json, request, responseError } from "./api.ts";
 import { tNow } from "../i18n/messages.ts";
 
 type Status =
@@ -37,11 +37,12 @@ export class TimelineInputs {
       }
       if (state.status === "ready") {
         signal.throwIfAborted();
-        if (globalThis.window && !window.confirm(tNow("canvas.linked.confirmExport")))
+        if (globalThis.window && typeof window.confirm === "function" && !window.confirm(tNow("canvas.linked.confirmExport")))
           throw new DOMException(tNow("canvas.linked.cancelled"), "AbortError");
         this.sizes = state.sizes;
       } else if (state.status !== "managed") throw new Error(tNow("timeline.error.videoExportFailed"));
     } catch (error) {
+      if (error instanceof ApiError && error.status === 404 && error.code === "operation_rejected") return;
       await this.release();
       throw error;
     }
@@ -89,7 +90,5 @@ export class TimelineInputs {
 }
 
 export function timelineInputs(project: string, command: string, editor: TimelineDocument) {
-  return globalThis.window?.opendirectorDesktop?.confirmMedia
-    ? new TimelineInputs(project, command, editor)
-    : undefined;
+  return new TimelineInputs(project, command, editor);
 }

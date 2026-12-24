@@ -333,11 +333,23 @@ class MediaBindings:
             result.append(item)
         return result
 
-    def _verify(self, asset, stream, key, signature):
+    def _verify(self, asset, stream, key, signature, *, check=None):
+        caller_failed = False
+
+        def on_progress(offset):
+            nonlocal caller_failed
+            if check is None:
+                return
+            try:
+                check(offset)
+            except Exception:
+                caller_failed = True
+                raise
+
         try:
-            self._verify_stream(asset, stream, key, signature)
+            self._verify_stream(asset, stream, key, signature, check=on_progress if check is not None else None)
         except (OSError, ProjectError) as error:
-            if signature[1]:
+            if signature[1] and not caller_failed:
                 with self._verification_lock:
                     self._verification_errors[key] = (signature, getattr(error, 'code', 'storage_unavailable'))
             if isinstance(error, OSError):
@@ -346,11 +358,15 @@ class MediaBindings:
         with self._verification_lock:
             self._verification_errors.pop(key, None)
 
-    def _verify_stream(self, asset, stream, key, signature):
+    def _verify_stream(self, asset, stream, key, signature, *, check=None):
         stream.check()
+
         def progress():
+            offset = stream.tell()
             with self._verification_lock:
-                self._progress[key] = stream.tell()
+                self._progress[key] = offset
+            if check is not None:
+                check(offset)
 
         try:
             identity = stream_identity(stream, check=progress)
@@ -459,7 +475,7 @@ class MediaBindings:
         from .windows_execution_files import kernel
         return kernel.GetDriveTypeW(path.anchor) in (2, 3)
 
-    def open_media(self, asset, command_id, *, purpose):
+    def open_media(self, asset, command_id, *, purpose, check=None):
         binding, key = self._authorized(asset, command_id)
         with ExitStack() as stack:
             raw = stack.enter_context(open_original(binding.path))
@@ -469,7 +485,7 @@ class MediaBindings:
                 raise _changed()
             db = stack.enter_context(self._db(streaming=True))
 
-            def check():
+            def check_stream():
                 if not db.execute('''SELECT 1 FROM linked_media_bindings WHERE repository_key=?
                         AND project_id=? AND asset_id=? AND command_id=? AND binding_version=?''', key).fetchone():
                     raise ProjectError('原件绑定已变化，请重试。', 409, code='source_unbound')
@@ -477,7 +493,7 @@ class MediaBindings:
                     self._cache_signature(key, None)
                     raise _changed()
 
-            stream = OriginalStream(raw, stack.close, check)
+            stream = OriginalStream(raw, stack.close, check_stream)
             stream.command_id = command_id
             stream.binding_version = binding.binding_version
             if purpose in {'display', 'retry'}:
@@ -488,7 +504,7 @@ class MediaBindings:
                 with self._verification_lock:
                     if signature[1] and self._changed.get(key) == signature:
                         raise _changed()
-                self._verify(asset, stream, key, signature)
+                self._verify(asset, stream, key, signature, check=check)
             elif purpose != 'copy':
                 raise ValueError('The reader must specify how the original will be verified.')
             stream.check()

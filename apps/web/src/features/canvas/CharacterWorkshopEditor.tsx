@@ -1392,7 +1392,7 @@ export function CharacterWorkshopEditor({
     await admitGeneration("batch", ids);
   };
   const renderResultTimeline = async (timelineDoc: TimelineDocument,
-    inputs: ReturnType<typeof timelineInputs>) => {
+    inputs?: ReturnType<typeof timelineInputs>) => {
     const timeline = await new CreationProjection(client).timelineData(timelineDoc);
     const controller = new AbortController();
     const { renderTimelineMp4 } = await import("../timeline/timelineRender");
@@ -1416,20 +1416,24 @@ export function CharacterWorkshopEditor({
     const item = snapshot.canvasItems.find((entry) => entry.id === nodeId);
     if (!item || item.kind !== "character_workshop") throw new Error(t("workshop.error.workshop_conflict"));
     const publish = timelinePublication(client, snapshot, nodeId, undefined, crypto.randomUUID(), renderTimeline);
-    const { timeline, blob, controller } = await renderResultTimeline(renderTimeline, publish.inputs);
-    const src = await mediaBlobDataUrl(blob, controller.signal);
-    await publish({
-      kind: "video",
-      src,
-      mimeType: "video/mp4",
-      title: t("timeline.action.renderTitle", { title: item.title }),
-      media: {
-        width: timeline.width,
-        height: timeline.height,
-        durationSeconds: totalTimelineDuration(timeline),
-      },
-    });
-    await client.refresh();
+    try {
+      const { timeline, blob, controller } = await renderResultTimeline(renderTimeline, publish.inputs);
+      const src = await mediaBlobDataUrl(blob, controller.signal);
+      await publish({
+        kind: "video",
+        src,
+        mimeType: "video/mp4",
+        title: t("timeline.action.renderTitle", { title: item.title }),
+        media: {
+          width: timeline.width,
+          height: timeline.height,
+          durationSeconds: totalTimelineDuration(timeline),
+        },
+      });
+      await client.refresh();
+    } finally {
+      await publish.inputs?.release();
+    }
   };
   const download = async () => {
     const { renderTimeline } = await prepareRender();

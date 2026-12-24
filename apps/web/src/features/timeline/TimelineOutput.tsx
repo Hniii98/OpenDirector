@@ -34,14 +34,18 @@ export function useTimelineOutput(projectId: string, nodes: readonly CanvasNode[
   const pending = useRef<{
     itemId: string;
     output: TimelineOutputPreview;
-    publish: (result: LinkedMediaResult) => Promise<boolean>;
+    publish: ReturnType<typeof timelinePublication>;
     result: LinkedMediaResult;
   } | null>(null);
+  const clearPending = () => {
+    void pending.current?.publish.inputs?.release();
+    pending.current = null;
+  };
   useEffect(
     () => () => {
       active.current?.abort();
       active.current = null;
-      pending.current = null;
+      clearPending();
     },
     [projectId],
   );
@@ -53,7 +57,7 @@ export function useTimelineOutput(projectId: string, nodes: readonly CanvasNode[
     if (!state || nodes.some((node) => node.id === state.itemId)) return;
     active.current?.abort();
     active.current = null;
-    pending.current = null;
+    clearPending();
     setState(null);
   }, [nodes, state?.itemId]);
 
@@ -121,8 +125,14 @@ export function useTimelineOutput(projectId: string, nodes: readonly CanvasNode[
           },
           publish.inputs,
         );
-        const src = await mediaBlobDataUrl(blob, controller.signal);
-        controller.signal.throwIfAborted();
+        let src: string;
+        try {
+          src = await mediaBlobDataUrl(blob, controller.signal);
+          controller.signal.throwIfAborted();
+        } catch (error) {
+          await publish.inputs?.release();
+          throw error;
+        }
         pending.current = {
           itemId,
           output,
@@ -147,7 +157,7 @@ export function useTimelineOutput(projectId: string, nodes: readonly CanvasNode[
       pending.current = null;
       setState({ itemId, output, phase: "done", progress: 1 });
     } catch (reason) {
-      if (owns() && reason instanceof CreationCommandError) pending.current = null;
+      if (owns() && reason instanceof CreationCommandError) clearPending();
       if (owns() && !controller.signal.aborted)
         setState({
           itemId,
