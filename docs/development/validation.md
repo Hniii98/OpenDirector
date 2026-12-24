@@ -421,9 +421,9 @@ Release checks runs the isolated browser workflows in three shards, each with it
 
 A workflow at zero-based position `p` belongs to shard `(p mod n) + 1`. For any fixed positive shard count `n`, the remainder is unique and lies in `[0, n-1]`, so a complete set of shards runs each position exactly once. Compare serial wall time with the slowest shard for the same list, and measure dependency installation, service startup and queue time separately.
 
-Ubuntu 浏览器任务使用固定版本的 Linux x64 FFmpeg 和 FFprobe 预编译归档。下载后按固定的 SHA-256 校验，只解压所需的两个程序，再检查 `libx264`。统计浏览器阶段墙钟时间和 runner 累计用时，并分开记录媒体工具下载和实际测试耗时。
+Ubuntu 浏览器任务复用 `.github/actions/linux-media` 通过 APT 安装 FFmpeg 和 FFprobe。该 action 按当前 APT 安装计划生成 SHA-256 清单并校验缓存归档，安装后检查 `ffmpeg`、`ffprobe` 版本与 `libx264`。统计浏览器阶段墙钟时间和 runner 累计用时，并分开记录媒体工具安装和实际测试耗时。
 
-Ubuntu browser jobs install FFmpeg and FFprobe from a pinned Linux x64 archive. The installer checks the SHA-256 digest, extracts the two tools, and verifies `libx264`. Compare the browser phase wall time and summed runner time, recording media setup and test execution separately.
+Ubuntu browser jobs reuse `.github/actions/linux-media` to install FFmpeg and FFprobe from APT packages. The action verifies cached archives against a SHA-256 manifest derived from the current APT installation plan, then checks the `ffmpeg` and `ffprobe` versions and `libx264`. Compare the browser phase wall time and summed runner time, recording media setup and test execution separately.
 
 页面语言也可以用 `addInitScript` 写入 `opendirector.locale.v1` 偏好：应用优先使用已保存的偏好，语言同样确定，`check:browser-locale` 认可这种写法。
 

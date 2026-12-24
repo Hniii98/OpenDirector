@@ -475,7 +475,7 @@ jobs:
           restore-keys: |
             uv-ubuntu22.04-${{ runner.arch }}-3.12-
       - name: Ensure browser media tools
-        uses: ./.github/actions/browser-media
+        uses: ./.github/actions/linux-media
       - id: install
         name: Install locked dependencies
         run: |
