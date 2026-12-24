@@ -11,6 +11,16 @@ class ExecutionFileInputError(ProjectError):
     pass
 
 
+_ROOTS = {'/': '/', **{f'{letter}:\\': f'{letter}:\\' for letter in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'}}
+
+
+def _anchor_root(anchor: str) -> str:
+    root = _ROOTS.get(anchor.upper() if len(anchor) == 3 else anchor)
+    if root is None:
+        raise ExecutionFileInputError('执行文件路径必须是绝对路径。')
+    return root
+
+
 @contextmanager
 def _posix_file(work, parts, create, allow_empty=False):
     if os.open not in os.supports_dir_fd or not hasattr(os, 'O_NOFOLLOW'):
@@ -19,9 +29,7 @@ def _posix_file(work, parts, create, allow_empty=False):
         # The filesystem root is the anchor. Opening an absolute work path
         # directly would still follow links in its ancestors. Retain every
         # descriptor so replacing a directory cannot retarget later lookups.
-        if work.anchor != os.sep:
-            raise ExecutionFileInputError('执行文件路径必须是绝对路径。')
-        parent = os.open(os.sep, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        parent = os.open(_anchor_root(work.anchor), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         stack.callback(os.close, parent)
         for part in work.parts[1:]:
             parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
