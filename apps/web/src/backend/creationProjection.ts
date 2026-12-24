@@ -256,10 +256,11 @@ export class CreationProjection {
     importedFrom?: "generated" | "edited";
   }) {
     const inline = /^data:/i.test(resource.src ?? "");
-    const archiveOrigin = inline ? resource.importedFrom : undefined;
-    const archiveId = inline ? resource.assetId : undefined;
-    const stagedId = resource.src?.startsWith("opendirector-archive://") && resource.assetId;
-    const existing = !archiveOrigin && !archiveId && !stagedId && resource.src && this.client.assetForSource(resource.src);
+    const staged = /^opendirector-archive:\/\/([a-f0-9-]{36})\/([a-f0-9-]{36})\/([^/]+)$/.exec(resource.src ?? "");
+    const stagedMime = staged ? decodeURIComponent(staged[3]!) : undefined;
+    const archiveOrigin = (inline || staged) ? resource.importedFrom : undefined;
+    const archiveId = (inline || staged) ? resource.assetId : undefined;
+    const existing = !archiveOrigin && !archiveId && !staged && resource.src && this.client.assetForSource(resource.src);
     if (existing && !resource.fresh) return assetReference(existing);
     const retainedId = resource.src ? undefined : resource.assetId ?? resource.id;
     const retained =
@@ -269,9 +270,10 @@ export class CreationProjection {
       );
     if (retained && !resource.fresh) return assetReference(retained);
     const retainedVideo =
-      archiveOrigin === "generated" && resource.kind === "audio" && /^data:video\//i.test(resource.src ?? "");
+      archiveOrigin === "generated" && resource.kind === "audio" &&
+      (inline ? /^data:video\//i.test(resource.src ?? "") : /^video\//i.test(stagedMime ?? ""));
     const kind = retainedVideo ? "video" : resource.kind;
-    const identity = resource.identity ?? archiveId ?? (stagedId ? `asset:${stagedId}` : undefined);
+    const identity = resource.identity ?? archiveId;
     // The archive source only widens the key when set: `editorData` seeds this
     // cache with `::<kind>:<src>`, so the plain form must stay byte-identical.
     const base = importKey(
@@ -312,14 +314,20 @@ export class CreationProjection {
             resource.previous,
           );
         if (!resource.src) throw new Error(tNow("errors.backend.mediaEmpty"));
-        const staged = /^opendirector-archive:\/\/([a-f0-9-]{36})\/([a-f0-9-]{36})\/([^/]+)$/.exec(resource.src);
         if (staged) {
-          const mime = decodeURIComponent(staged[3]!);
+          const mime = stagedMime!;
           const suffix = extension[mime] ?? mime.split("/")[1] ?? "bin";
           const name = /\.[\w]+$/.test(resource.title) ? resource.title : resource.title + "." + suffix;
           const handle = this.importHandles.get(key) ?? crypto.randomUUID();
           this.importHandles.set(key, handle);
-          return this.client.importArchiveEntry(staged[1]!, staged[2]!, handle, name, resource.kind, resource.importedFrom);
+          return this.client.importArchiveEntry(
+            staged[1]!,
+            staged[2]!,
+            handle,
+            retainedVideo ? downloadFilename(resource.title, mime) : name,
+            kind,
+            resource.importedFrom,
+          );
         }
         let blob: Blob;
         if (existing) blob = await this.client.blob(existing.id);

@@ -160,3 +160,175 @@ def test_control_limits_are_symmetric_before_replacing_archive(archive, monkeypa
         archives.export(pid, target, manifest, canvas, sources)
     assert rejected.value.code == 'canvas_archive_invalid'
     assert target.read_bytes() == previous
+
+
+def test_unpack_cancel_and_close_prevent_staging_resurrection(archive, monkeypatch):
+    import threading
+    from opendirector.infrastructure import canvas_archive
+
+    archives, args, _, session, _ = archive
+    archives.export(*args)
+    entered = Event()
+    proceed = Event()
+    real_read_control = canvas_archive.read_control
+
+    def gated_read(zip_file, name):
+        data = real_read_control(zip_file, name)
+        if name == 'canvas.json':
+            entered.set()
+            proceed.wait(5)
+        return data
+
+    monkeypatch.setattr(canvas_archive, 'read_control', gated_read)
+    outcome = {}
+
+    def run_unpack():
+        try:
+            outcome['result'] = archives.unpack(session, args[1])
+        except BaseException as error:
+            outcome['error'] = error
+
+    worker = threading.Thread(target=run_unpack)
+    worker.start()
+    assert entered.wait(5)
+    assert archives.active_count() == 1
+    archives.release(session)
+    proceed.set()
+    worker.join(5)
+    assert isinstance(outcome.get('error'), ProjectError)
+    assert outcome['error'].code == 'canvas_archive_cancelled'
+    assert archives.active_count() == 0
+    assert not archives.staged
+    assert not list(archives.projects.state_dir.glob('canvas-import-*'))
+
+
+def test_close_drains_inflight_unpack_and_blocks_new_operations(archive, monkeypatch):
+    import threading
+    from opendirector.infrastructure import canvas_archive
+
+    archives, args, _, session, _ = archive
+    archives.export(*args)
+    entered = Event()
+    proceed = Event()
+    real_read_control = canvas_archive.read_control
+
+    def gated_read(zip_file, name):
+        data = real_read_control(zip_file, name)
+        if name == 'canvas.json':
+            entered.set()
+            proceed.wait(5)
+        return data
+
+    monkeypatch.setattr(canvas_archive, 'read_control', gated_read)
+    errors = []
+
+    def run_unpack():
+        try:
+            archives.unpack(session, args[1])
+        except BaseException as error:
+            errors.append(error)
+
+    worker = threading.Thread(target=run_unpack)
+    worker.start()
+    assert entered.wait(5)
+    closer = threading.Thread(target=archives.close)
+    closer.start()
+    proceed.set()
+    worker.join(5)
+    closer.join(5)
+    assert not closer.is_alive()
+    assert errors and errors[0].code == 'canvas_archive_cancelled'
+    assert archives.active_count() == 0
+    assert not archives.staged
+    assert not list(archives.projects.state_dir.glob('canvas-import-*'))
+    with pytest.raises(ProjectError) as closed:
+        archives.unpack(session, args[1])
+    assert closed.value.code == 'canvas_archive_cancelled'
+
+
+def test_stage_copy_is_interruptible_by_release(archive, monkeypatch):
+    import threading
+    from opendirector.infrastructure import canvas_archive
+
+    archives, args, _, session, name = archive
+    archives.export(*args)
+    unpacked = archives.unpack(session, args[1])
+    operation = unpacked['operationId']
+    token = UUID(unpacked['media'][name]['token'])
+    store = archives.projects
+    pid = uuid4()
+    store.execute(command(pid, 'project.create', name='Interrupted'))
+    store.open(pid, session)
+    entered = Event()
+    proceed = Event()
+    real_chunks = canvas_archive.chunks
+
+    def gated_chunks(source, *cancels):
+        for data in real_chunks(source, *cancels):
+            entered.set()
+            proceed.wait(5)
+            yield data
+
+    monkeypatch.setattr(canvas_archive, 'chunks', gated_chunks)
+    outcome = {}
+
+    def run_stage():
+        try:
+            archives.stage(pid, session, operation, token, uuid4(), 'frame.png', 'image')
+        except BaseException as error:
+            outcome['error'] = error
+
+    worker = threading.Thread(target=run_stage)
+    worker.start()
+    assert entered.wait(5)
+    releaser = threading.Thread(target=archives.release, args=(session,))
+    releaser.start()
+    proceed.set()
+    worker.join(5)
+    releaser.join(5)
+    assert isinstance(outcome.get('error'), ProjectError)
+    assert outcome['error'].code == 'canvas_archive_cancelled'
+    assert archives.active_count() == 0
+    assert not archives.staged
+    assert not list(store.state_dir.glob('canvas-import-*'))
+
+
+def test_enospc_maps_to_canvas_archive_space(archive, monkeypatch):
+    import errno
+    from opendirector.infrastructure import canvas_archive
+
+    archives, args, source, session, name = archive
+    archives.export(*args)
+    unpacked = archives.unpack(session, args[1])
+    operation = unpacked['operationId']
+    token = UUID(unpacked['media'][name]['token'])
+    store = archives.projects
+    pid = uuid4()
+    store.execute(command(pid, 'project.create', name='SpaceTest'))
+    store.open(pid, session)
+
+    def full(*_a, **_kw):
+        raise OSError(errno.ENOSPC, 'No space left on device')
+
+    monkeypatch.setattr(canvas_archive, 'copy_verified_asset', full)
+    with pytest.raises(ProjectError) as export_err:
+        archives.export(*args)
+    assert export_err.value.code == 'canvas_archive_space' and export_err.value.status == 507
+    assert not list(source.parent.glob('.canvas-*'))
+    with pytest.raises(ProjectError) as stage_err:
+        archives.stage(pid, session, operation, token, uuid4(), 'frame.png', 'image')
+    assert stage_err.value.code == 'canvas_archive_space' and stage_err.value.status == 507
+    archives.release(session, operation)
+    assert not list(store.state_dir.glob('canvas-import-*'))
+
+
+def test_linked_imports_preparing_count_tracks_archives(archive):
+    from opendirector.application.library.linked_imports import LinkedImports
+
+    archives, args, _, session, _ = archive
+    imports = LinkedImports(archives.projects, lambda _pid: None)
+    imports.archives = archives
+    assert imports.preparing_count() == 0
+    with imports.archives._track(session):
+        assert imports.preparing_count() == 1
+    assert imports.preparing_count() == 0

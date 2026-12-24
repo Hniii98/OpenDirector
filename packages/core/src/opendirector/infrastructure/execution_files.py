@@ -19,7 +19,9 @@ def _posix_file(work, parts, create, allow_empty=False):
         # The filesystem root is the anchor. Opening an absolute work path
         # directly would still follow links in its ancestors. Retain every
         # descriptor so replacing a directory cannot retarget later lookups.
-        parent = os.open(work.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if work.anchor != os.sep:
+            raise ExecutionFileInputError('执行文件路径必须是绝对路径。')
+        parent = os.open(os.sep, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         stack.callback(os.close, parent)
         for part in work.parts[1:]:
             parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)

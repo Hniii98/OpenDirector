@@ -173,7 +173,12 @@ export async function importWorkspaceDocument(document: CanvasDocument) {
     suffix = 2;
   while (occupied.has(name.toLocaleLowerCase())) name = `${base} (${suffix++})`;
   const project = await createWorkspaceProject(name, crypto.randomUUID());
-  return populateWorkspaceProject(project, document);
+  try {
+    return await populateWorkspaceProject(project, document);
+  } catch (error) {
+    await trashWorkspaceProject(project).catch(() => {});
+    throw error;
+  }
 }
 
 const exampleOpenings = new Map<string, Promise<CanvasDocument>>();

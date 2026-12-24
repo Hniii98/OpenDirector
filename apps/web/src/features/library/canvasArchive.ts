@@ -333,6 +333,7 @@ async function collectCanvas(
     mimeType: string,
     provenance: ArchiveProvenance | undefined,
     nodeType: CanvasNode["type"],
+    isNodeData = false,
   ): Promise<void> => {
     if (!value || typeof value !== "object") return;
     const record = value as Record<string, unknown>;
@@ -351,10 +352,23 @@ async function collectCanvas(
           /^\/api\/creation\/projects\/[0-9a-f-]{8,64}\/assets\/[0-9a-f-]{8,64}\/(?:content|browser-image)$/i.test(
             entry,
           ))
-      )
+      ) {
+        const media = resolve?.(entry);
         record[key] = await register(entry, ownTitle, ownType, ownProvenance);
+        if (media && key === "src") {
+          if (isNodeData) record.backendAssetId ??= media.assetId;
+          else record.assetId ??= media.assetId;
+        }
+      }
       else if (typeof entry === "object")
-        await visit(entry, ownTitle, ownType, ownProvenance, nodeType);
+        await visit(
+          entry,
+          ownTitle,
+          ownType,
+          ownProvenance,
+          nodeType,
+          key === "data" && typeof record.type === "string" && typeof record.id === "string",
+        );
     }
   };
 

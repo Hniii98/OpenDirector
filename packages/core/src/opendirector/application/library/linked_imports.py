@@ -295,7 +295,8 @@ class LinkedImports:
     def preparing_count(self):
         with self.lock:
             active = sum(t.status in {'preparing', 'ready'} for t in self.tasks.values()) + self._settling
-        return active + self.changes.active_count() + self.bindings.renders.active_count()
+        return (active + self.changes.active_count() + self.bindings.renders.active_count()
+                + (self.archives.active_count() if self.archives else 0))
 
     def release(self, session=None):
         if session is not None:
@@ -319,7 +320,7 @@ class LinkedImports:
                 self._settled.wait()
         self.bindings.renders.close()
         if self.archives:
-            self.archives.release()
+            self.archives.close()
         self.changes.close()
         self.probes.shutdown(wait=True, cancel_futures=True)
         self.verifiers.shutdown(wait=True, cancel_futures=True)

@@ -2556,3 +2556,77 @@ test("Motion restores separate references when two inputs share one archive entr
       `<img src="opendirector-asset://${client.id}/new-${i}">`).join(""));
   }
 });
+
+test("plan to read to projection preserves distinct IDs without initial backendAssetId and deduplicates repeats", async () => {
+  const doc = createDocument("CrossLayer");
+  const idA = crypto.randomUUID();
+  const idB = crypto.randomUUID();
+  const srcA = `opendirector-asset://${doc.id}/${idA}`;
+  const srcB = `opendirector-asset://${doc.id}/${idB}`;
+  doc.nodes = [srcA, srcB, srcA].map((src, i) =>
+    createNode("video", { x: i * 100, y: 0 }, { src, mimeType: "video/mp4", title: `clip-${i}.mp4` }),
+  );
+  const sha256 = "b".repeat(64);
+  const plan = await planCanvasArchive(doc, {}, (src) =>
+    ({ assetId: src.split("/").at(-1)!, mimeType: "video/mp4", byteSize: 64, sha256 }));
+  const [path] = Object.keys(plan.sources);
+  assert.equal(Object.keys(plan.sources).length, 1);
+  assert.deepEqual(plan.sources[path!], [{ assetId: idA }, { assetId: idB }]);
+  const restored = await readCanvasArchive({
+    manifest: plan.manifest, canvas: plan.canvas, operationId: crypto.randomUUID(),
+    media: { [path!]: { token: crypto.randomUUID(), byteSize: 64, sha256 } },
+  });
+  const client = new CreationClient(crypto.randomUUID());
+  client.snapshot = { assets: [] } as unknown as ProjectSnapshot;
+  let count = 0;
+  client.importArchiveEntry = async () => ({
+    assetId: "restored-" + ++count, revision: 1, kind: "video", fingerprint: "sha256:" + sha256,
+  });
+  const projection = new CreationProjection(client);
+  const imported = [];
+  for (const node of restored.document.nodes) {
+    const ref = await projection.importResource({
+      kind: "video",
+      title: node.data.title,
+      assetId: node.data.backendAssetId,
+      src: node.data.src,
+    });
+    imported.push(ref.assetId);
+  }
+  assert.deepEqual(imported, ["restored-1", "restored-2", "restored-1"]);
+  assert.equal(count, 2);
+});
+
+test("generated audio backed by video restores identically on browser inline and desktop staged paths", async () => {
+  const sha256 = "c".repeat(64);
+  const jobId = crypto.randomUUID();
+  const assetId = crypto.randomUUID();
+  const run = async (src: string) => {
+    const client = new CreationClient(crypto.randomUUID());
+    client.snapshot = { assets: [] } as unknown as ProjectSnapshot;
+    const calls: { kind: string; name: string; importedFrom?: string }[] = [];
+    client.importArchiveEntry = async (_op, _tok, _h, name, kind, importedFrom) => {
+      calls.push({ kind, name, importedFrom });
+      return { assetId: "v1", revision: 1, kind, fingerprint: "sha256:" + sha256 };
+    };
+    client.importBlob = async (_blob, name, kind, _h, importedFrom) => {
+      calls.push({ kind, name, importedFrom });
+      return { assetId: "v1", revision: 1, kind, fingerprint: "sha256:" + sha256 };
+    };
+    const projection = new CreationProjection(client);
+    const ref = await projection.importResource({
+      kind: "audio",
+      title: "Track",
+      assetId,
+      src,
+      importedFrom: "generated",
+    });
+    return { ref, calls, jobId };
+  };
+  const inline = await run("data:video/mp4;base64,AAAA");
+  const staged = await run(`opendirector-archive://${crypto.randomUUID()}/${crypto.randomUUID()}/video%2Fmp4`);
+  assert.deepEqual(staged.calls, inline.calls);
+  assert.equal(staged.calls[0]!.kind, "video");
+  assert.equal(staged.calls[0]!.importedFrom, "generated");
+  assert.match(staged.calls[0]!.name, /\.mp4$/i);
+});
