@@ -271,3 +271,98 @@ def test_cancelling_queued_verification_clears_active_count_and_unblocks_close(t
     renders.close()
     assert renders.active_count() == 0
     source.unlink()
+
+
+@pytest.mark.parametrize('failed', [False, True])
+def test_precompleted_verifier_future_does_not_deadlock(timeline, monkeypatch, failed):
+    from concurrent.futures import Future
+
+    renders, key, editor_id, asset, source = timeline
+    pool = renders.projects.media_bindings.verifiers
+
+    def submit_done(fn, *args, **kwargs):
+        future = Future()
+        if failed:
+            future.set_exception(ProjectError('missing media', 409, code='content_changed'))
+        else:
+            future.set_result(fn(*args, **kwargs))
+        return future
+
+    monkeypatch.setattr(pool, 'submit', submit_done)
+    if failed:
+        with pytest.raises(ProjectError) as error:
+            renders.begin(key, editor_id, 1)
+        assert error.value.code == 'content_changed'
+    else:
+        status = renders.begin(key, editor_id, 1)
+        assert status == dict(status='ready', sizes={str(asset.id): source.stat().st_size})
+    assert not renders._running
+    renders.release(key=key)
+    renders.close()
+    assert renders.active_count() == 0
+    source.unlink()
+
+
+def test_rebegin_same_key_while_prior_worker_unwinding_tracks_both_workers(timeline, monkeypatch):
+    from threading import Thread
+    import time
+    from opendirector.infrastructure import linked_bindings
+
+    renders, key, editor_id, _, source = timeline
+    first_started, first_proceed = Event(), Event()
+    second_started, second_proceed = Event(), Event()
+    original = linked_bindings.stream_identity
+    calls = 0
+
+    def hold(stream, *, check):
+        nonlocal calls
+        calls += 1
+        index = calls
+        if index == 1:
+            first_started.set()
+            assert first_proceed.wait(10)
+        else:
+            second_started.set()
+            assert second_proceed.wait(10)
+        return original(stream, check=check)
+
+    monkeypatch.setattr(linked_bindings, 'stream_identity', hold)
+    renders.begin(key, editor_id, 1)
+    first = renders._get(key)
+    closed = Event()
+    try:
+        assert first_started.wait(5)
+        renders.release(key=key)
+        renders.begin(key, editor_id, 1)
+        second = renders._get(key)
+        assert second is not first
+        assert second_started.wait(5)
+        assert len(renders._running) == 2
+
+        first_proceed.set()
+        with pytest.raises(ProjectError):
+            first.future.result(timeout=5)
+        deadline = time.monotonic() + 5.0
+        while first.worker in renders._running and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert second.worker in renders._running
+        assert renders.active_count() == 1
+
+        closer = Thread(target=lambda: (renders.close(), closed.set()), daemon=True)
+        closer.start()
+        deadline = time.monotonic() + 5.0
+        while not second.cancelled.is_set() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert second.cancelled.is_set()
+        time.sleep(0.05)
+        assert closer.is_alive() and not closed.is_set()
+    finally:
+        first_proceed.set()
+        second_proceed.set()
+    with pytest.raises(ProjectError):
+        second.future.result(timeout=5)
+    closer.join(timeout=5)
+    assert closed.is_set()
+    assert not renders._running
+    assert renders.active_count() == 0
+    source.unlink()

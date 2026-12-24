@@ -64,6 +64,7 @@ class Render:
     lock: Lock = field(default_factory=Lock)
     cancelled: Event = field(default_factory=Event)
     future: object = None
+    worker: object = field(default_factory=object)
     output: object = None
     finished: bool = False
     progress: int = 0
@@ -152,6 +153,7 @@ class TimelineRenders:
             if not registration:
                 raise ProjectError('时间线素材缺失。', 409, code='storage_unavailable')
             originals[asset.id] = (asset, registration)
+        new_render = None
         with self.lock:
             if token not in self.starting:
                 raise stale()
@@ -172,21 +174,22 @@ class TimelineRenders:
 
                 current = Render(editor_id, revision, refs, originals, {a.id for a in snapshot.assets}, read_lease)
                 bindings = self.projects.media_bindings
-                self._running.add(key)
+                self._running.add(current.worker)
                 try:
                     current.future = bindings.verifiers.submit(current.verify, bindings)
                 except BaseException:
-                    self._running.discard(key)
+                    self._running.discard(current.worker)
                     self.idle.notify_all()
                     raise
-
-                def finish_running(_done, render_key=key):
-                    with self.lock:
-                        self._running.discard(render_key)
-                        self.idle.notify_all()
-
-                current.future.add_done_callback(finish_running)
                 self.active[key] = current
+                new_render = current
+        if new_render is not None:
+            def finish_running(_done, worker=new_render.worker):
+                with self.lock:
+                    self._running.discard(worker)
+                    self.idle.notify_all()
+
+            new_render.future.add_done_callback(finish_running)
         return self.status(key)
 
     def _get(self, key):
@@ -264,8 +267,8 @@ class TimelineRenders:
 
     def active_count(self):
         with self.lock:
-            pending = sum(1 for k, t in self.active.items()
-                          if not t.finished and not t.cancelled.is_set() and k not in self._running)
+            pending = sum(1 for t in self.active.values()
+                          if not t.finished and not t.cancelled.is_set() and t.worker not in self._running)
             return len(self.starting) + len(self._running) + pending
 
     def release(self, session=None, *, key=None):
