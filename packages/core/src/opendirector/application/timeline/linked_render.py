@@ -173,17 +173,8 @@ class TimelineRenders:
                 current = Render(editor_id, revision, refs, originals, {a.id for a in snapshot.assets}, read_lease)
                 bindings = self.projects.media_bindings
                 self._running.add(key)
-
-                def run_verify(task=current, target=bindings, render_key=key):
-                    try:
-                        task.verify(target)
-                    finally:
-                        with self.lock:
-                            self._running.discard(render_key)
-                            self.idle.notify_all()
-
                 try:
-                    current.future = bindings.verifiers.submit(run_verify)
+                    current.future = bindings.verifiers.submit(current.verify, bindings)
                 except BaseException:
                     self._running.discard(key)
                     self.idle.notify_all()
@@ -282,14 +273,11 @@ class TimelineRenders:
             for token, pending in list(self.starting.items()):
                 if (key is None or key == pending) and (session is None or session == pending[1]):
                     del self.starting[token]
-            tasks = [(k, self.active.pop(k)) for k in list(self.active)
+            tasks = [self.active.pop(k) for k in list(self.active)
                      if (key is None or key == k) and (session is None or session == k[1])]
-        for render_key, task in tasks:
+        for task in tasks:
             task.cancelled.set()
-            if task.future.cancel():
-                with self.lock:
-                    self._running.discard(render_key)
-                    self.idle.notify_all()
+            task.future.cancel()
             with task.lock:
                 task.close()
 
