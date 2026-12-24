@@ -153,9 +153,15 @@ class LinkedChanges:
     def status(self, pid, session, operation_id):
         with self.lock:
             request = self.pending.get((pid, session, operation_id))
-            if request is None:
-                raise ProjectError('找不到该操作。', 404, code='missing_object')
-            return request.result()
+            if request is not None:
+                return request.result()
+            for (item_pid, _, item_op), item in self.pending.items():
+                if item_pid == pid and item_op == operation_id:
+                    return item.result()
+        durable = self.operations.lookup(pid, operation_id)
+        if durable is None:
+            raise ProjectError('找不到该操作。', 404, code='missing_object')
+        return durable
 
     def close(self):
         with self.lock:

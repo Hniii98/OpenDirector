@@ -269,3 +269,191 @@ def test_linked_changes_submit_after_close_raises_session_expired(published):
     with pytest.raises(ProjectError) as error:
         changes.submit(asset.projectId, session, StorageChange(asset.id, command_id, 1, uuid4()))
     assert error.value.code == 'session_expired'
+
+
+def test_operation_receipt_queryable_after_new_session_and_host_restart(published, tmp_path):
+    from time import monotonic, sleep
+    from fastapi.testclient import TestClient
+    from opendirector.application.library.linked_changes import LinkedChanges, StorageChange
+    from opendirector.infrastructure.linked_bindings import MediaBindings
+    from opendirector_api.main import create_app
+
+    service, session, asset, _, side = published
+    store = service.projects
+    pid = asset.projectId
+    command_id = store.linked_command_id(asset)
+    op_id = uuid4()
+    changes = LinkedChanges(store)
+    try:
+        changes.submit(pid, session, StorageChange(asset.id, command_id, 1, op_id))
+        deadline = monotonic() + 5
+        while changes.status(pid, session, op_id)['status'] in ('queued', 'running') and monotonic() < deadline:
+            sleep(.01)
+        committed = changes.status(pid, session, op_id)
+        assert committed['status'] == 'succeeded'
+        assert committed['receipt']['storage'] == 'managed'
+        assert not side.exists()
+    finally:
+        changes.close()
+
+    fresh_session = str(uuid4())
+    profile = tmp_path / 'profile'
+    restarted = CreationProjects(LocalProjects(store.local.repository))
+    restarted.media_bindings = MediaBindings(restarted, profile)
+    restarted_changes = LinkedChanges(restarted)
+    try:
+        found = restarted_changes.status(pid, fresh_session, op_id)
+        assert found['status'] == 'succeeded'
+        assert found['receipt'] == committed['receipt']
+        assert found['assetId'] == asset.id
+
+        unknown_op = uuid4()
+        with restarted.media_bindings._db(write=True) as db:
+            db.execute(
+                'INSERT INTO linked_media_operations VALUES (?,?,?,?,NULL)',
+                (restarted.media_bindings.repository, str(pid), str(unknown_op), 'digest'),
+            )
+        unknown = restarted_changes.status(pid, fresh_session, unknown_op)
+        assert unknown['status'] == 'unknown' and unknown['receipt'] is None
+        with pytest.raises(ProjectError) as missing:
+            restarted_changes.status(pid, fresh_session, uuid4())
+        assert missing.value.code == 'missing_object'
+    finally:
+        restarted_changes.close()
+
+    app = create_app(store.local, desktop_media=(profile, 'b' * 64))
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': fresh_session}
+    with TestClient(app, headers=headers) as client:
+        base = f'/api/creation/projects/{pid}/linked-media'
+        via_get = client.get(f'{base}/operations/{op_id}')
+        assert via_get.status_code == 200, via_get.text
+        assert via_get.json()['status'] == 'succeeded'
+        assert via_get.json()['receipt'] == committed['receipt']
+        via_action = client.post(f'{base}/actions', json={'action': 'operation', 'operationId': str(op_id)})
+        assert via_action.status_code == 200, via_action.text
+        assert via_action.json()['status'] == 'succeeded'
+        assert via_action.json()['receipt'] == committed['receipt']
+
+
+def test_consolidation_recovery_rejects_same_size_rewrite_with_restored_mtime(published, monkeypatch):
+    from types import SimpleNamespace
+
+    service, _, asset, source, side = published
+    operations, args = params(published)
+    store = service.projects
+    original = source.read_bytes()
+
+    def crash(stage):
+        if stage == 'linked_installed':
+            raise OSError('simulated crash')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, '_checkpoint', crash)
+        with pytest.raises(OSError):
+            operations.consolidate(*args)
+
+    target = side.parent / asset.path
+    assert target.read_bytes() == original and side.exists()
+    source.unlink()
+
+    current = target.lstat()
+    changed_ctime = SimpleNamespace(
+        st_dev=current.st_dev, st_ino=current.st_ino, st_size=current.st_size,
+        st_mtime_ns=current.st_mtime_ns, st_ctime_ns=current.st_ctime_ns + 1,
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'name', 'posix')
+        assert not operations._same_signature(
+            target,
+            (changed_ctime.st_dev, changed_ctime.st_ino, changed_ctime.st_size,
+             changed_ctime.st_mtime_ns, changed_ctime.st_ctime_ns),
+        )
+
+    calls = 0
+    original_lock = store._publication_lock
+    if os.name == 'nt':
+        blocked = []
+
+        def try_tamper(project_id):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                before = target.stat()
+                try:
+                    target.write_bytes(b'!' * before.st_size)
+                except PermissionError:
+                    blocked.append(True)
+            return original_lock(project_id)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, '_publication_lock', try_tamper)
+            receipt = operations.consolidate(*args)
+        assert blocked == [True]
+        assert receipt['storage'] == 'managed'
+        assert target.read_bytes() == original
+        return
+
+    tampered = b'!' * len(original)
+
+    def tamper_before_lock(project_id):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            before = target.stat()
+            target.write_bytes(tampered)
+            os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return original_lock(project_id)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, '_publication_lock', tamper_before_lock)
+        with pytest.raises(ProjectError) as error:
+            operations.consolidate(*args)
+    assert error.value.code == 'command_conflict'
+    assert side.exists()
+    assert operations.bindings.binding(*args[:2]) is not None
+    assert target.read_bytes() == tampered
+    with operations.bindings._db() as db:
+        row = db.execute(
+            'SELECT receipt FROM linked_media_operations WHERE repository_key=? AND project_id=? AND operation_id=?',
+            (operations.bindings.repository, str(args[0]), str(args[4])),
+        ).fetchone()
+    assert row is not None and row['receipt'] is None
+
+
+def test_consolidation_cleanup_preserves_replaced_staging_file(published, monkeypatch, tmp_path):
+    service, _, asset, source, side = published
+    operations, args = params(published)
+    from opendirector.infrastructure import linked_operations
+
+    decoy = tmp_path / 'decoy-file'
+    decoy.write_bytes(b'must survive')
+    real_copy = linked_operations.copy_verified_asset
+    blocked = []
+    replaced = []
+
+    def swap_and_fail(chunks, output, **kwargs):
+        real_copy(chunks, output, **kwargs)
+        found = list(service.projects.root.rglob('.linked-*'))
+        target_staging = next((item for item in found if item.is_file()), None)
+        assert target_staging is not None
+        if os.name == 'nt':
+            try:
+                os.replace(decoy, target_staging)
+            except PermissionError:
+                blocked.append(True)
+        else:
+            os.replace(decoy, target_staging)
+            replaced.append(target_staging)
+        raise OSError('simulated post-copy failure')
+
+    monkeypatch.setattr(linked_operations, 'copy_verified_asset', swap_and_fail)
+    with pytest.raises(OSError):
+        operations.consolidate(*args)
+    if os.name == 'nt':
+        assert blocked == [True]
+        assert not list(service.projects.root.glob('.linked-*'))
+        assert decoy.read_bytes() == b'must survive'
+    else:
+        assert replaced and replaced[0].read_bytes() == b'must survive'
+    assert side.exists() and not (side.parent / asset.path).exists()
+    assert source.exists()

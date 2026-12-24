@@ -49,6 +49,24 @@ class LinkedOperations:
             WHERE repository_key=? AND project_id=? AND operation_id=?''', (json.dumps(receipt), *key))
         return receipt
 
+    def lookup(self, pid, operation_id):
+        key = (self.bindings.repository, str(pid), str(operation_id))
+        with self.bindings._db() as db:
+            row = db.execute('''SELECT receipt FROM linked_media_operations
+                WHERE repository_key=? AND project_id=? AND operation_id=?''', key).fetchone()
+        if row is None:
+            return None
+        if row['receipt'] is None:
+            return dict(operationId=operation_id, status='unknown', errorCode=None, receipt=None)
+        receipt = json.loads(row['receipt'])
+        return dict(
+            operationId=operation_id,
+            assetId=UUID(receipt['assetId']) if receipt.get('assetId') else None,
+            status='succeeded',
+            errorCode=None,
+            receipt=receipt,
+        )
+
     @contextmanager
     def _active(self, pid, operation_id):
         try:
@@ -183,6 +201,10 @@ class LinkedOperations:
             with self.projects._publication_lock(pid):
                 asset, target, _ = self._resolve(pid, aid, command_id, version, session, allow_installed=True)
             temporary = None
+            staging_dir = None
+            dir_fd = None
+            output = None
+            owned = None
             staging = ExitStack()
             try:
                 if not os.path.lexists(target):
@@ -196,9 +218,19 @@ class LinkedOperations:
                             output = staging.enter_context(open_file(self.projects.root, (name,), create=True))
                             temporary = self.projects.root / name
                         else:
-                            output = staging.enter_context(tempfile.NamedTemporaryFile(
-                                dir=self.projects.root, prefix='.linked-', delete=False))
-                            temporary = Path(output.name)
+                            staging_dir = Path(tempfile.mkdtemp(dir=self.projects.root, prefix='.linked-'))
+                            dir_fd = os.open(staging_dir, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+                            staging.callback(os.close, dir_fd)
+                            temporary = staging_dir / 'content'
+                            output = staging.enter_context(os.fdopen(
+                                os.open(
+                                    'content',
+                                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0),
+                                    0o600,
+                                    dir_fd=dir_fd,
+                                ),
+                                'wb',
+                            ))
                         owned = os.fstat(output.fileno())
 
                         def chunks():
@@ -216,46 +248,76 @@ class LinkedOperations:
                         signature = os.fstat(output.fileno())
                         stream.check()
                 while True:
-                    installed = None
-                    if os.path.lexists(target):
-                        with os.fdopen(os.open(target, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)), 'rb') as stream:
-                            installed = os.fstat(stream.fileno())
+                    installed_sig = None
+                    with ExitStack() as installed_stack:
+                        if os.path.lexists(target):
+                            if os.name == 'nt':
+                                from .windows_execution_files import open_file
+                                stream = installed_stack.enter_context(
+                                    open_file(target.parent, (target.name,), create=False)
+                                )
+                            else:
+                                stream = installed_stack.enter_context(os.fdopen(
+                                    os.open(target, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)),
+                                    'rb',
+                                ))
+                            installed_sig = file_signature(stream)
                             if stream_identity(stream, check=check) != (asset.fingerprint, asset.metadata.size):
                                 raise ProjectError('托管文件已损坏，原文件已保留。', 409, code='storage_unavailable')
-                    with self.projects._publication_lock(pid):
-                        check()
-                        current, target, links = self._resolve(pid, aid, command_id, version, session, allow_installed=True)
-                        if current.fingerprint != asset.fingerprint:
-                            raise _conflict()
-                        if installed is not None:
-                            if not self._same_file(target, installed):
+                            if file_signature(stream) != installed_sig:
                                 raise _conflict()
-                        elif os.path.lexists(target):
-                            continue
-                        elif temporary is None:
-                            raise _conflict()
-                        else:
-                            target.parent.mkdir(exist_ok=True)
-                            self._install_verified(temporary, target, output, signature)
-                            temporary = None
-                            staging.close()
-                            actual = target.lstat()
-                            if not os.path.samestat(actual, signature) or actual.st_size != signature.st_size:
+                        with self.projects._publication_lock(pid):
+                            check()
+                            current, target, links = self._resolve(pid, aid, command_id, version, session, allow_installed=True)
+                            if current.fingerprint != asset.fingerprint:
                                 raise _conflict()
-                            sync_directory(target.parent)
-                            self.projects._checkpoint('linked_installed')
-                        entry = links.assets.get(aid)
-                        if entry and entry.commandId == command_id and entry.fingerprint == asset.fingerprint:
-                            del links.assets[aid]
-                            links.save(target.parent.parent)
-                        break
+                            if installed_sig is not None:
+                                if file_signature(stream) != installed_sig or not self._same_signature(target, installed_sig):
+                                    raise _conflict()
+                            elif os.path.lexists(target):
+                                continue
+                            elif temporary is None:
+                                raise _conflict()
+                            else:
+                                target.parent.mkdir(exist_ok=True)
+                                self._install_verified(temporary, target, output, signature)
+                                temporary = None
+                                output = None
+                                staging.close()
+                                actual = target.lstat()
+                                if not os.path.samestat(actual, signature) or actual.st_size != signature.st_size:
+                                    raise _conflict()
+                                sync_directory(target.parent)
+                                self.projects._checkpoint('linked_installed')
+                            entry = links.assets.get(aid)
+                            if entry and entry.commandId == command_id and entry.fingerprint == asset.fingerprint:
+                                del links.assets[aid]
+                                links.save(target.parent.parent)
+                            break
                 with self.bindings._db(write=True) as db:
                     self.bindings.forget(pid, aid, command_id, version, db=db)
                     return self._finish(db, key, aid, 'managed')
             finally:
+                if temporary is not None and os.name == 'nt' and output is not None and not output.closed:
+                    import msvcrt
+                    from .windows_execution_files import _delete_created
+                    try:
+                        _delete_created(msvcrt.get_osfhandle(output.fileno()))
+                    except OSError:
+                        pass
+                elif temporary is not None and dir_fd is not None and owned is not None:
+                    try:
+                        current_staging = os.stat('content', dir_fd=dir_fd, follow_symlinks=False)
+                        if os.path.samestat(current_staging, owned):
+                            os.unlink('content', dir_fd=dir_fd)
+                    except OSError:
+                        pass
                 staging.close()
-                if temporary is not None and temporary.exists() and os.path.samestat(temporary.lstat(), owned):
-                    temporary.unlink(missing_ok=True)
+                if staging_dir is not None:
+                    try:
+                        staging_dir.rmdir()
+                    except OSError:
+                        pass
 
     @classmethod
     def _install_verified(cls, source, target, output, signature):
@@ -294,6 +356,13 @@ class LinkedOperations:
                 if os.path.lexists(claimed):
                     rename_path(claimed, source)
                 folder.rmdir()
+
+    @staticmethod
+    def _same_signature(path, previous):
+        current = path.lstat()
+        if os.name == 'nt':
+            return (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) == previous[:4]
+        return (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns) == previous
 
     @staticmethod
     def _same_file(path, previous):
