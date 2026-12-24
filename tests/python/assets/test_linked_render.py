@@ -244,3 +244,30 @@ def test_takeover_revokes_existing_range_and_releases_file(timeline, monkeypatch
     with pytest.raises(ProjectError):
         renders.finish(key)
     source.unlink()
+
+
+def test_cancelling_queued_verification_clears_active_count_and_unblocks_close(timeline):
+    renders, key, editor_id, _, source = timeline
+    pool = renders.projects.media_bindings.verifiers
+    gate = Event()
+    started = [Event() for _ in range(pool._max_workers)]
+
+    def hold(event):
+        event.set()
+        gate.wait(10)
+
+    blockers = [pool.submit(hold, event) for event in started]
+    try:
+        for event in started:
+            assert event.wait(5)
+        renders.begin(key, editor_id, 1)
+        assert renders.active_count() == 1
+        renders.release(key=key)
+        assert renders.active_count() == 0
+    finally:
+        gate.set()
+        for blocker in blockers:
+            blocker.result(timeout=5)
+    renders.close()
+    assert renders.active_count() == 0
+    source.unlink()

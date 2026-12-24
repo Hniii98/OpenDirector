@@ -188,6 +188,13 @@ class TimelineRenders:
                     self._running.discard(key)
                     self.idle.notify_all()
                     raise
+
+                def finish_running(_done, render_key=key):
+                    with self.lock:
+                        self._running.discard(render_key)
+                        self.idle.notify_all()
+
+                current.future.add_done_callback(finish_running)
                 self.active[key] = current
         return self.status(key)
 
@@ -275,11 +282,14 @@ class TimelineRenders:
             for token, pending in list(self.starting.items()):
                 if (key is None or key == pending) and (session is None or session == pending[1]):
                     del self.starting[token]
-            tasks = [self.active.pop(k) for k in list(self.active)
+            tasks = [(k, self.active.pop(k)) for k in list(self.active)
                      if (key is None or key == k) and (session is None or session == k[1])]
-        for task in tasks:
+        for render_key, task in tasks:
             task.cancelled.set()
-            task.future.cancel()
+            if task.future.cancel():
+                with self.lock:
+                    self._running.discard(render_key)
+                    self.idle.notify_all()
             with task.lock:
                 task.close()
 
