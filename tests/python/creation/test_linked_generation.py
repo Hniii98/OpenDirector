@@ -617,9 +617,21 @@ def test_f5_restart_does_not_reauthorize_already_accepted_pipeline_job(project, 
     from opendirector.application.creation.creation_pipeline import PipelineExecutor
     from opendirector.domain.creation.commands import command_fingerprint
     from test_pipeline import _wait_pipeline
+    from opendirector.ports.gateway import gateway
 
     store, pid, session = project
-    runner, submit, _, _ = generation_input
+    runner, submit, path, _ = generation_input
+    cfg = runner.configs.save('image', 'https://openrouter.ai/api/v1', 'google/gemini-2.5-flash-image-preview', 'sk-test',
+        connection_type='api', protocol='openrouter', auth_mode='bearer', capability_auto_check=False)
+    spec = store.snapshot(pid).generationSpecs[0]
+    spec = spec.model_copy(update={'modelConfigId': UUID(cfg['id'])})
+    assert send(store, pid, 'generationSpec.update', session=session,
+                versions=[ver('generation_spec', spec)], spec=spec).status == 'applied'
+    snapshot = store.snapshot(pid)
+    target, spec = snapshot.canvasItems[0], snapshot.generationSpecs[0]
+    submit = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
+        payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id)))
     pipelines = runner.pipelines = PipelineExecutor(store, runner, runner.configs)
     start = parse_command(dict(commandId=uuid4(), projectId=pid, type='pipeline.start',
         payload=dict(scope=dict(kind='selection', itemIds=[submit.payload.originItemId]), cachePolicy='force_all')))
@@ -635,22 +647,34 @@ def test_f5_restart_does_not_reauthorize_already_accepted_pipeline_job(project, 
     task.update(status='interrupted', phase='poll', recovery='remote', resumeAllowed=True,
                 externalTaskId='ext-123')
     runner.checkpoint(pid, task, job.inputSnapshot)
+    gateway().results(str(runner.directory(pid)), str(job.id)).save_submission({'external_id': 'ext-123'})
     step = record['steps'][0]
     step.update(jobId=str(job.id), command=submit.model_dump(mode='json'), status='running')
     pipelines._save(record)
 
-    restarted = CreationGeneration(store, runner.configs, Provider())
-    restarted.provider.finish.set()
+    class RemoteRecoveryProvider:
+        def __init__(self):
+            self.submits = []
+            self.polls = []
+
+        def validate(self, kind, config):
+            pass
+
+        async def generate(self, config, task, submitted, **_kwargs):
+            if task.get('externalTaskId'):
+                self.polls.append(task['externalTaskId'])
+                return 'png', path.read_bytes()
+            self.submits.append(task)
+            raise AssertionError('unexpected new submit')
+
+    provider = RemoteRecoveryProvider()
+    restarted = CreationGeneration(store, runner.configs, provider)
     restarted_pipelines = PipelineExecutor(store, restarted, runner.configs)
 
     async def resume():
         await restarted.start()
         await restarted_pipelines.start()
         try:
-            async def fake_wait(_pid, _jid, *, recover_only=False, explicit_recover=False):
-                return restarted.get_job(pid, job.id)
-
-            restarted_pipelines._wait_job = fake_wait
             await restarted_pipelines._execute_step(record, step, asyncio.Semaphore(1))
             assert step['status'] == 'succeeded'
         finally:
@@ -658,7 +682,11 @@ def test_f5_restart_does_not_reauthorize_already_accepted_pipeline_job(project, 
             await restarted.close()
 
     asyncio.run(resume())
+    assert provider.submits == []
+    assert provider.polls == ['ext-123']
+    assert restarted.get_job(pid, job.id).status == 'succeeded'
     assert not restarted.media_inputs.authorizations
+    assert not restarted.media_inputs._folder(pid, job.id).exists()
 
 
 def test_f6_pipeline_retry_recovers_after_pre_submit_dispatch_failure(project, tmp_path, monkeypatch):
@@ -703,3 +731,106 @@ def test_f6_pipeline_retry_recovers_after_pre_submit_dispatch_failure(project, t
             await generation.close()
 
     asyncio.run(run())
+
+
+def test_preflight_rejects_oversized_and_stale_inputs_before_copying(project, generation_input, monkeypatch):
+    from opendirector.application.creation import linked_generation
+
+    store, pid, session = project
+    runner, command, _, asset = generation_input
+    copy_calls = []
+    open_calls = []
+    real_copy = CreationAssets.copy_input
+    real_open = MediaBindings.open_media
+
+    def spy_copy(self, snapshot, item, destination, *, for_publication=False):
+        copy_calls.append(item.id)
+        return real_copy(self, snapshot, item, destination, for_publication=for_publication)
+
+    def spy_open(self, item, *args, **kwargs):
+        open_calls.append(item.id)
+        return real_open(self, item, *args, **kwargs)
+
+    monkeypatch.setattr(CreationAssets, 'copy_input', spy_copy)
+    monkeypatch.setattr(MediaBindings, 'open_media', spy_open)
+
+    scope = runner.media_scope(command)
+    runner.media_inputs.confirm(session, command, scope)
+    with monkeypatch.context() as patch:
+        patch.setattr(linked_generation, 'MAX_IN_MEMORY_INPUT_BYTES', 64)
+        oversized = runner.prepare(command, session=session)
+    assert oversized.status == 'rejected'
+    assert copy_calls == []
+    assert open_calls == []
+    base = store.state_dir / 'creation-job-inputs'
+    assert not base.exists() or not [p for p in base.iterdir() if p.is_dir()]
+
+    snapshot = store.snapshot(pid)
+    target, spec = snapshot.canvasItems[0], snapshot.generationSpecs[0]
+    stale_cmd = parse_command(dict(
+        commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=[ver('canvas_item', target), dict(objectType='generation_spec', id=spec.id, revision=spec.revision + 5)],
+        payload=dict(specId=spec.id, expectedSpecRevision=spec.revision + 5, originItemId=target.id),
+    ))
+    runner.media_inputs.confirm(session, stale_cmd, runner.media_scope(stale_cmd))
+    stale = runner.prepare(stale_cmd, session=session)
+    assert stale.status == 'rejected'
+    assert any(issue.code == 'revision_conflict' for issue in stale.issues)
+    assert copy_calls == []
+    assert open_calls == []
+    assert not base.exists() or not [p for p in base.iterdir() if p.is_dir()]
+
+
+def test_startup_reconcile_cleans_orphan_and_terminal_freezes_preserving_live_and_recoverable(project, generation_input):
+    import asyncio
+    from filelock import FileLock
+
+    store, pid, session = project
+    runner, command, _, asset = generation_input
+    scope = runner.media_scope(command)
+    runner.media_inputs.confirm(session, command, scope)
+    accepted = runner.prepare(command, session=session)
+    assert accepted.status == 'accepted'
+    recoverable_job, = store.snapshot(pid).jobs
+    recoverable_folder = runner.media_inputs._folder(pid, recoverable_job.id)
+    assert recoverable_folder.is_dir()
+
+    second_cmd = parse_command(dict(
+        commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=[ver('canvas_item', store.snapshot(pid).canvasItems[0]),
+                          ver('generation_spec', store.snapshot(pid).generationSpecs[0])],
+        payload=dict(specId=command.payload.specId,
+                     expectedSpecRevision=store.snapshot(pid).generationSpecs[0].revision,
+                     originItemId=command.payload.originItemId),
+    ))
+    runner.media_inputs.confirm(session, second_cmd, runner.media_scope(second_cmd))
+    second_accepted = runner.prepare(second_cmd, session=session)
+    assert second_accepted.status == 'accepted'
+    terminal_job = next(j for j in store.snapshot(pid).jobs if j.id != recoverable_job.id)
+    task = runner.task(terminal_job)
+    task.update(status='failed', phase='submit', recovery='retry', resumeAllowed=False)
+    runner.checkpoint(pid, task, terminal_job.inputSnapshot)
+    terminal_folder = runner.media_inputs._folder(pid, terminal_job.id)
+    assert terminal_folder.is_dir()
+
+    orphan_folder = runner.media_inputs._folder(pid, uuid4())
+    orphan_folder.mkdir(parents=True, exist_ok=True)
+    (orphan_folder / str(asset.id)).write_bytes(b'orphan')
+
+    live_folder = runner.media_inputs._folder(pid, uuid4())
+    live_folder.mkdir(parents=True, exist_ok=True)
+    (live_folder / str(asset.id)).write_bytes(b'live')
+    live_lock = FileLock(live_folder.parent / (live_folder.name + '.lock'), timeout=0)
+    live_lock.acquire()
+    try:
+        restarted = CreationGeneration(store, runner.configs, Provider())
+        async def run():
+            await restarted.start()
+            await restarted.close()
+        asyncio.run(run())
+        assert not orphan_folder.exists()
+        assert not terminal_folder.exists()
+        assert recoverable_folder.is_dir()
+        assert live_folder.is_dir()
+    finally:
+        live_lock.release()

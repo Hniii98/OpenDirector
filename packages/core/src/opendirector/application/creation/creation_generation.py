@@ -12,7 +12,7 @@ import hmac
 import logging
 import re
 import secrets
-from uuid import uuid4, uuid5
+from uuid import UUID, uuid4, uuid5
 
 from filelock import FileLock, Timeout
 
@@ -752,6 +752,7 @@ class CreationGeneration(GenerationRuntime):
         check_availability: bool = True,
         wrap_provider_validate: bool = False,
         resolved_inputs=None,
+        run_prepare_inputs: bool = True,
     ):
         if resolved_inputs is None:
             config = self.configs.resolve(str(spec.modelConfigId), 'agent' if spec.kind == 'text' else spec.kind, require_running=True)
@@ -839,7 +840,7 @@ class CreationGeneration(GenerationRuntime):
         )
         task = self.task(stub)
         try:
-            if config['protocol'] != HARNESS_PROTOCOL and hasattr(self.provider, 'prepare_inputs'):
+            if run_prepare_inputs and config['protocol'] != HARNESS_PROTOCOL and hasattr(self.provider, 'prepare_inputs'):
                 if config['protocol'] == 'sandai_magi':
                     task['parameters'] = {'referenceMediaUrls': [
                         link.model_dump() for link in effective_spec.parameters.referenceMediaUrls]}
@@ -1218,7 +1219,7 @@ class CreationGeneration(GenerationRuntime):
                 self.voices.validate_selection(voice_config, prepared_spec.parameters.voice, prepared_spec.parameters.voiceSelection)
             except (ValueError, ProjectError) as error:
                 voice_failure = error
-        def accept(before):
+        def accept(before, *, run_prepare_inputs=True):
             if (pipeline_source and pipeline_source['modelConfigId'] in HARNESS_CONFIG_KINDS
                     and self._pipeline_cancelled(command.projectId, command.payload.batchId)):
                 raise ContractError('role_restricted', '流水线已取消。', command.payload.specId)
@@ -1290,6 +1291,7 @@ class CreationGeneration(GenerationRuntime):
                     harness_model=harness_model,
                     check_availability=capability_identity is not None,
                     wrap_provider_validate=False,
+                    run_prepare_inputs=run_prepare_inputs,
                 )
                 job = Job.model_validate({**stub.model_dump(), 'adapterParameters': parameters, 'execution': self._execution(effective_spec.kind, parameters, config, resolved)})
                 if job.inputSnapshot.model.protocol == HARNESS_PROTOCOL:
@@ -1321,7 +1323,10 @@ class CreationGeneration(GenerationRuntime):
                     self.projects.verify_session(command.projectId, session)
                 def same_config():
                     return scope == self.media_scope(command, snapshot=initial, retained=retained)
-                return self.media_inputs.freeze(initial, scope, command, session, accept, same_config, source)
+                return self.media_inputs.freeze(
+                    initial, scope, command, session, accept, same_config, source,
+                    preflight=lambda state: accept(state, run_prepare_inputs=False),
+                )
         return self.projects.commit(command, accept, session=session, source=source)
 
     async def execute(self, command, *, session=None, source='ui', agent_origin=None, consent_job_id=None,
@@ -1883,8 +1888,11 @@ class CreationGeneration(GenerationRuntime):
         self.cancelled.discard(job_id)
 
     async def start(self, *, workshop=None):
-        for project in self.projects.list_projects()['projects']:
-            snapshot = self.projects.snapshot(project['id'])
+        projects = self.projects.list_projects()['projects']
+        snapshots = {UUID(str(project['id'])): self.projects.snapshot(project['id']) for project in projects}
+        await asyncio.to_thread(self.media_inputs.reconcile, snapshots, self._dispatch_claim)
+        for project in projects:
+            snapshot = snapshots[UUID(str(project['id']))]
             if workshop and snapshot.editorDocuments:
                 await asyncio.to_thread(workshop.recover_interrupted_runs, snapshot.editorDocuments)
             for job in snapshot.jobs:

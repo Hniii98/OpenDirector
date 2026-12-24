@@ -1,5 +1,5 @@
 """Scoped, verified provider inputs. No paths or authorization in project commands."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
 import os
@@ -177,20 +177,36 @@ class GenerationInputs:
             self.discard(folder)
         folder.mkdir()
 
-    def freeze(self, snapshot, scope, command, session, accept, check_config, source):
+    def freeze(self, snapshot, scope, command, session, accept, check_config, source, *, preflight=None):
         pid = command.projectId
         job_id = uuid5(command.commandId, 'job')
         folder = self._folder(pid, job_id)
         folder.parent.mkdir(exist_ok=True)
-        claim = FileLock(gateway().child(folder.parent, folder.name + '.lock'), timeout=0)
-        try:
-            claim.acquire()
-        except Timeout:
-            raise ProjectError('正在准备该生成任务。', 409, code='storage_busy') from None
-        try:
+        with ExitStack() as claims:
+            claim = FileLock(gateway().child(folder.parent, folder.name + '.lock'), timeout=0)
+            try:
+                claim.acquire()
+            except Timeout:
+                raise ProjectError('正在准备该生成任务。', 409, code='storage_busy') from None
+            claims.callback(claim.release)
             prior = self.projects.replay(command)
             if prior is not None:
                 return prior
+            try:
+                validate_command(command, snapshot)
+                for entry in scope['inputs']:
+                    asset = next(a for a in snapshot.assets if str(a.id) == entry['assetId'])
+                    if asset.metadata.size > MAX_IN_MEMORY_INPUT_BYTES:
+                        raise ProjectError('原件体积超过当前操作内存上限，请先裁切或使用流式工具。', 413, code='media_too_large')
+                if preflight is not None:
+                    with self.use(snapshot, scope):
+                        preflight(snapshot)
+            except (ContractError, ValueError, ProjectError) as failure:
+                def reject(before, issue=failure):
+                    if before != snapshot:
+                        raise ContractError('revision_conflict', '生成依据已变化，请重新检查。')
+                    raise issue
+                return self.projects.commit(command, reject, session=session, source=source)
             self.require_ready(snapshot, scope)
             self.require(command, session, scope)
             fingerprint = command_fingerprint(command)
@@ -216,6 +232,12 @@ class GenerationInputs:
                 for job in accepted:
                     target = self._folder(pid, job.id)
                     if job.id != job_id:
+                        target_claim = FileLock(gateway().child(folder.parent, target.name + '.lock'), timeout=0)
+                        try:
+                            target_claim.acquire()
+                        except Timeout:
+                            raise ProjectError('正在准备该生成任务。', 409, code='storage_busy') from None
+                        claims.callback(target_claim.release)
                         self._prepare_folder(target, fingerprint)
                         folders.append(target)
                         for entry in scope['inputs']:
@@ -258,8 +280,6 @@ class GenerationInputs:
                 if not committing:
                     for target in folders:
                         self.discard(target)
-        finally:
-            claim.release()
 
     @staticmethod
     def discard(folder):
@@ -322,3 +342,51 @@ class GenerationInputs:
             self.discard(folder)
         with self.lock:
             self.authorizations.pop((job.projectId, job.id), None)
+
+    def reconcile(self, snapshots=None, dispatch_claim=None):
+        base = gateway().directory(gateway().child(self.projects.state_dir, 'creation-job-inputs'))
+        if not base.is_dir():
+            return
+        for entry in list(base.iterdir()):
+            if not entry.is_dir() or len(entry.name) != 73 or entry.name[36] != '-':
+                continue
+            try:
+                project_id = UUID(entry.name[:36])
+                job_id = UUID(entry.name[37:])
+            except ValueError:
+                continue
+            with ExitStack() as claims:
+                folder_claim = FileLock(gateway().child(base, entry.name + '.lock'), timeout=0)
+                try:
+                    folder_claim.acquire()
+                except Timeout:
+                    continue
+                claims.callback(folder_claim.release)
+                if dispatch_claim is not None:
+                    job_claim = dispatch_claim(project_id, job_id)
+                    try:
+                        job_claim.acquire()
+                    except Timeout:
+                        continue
+                    claims.callback(job_claim.release)
+                if snapshots is not None and project_id in snapshots:
+                    snapshot = snapshots[project_id]
+                else:
+                    try:
+                        snapshot = self.projects.snapshot(project_id)
+                    except ProjectError as error:
+                        if error.status == 404:
+                            snapshot = None
+                        else:
+                            continue
+                    except OSError:
+                        continue
+                job = None if snapshot is None else next((j for j in snapshot.jobs if j.id == job_id), None)
+                terminal = job is not None and (
+                    job.status == 'succeeded'
+                    or (job.status in {'failed', 'cancelled'} and job.recovery == 'retry' and not job.resumeAllowed)
+                )
+                if snapshot is None or job is None or terminal:
+                    self.discard(entry)
+                    with self.lock:
+                        self.authorizations.pop((project_id, job_id), None)
