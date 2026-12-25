@@ -36,12 +36,11 @@ type PendingLinkedEntry = {
   signal?: AbortSignal;
   running?: boolean;
 };
-type TargetTransition = { before: CanvasNode; after: CanvasNode };
 type TargetSlot = {
   controller: AbortController;
   holds: number;
   gate?: { promise: Promise<void>; open: () => void };
-  transitions: TargetTransition[];
+  lastCommit?: { before: CanvasNode; after: CanvasNode };
 };
 const active = (task: MediaTask) => !task.errorCode && !["completed", "cancelled", "failed"].includes(task.status);
 
@@ -62,7 +61,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
   const slotOf = (targetId: string) => {
     let slot = targetSlots.current.get(targetId);
     if (!slot) {
-      slot = { controller: new AbortController(), holds: 0, transitions: [] };
+      slot = { controller: new AbortController(), holds: 0 };
       targetSlots.current.set(targetId, slot);
     }
     return slot;
@@ -77,9 +76,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     }
     return slot;
   };
-  const unhold = (targetId: string) => {
-    const slot = targetSlots.current.get(targetId);
-    if (!slot) return;
+  const unhold = (slot: TargetSlot) => {
     slot.holds = Math.max(0, slot.holds - 1);
     if (slot.holds === 0 && slot.gate) {
       const { open } = slot.gate;
@@ -117,16 +114,14 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     if (signal?.aborted || projectAbort.current.signal.aborted) return undefined;
     const slot = hold(targetId);
     try {
-      let rebased = expected;
-      for (const step of slot.transitions) {
-        if (uploadTargetUnchanged(rebased, step.before)) rebased = step.after;
-      }
+      const rebased = slot.lastCommit && uploadTargetUnchanged(expected, slot.lastCommit.before)
+        ? slot.lastCommit.after
+        : expected;
       return await run(rebased, (before, after) => {
-        slot.transitions.push({ before, after });
-        if (slot.transitions.length > 8) slot.transitions.shift();
+        slot.lastCommit = { before, after };
       });
     } finally {
-      unhold(targetId);
+      unhold(slot);
     }
   }
 
@@ -256,7 +251,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     );
     if (stale()) return;
     const input = { project: originProject, session: sessionId, ...selectionOptions };
-    if (replaceTargetId) hold(replaceTargetId);
+    const held = replaceTargetId ? hold(replaceTargetId) : undefined;
     try {
       const result = await (files ? desktop!.dropLinkedMedia!(input, files) : desktop!.selectLinkedMedia!(input));
       if (stale()) {
@@ -287,7 +282,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     } catch (error) {
       if (!stale()) notify(errorMessage(error));
     } finally {
-      if (replaceTargetId) unhold(replaceTargetId);
+      if (held) unhold(held);
     }
   }
 

@@ -47,7 +47,7 @@ try {
     document.nodes = [node];
     const saved = await importWorkspaceDocument(document);
     await releaseBackendProject();
-    return { id: saved.id, node: node.id };
+    return { id: saved.id, title: saved.title, node: node.id };
   });
   await seed.close();
   const nodeId = project.node;
@@ -157,7 +157,7 @@ try {
     document.nodes = [node];
     const saved = await importWorkspaceDocument(document);
     await releaseBackendProject();
-    return { id: saved.id, node: node.id };
+    return { id: saved.id, title: saved.title, node: node.id };
   });
   await seedFailure.close();
   await failing.goto(`${base}/ai-tool/ai-canvas/${failureProject.id}`);
@@ -216,7 +216,7 @@ try {
     const c = (await client.importBlob(toBlob(picA), "linked-c.png", "image")).assetId;
     const d = (await client.importBlob(toBlob(picB), "linked-d.png", "image")).assetId;
     await releaseBackendProject();
-    return { id: saved.id, node: node.id, assets: { a, b, c, d } };
+    return { id: saved.id, title: saved.title, node: node.id, assets: { a, b, c, d } };
   }, { picA: picture.buffer.toString("base64"), picB: replacement.buffer.toString("base64") });
   await linkedSeed.close();
 
@@ -238,13 +238,23 @@ try {
       pickerOpen: false,
       deferPicker: false,
       resolvePendingPicker: null,
+      pendingPickers: [],
       deferNextPicker() {
         state.deferPicker = true;
       },
+      resolvePickerAt(index, task) {
+        const resolve = state.pendingPickers[index];
+        state.pendingPickers[index] = null;
+        if (state.resolvePendingPicker === resolve) state.resolvePendingPicker = null;
+        state.pickerOpen = state.pendingPickers.some(Boolean);
+        if (resolve) resolve(task);
+      },
       resolvePicker(task) {
         const resolve = state.resolvePendingPicker;
+        const index = state.pendingPickers.indexOf(resolve);
+        if (index >= 0) state.pendingPickers[index] = null;
         state.resolvePendingPicker = null;
-        state.pickerOpen = false;
+        state.pickerOpen = state.pendingPickers.some(Boolean);
         if (resolve) resolve(task);
       },
     };
@@ -274,6 +284,7 @@ try {
           state.pickerOpen = true;
           const next = await new Promise((resolve) => {
             state.resolvePendingPicker = resolve;
+            state.pendingPickers.push(resolve);
           });
           if (!next) return { tasks: [] };
           state.tasks.push({ ...next });
@@ -596,6 +607,54 @@ try {
   assert.equal(await linkedPage.locator(".cw-toast [role=alert]").count(), 0);
   const toasts7b = await linkedPage.locator(".cw-toast [role=status]").allTextContents();
   assert.equal(toasts7b.some((text) => /could not be placed|changed|failed/i.test(text)), false, `unexpected toast: ${toasts7b.join("; ")}`);
+
+  const switchProject = async (name) => {
+    await linkedPage.getByRole("button", { name: "Switch project", exact: true }).click();
+    await linkedPage.getByRole("menuitemradio", { name, exact: true }).click();
+    await linkedPage
+      .locator('[data-testid="canvas-workspace"][aria-busy="false"] .cw-project-heading')
+      .getByText(name, { exact: true })
+      .waitFor();
+  };
+
+  await linkedPage.evaluate(() => {
+    window.__linkedHarness.pendingPickers = [];
+  });
+  await linkedPage.evaluate(() => window.__linkedHarness.deferNextPicker());
+  await targetNode.click({ button: "right" });
+  await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+  await linkedPage.waitForFunction(() => window.__linkedHarness.pendingPickers.length === 1);
+  await switchProject(project.title);
+  await switchProject(linkedProject.title);
+  await targetNode.waitFor();
+  await triggerReplaceWith({
+    importId: "imp-a9", assetId: seedAssetA, name: "linked-a.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await linkedPage.evaluate(() => window.__linkedHarness.deferNextPicker());
+  await targetNode.click({ button: "right" });
+  await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+  await linkedPage.waitForFunction(() => window.__linkedHarness.pendingPickers.length === 2);
+  await linkedPage.evaluate(() => window.__linkedHarness.resolvePickerAt(0, null));
+  await linkedPage.waitForTimeout(150);
+  await completeTask("imp-a9");
+  await linkedPage.waitForTimeout(700);
+  const switchHeldSnap = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+  assert.equal(
+    switchHeldSnap.canvasItems.find((entry) => entry.id === linkedProject.node)?.binding?.objectRef?.assetId,
+    seedAssetC,
+    "stale picker from before A->B->A switch must not release the reopened slot gate",
+  );
+  const prevSrc9 = await targetNode.locator("img").getAttribute("src");
+  await linkedPage.evaluate((task) => window.__linkedHarness.resolvePickerAt(1, task), {
+    importId: "imp-b9", assetId: seedAssetD, name: "linked-d.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await completeTask("imp-b9");
+  await waitForBoundAsset(seedAssetD, prevSrc9);
+  assert.equal(await linkedPage.locator(".cw-toast [role=alert]").count(), 0);
+  const toasts9 = await linkedPage.locator(".cw-toast [role=status]").allTextContents();
+  assert.equal(toasts9.some((text) => /could not be placed|changed|failed/i.test(text)), false, `unexpected toast: ${toasts9.join("; ")}`);
 
   let rejectOnce = true;
   const rejectCommandsRoute = async (route) => {
