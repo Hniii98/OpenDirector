@@ -102,7 +102,7 @@ export function WorkspaceSideDrawer({
   }
 
   const panelTitle = {
-    assets: t("canvas.workspace.panel.assets"),
+    assets: t(rt.linkedMedia.enabled ? "canvas.linked.linked" : "canvas.workspace.panel.assets"),
     search: t("canvas.workspace.panel.search"),
     history: t("canvas.workspace.toolbar.history"),
   }[panel];

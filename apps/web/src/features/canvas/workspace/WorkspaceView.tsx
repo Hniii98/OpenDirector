@@ -1545,8 +1545,10 @@ export function WorkspaceView({ rt, editingState, editSession }: {
         <CanvasToolRail
           readOnly={readOnly}
           libraryOpen={libraryOpen}
+          linkedMediaOpen={panel === "assets"}
           onCreate={(kind) => addNode(kind)}
           onAssets={() => setLibraryOpen(true)}
+          onLinkedMedia={rt.linkedMedia.enabled ? () => togglePanel("assets") : undefined}
           onUpload={() => openFilePicker()}
         />
         {!doc.nodes.length && ready && (

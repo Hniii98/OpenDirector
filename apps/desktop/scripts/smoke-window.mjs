@@ -140,6 +140,10 @@ export async function smokeWindow({ window, host, getLocale }) {
     const current = await window.webContents.executeJavaScript('document.documentElement.lang');
     if (current !== language || getLocale() !== language) throw new Error('Desktop locale synchronization failed');
     if (!(await window.webContents.executeJavaScript('!!document.querySelector(".react-flow") && !!document.querySelector(".cw-save-status i.saved")'))) throw new Error('Canvas was lost during language switching');
+    await window.webContents.executeJavaScript("document.querySelector('.cw-rail-button[data-rail-action=\"linked-media\"]').click()");
+    await waitFor(() => window.webContents.executeJavaScript(`!!document.querySelector('.cw-linked') && document.querySelector('.cw-side-panel h2')?.textContent === ${JSON.stringify(language === 'en-US' ? 'Linked media' : '原位引用素材')} && document.querySelector('.cw-rail-button[data-rail-action="linked-media"]')?.getAttribute('aria-expanded') === 'true'`), 'Linked media panel did not open from rail');
+    await window.webContents.executeJavaScript("document.querySelector('.cw-rail-button[data-rail-action=\"linked-media\"]').click()");
+    await waitFor(() => window.webContents.executeJavaScript("!document.querySelector('.cw-linked') && document.querySelector('.cw-rail-button[data-rail-action=\"linked-media\"]')?.getAttribute('aria-expanded') === 'false'"), 'Linked media panel did not close from rail');
     const settingsStyle = await window.webContents.executeJavaScript(`(() => {
       const button = document.querySelector('.od-sidebar-settings .cw-icon-button');
       return button && getComputedStyle(button).visibility === 'visible' && button.querySelector('svg') && !button.textContent.trim();
