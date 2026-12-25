@@ -222,6 +222,10 @@ export function CanvasVideoPreview({
   const retryOriginal = () => {
     if (streamFailed && requestedSeek.current === undefined && currentTime > 0)
       requestedSeek.current = currentTime;
+    if (streamFailed && element.current) {
+      element.current.removeAttribute("src");
+      element.current.load();
+    }
     setStreamResult(undefined);
     setPlaybackError(false);
     resolved.retry(streamFailed);

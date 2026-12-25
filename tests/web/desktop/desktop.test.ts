@@ -47,3 +47,121 @@ test("retrying a linked original clears whole-file fallback state", async () => 
   assert.equal(nextWholeFileSource(false, src), undefined);
   assert.equal(nextWholeFileSource(true, undefined), undefined);
 });
+
+test("mixed desktop imports preserve reference target and indices and abort remainder on project switch", async () => {
+  const { runMixedDesktopImport } = await import("../../../apps/web/src/features/media-tools/editorMedia.ts");
+  const files = [
+    new File(["v"], "clip.mp4", { type: "video/mp4" }),
+    new File(["t"], "notes.txt", { type: "text/plain" }),
+    new File(["i"], "frame.png", { type: "image/png" }),
+  ];
+  let current = "proj-a";
+  const seen: unknown[] = [];
+  await runMixedDesktopImport({
+    files,
+    project: "proj-a",
+    refTarget: "gen-node-1",
+    currentProject: () => current,
+    startOriginals: async (originals, context) => {
+      seen.push({ kind: "originals", context, items: originals.map((o) => [o.index, o.file.name]) });
+      return true;
+    },
+    importManaged: async (managed, context) => {
+      seen.push({ kind: "managed", context, items: managed.map((m) => [m.index, m.file.name]) });
+      return true;
+    },
+  });
+  assert.deepEqual(seen, [
+    { kind: "originals", context: { project: "proj-a", refTarget: "gen-node-1" }, items: [[0, "clip.mp4"], [2, "frame.png"]] },
+    { kind: "managed", context: { project: "proj-a", refTarget: "gen-node-1" }, items: [[1, "notes.txt"]] },
+  ]);
+
+  let managedCalled = false;
+  await runMixedDesktopImport({
+    files,
+    project: "proj-a",
+    refTarget: "gen-node-1",
+    currentProject: () => current,
+    startOriginals: async () => {
+      current = "proj-b";
+      return true;
+    },
+    importManaged: async () => {
+      managedCalled = true;
+      return true;
+    },
+  });
+  assert.equal(managedCalled, false);
+});
+
+test("late linked selections cancel pending tasks and refresh when already registered or cancel fails", async () => {
+  const { reconcileLateLinkedSelection } = await import("../../../apps/web/src/desktop.ts");
+  const cancelled: string[] = [];
+  let refreshes = 0;
+  const tasks: MediaTask[] = [
+    { importId: "imp-1", assetId: "a1", name: "a.mp4", kind: "video", status: "preparing", bytesRead: 1, preview: false, retryable: false },
+    { importId: "imp-2", assetId: "a2", name: "b.mp4", kind: "video", status: "registered", bytesRead: 2, preview: false, retryable: false },
+  ];
+  await reconcileLateLinkedSelection(
+    tasks,
+    async (id) => {
+      cancelled.push(id);
+      if (id === "imp-2") throw new Error("import_closed");
+    },
+    async () => { refreshes += 1; },
+  );
+  assert.deepEqual(cancelled.sort(), ["imp-1", "imp-2"]);
+  assert.equal(refreshes, 1);
+
+  refreshes = 0;
+  cancelled.length = 0;
+  await reconcileLateLinkedSelection(
+    [tasks[0]!],
+    async (id) => { cancelled.push(id); },
+    async () => { refreshes += 1; },
+  );
+  assert.deepEqual(cancelled, ["imp-1"]);
+  assert.equal(refreshes, 0);
+});
+
+test("linked video retry re-issues streaming immediately without whole-file fallback", async () => {
+  const { resolvePlaybackMedia } = await import("../../../apps/web/src/desktop.ts");
+  let streamCalls = 0;
+  let blobCalls = 0;
+  const firstRetry = await resolvePlaybackMedia({
+    pinned: true,
+    linkedEnabled: true,
+    wholeFile: true,
+    stream: async () => {
+      streamCalls += 1;
+      return "opendirector://app/_video/recovered";
+    },
+    isLinked: async () => true,
+    wholeFileUrl: async () => {
+      blobCalls += 1;
+      return "blob:never";
+    },
+  });
+  assert.deepEqual(firstRetry, { src: "opendirector://app/_video/recovered", streaming: true });
+  assert.equal(streamCalls, 1);
+  assert.equal(blobCalls, 0);
+
+  streamCalls = 0;
+  const managedFallback = await resolvePlaybackMedia({
+    pinned: true,
+    linkedEnabled: true,
+    wholeFile: true,
+    stream: async () => {
+      streamCalls += 1;
+      return "opendirector://app/_video/unused";
+    },
+    isLinked: async () => false,
+    wholeFileUrl: async () => {
+      blobCalls += 1;
+      return "blob:managed";
+    },
+  });
+  assert.deepEqual(managedFallback, { src: "blob:managed", streaming: false });
+  assert.equal(streamCalls, 0);
+  assert.equal(blobCalls, 1);
+});

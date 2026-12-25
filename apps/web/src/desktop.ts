@@ -20,6 +20,46 @@ export function nextWholeFileSource(useWholeFile: boolean, source?: string | nul
   return useWholeFile && source ? source : undefined;
 }
 
+export async function reconcileLateLinkedSelection(
+  tasks: MediaTask[],
+  cancel: (importId: string) => Promise<unknown>,
+  refresh: () => Promise<unknown>,
+) {
+  let needsRefresh = tasks.some((task) =>
+    task.status === "registering" || task.status === "registered" || task.status === "completed");
+  await Promise.all(tasks.map(async (task) => {
+    try {
+      await cancel(task.importId);
+    } catch {
+      needsRefresh = true;
+    }
+  }));
+  if (needsRefresh) await refresh().catch(() => {});
+}
+
+export async function resolvePlaybackMedia(opts: {
+  pinned: boolean;
+  linkedEnabled: boolean;
+  wholeFile: boolean;
+  stream: () => Promise<string | undefined>;
+  isLinked: () => Promise<boolean>;
+  wholeFileUrl: () => Promise<string>;
+}): Promise<{ src: string; streaming: boolean } | undefined> {
+  if (opts.pinned && !opts.wholeFile) {
+    const src = await opts.stream();
+    if (src) return { src, streaming: true };
+  }
+  if (opts.pinned && opts.linkedEnabled && await opts.isLinked()) {
+    if (opts.wholeFile) {
+      const src = await opts.stream();
+      return src ? { src, streaming: true } : undefined;
+    }
+    return undefined;
+  }
+  const src = await opts.wholeFileUrl();
+  return { src, streaming: false };
+}
+
 export function linkedOriginalState(status: string, task?: MediaTask, operation?: MediaChange) {
   const busy = operation?.status === "queued" || operation?.status === "running";
   return {

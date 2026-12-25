@@ -21,7 +21,7 @@ import { importWorkspaceDocument, prefetchWorkspaceProjects, workspaceProjection
 import { downloadFile, downloadFilename } from "../../library/assets";
 import { referenceIssueText, referenceIssue } from "../connectionPolicy";
 
-import { classifyImportFile, shouldLinkInPlace, splitOriginals } from "../../media-tools/editorMedia";
+import { classifyImportFile, runMixedDesktopImport, shouldLinkInPlace } from "../../media-tools/editorMedia";
 import { lockedNodeIds } from "../hierarchy";
 import { readImportBatch } from "../../library/importBatch";
 import {
@@ -893,112 +893,140 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
     }
     fileInput.current?.click();
   };
-  const importOriginals = async (files?: File[], point?: Point, multiple = true, offset = 0) => {
-    const expected = uploadTarget.current ? uploadSource.current : null;
-    const refTarget = referenceTarget.current;
-    const project = historyRef.current.present.id;
-    const origin = point ?? center();
-    uploadTarget.current = uploadSource.current = referenceTarget.current = null;
+  const importOriginals = async (
+    files?: File[],
+    point?: Point,
+    multiple = true,
+    context?: {
+      project: string;
+      expected: WorkspaceRuntime["uploadSource"]["current"];
+      refTarget: string | null;
+      origin: Point;
+      indices?: number[];
+    },
+  ) => {
+    const expected = context ? context.expected : uploadTarget.current ? uploadSource.current : null;
+    const refTarget = context ? context.refTarget : referenceTarget.current;
+    const project = context ? context.project : historyRef.current.present.id;
+    const origin = context ? context.origin : point ?? center();
+    if (!context) uploadTarget.current = uploadSource.current = referenceTarget.current = null;
     const kind = expected?.node.type;
     const expectedKind = kind === "video" || kind === "image" || kind === "audio" ? kind : undefined;
     return linkedMedia.start(files, { multiple, expectedKind }, async (task, index) => {
+      if (historyRef.current.present.id !== project) return;
       const asset = creationClient(project).snapshot.assets.find((value) => value.id === task.assetId);
       if (!asset) throw new Error(t("errors.backend.assetIdentity"));
       assertUpload(asset.kind, expected ? "replace" : "create", expected?.node.type);
       const resource = await workspaceProjection(project).resource(assetReference(asset));
-      await placeResources([{ index: offset + index, value: resource }], [], [], project, expected, refTarget, origin, false, true);
+      if (historyRef.current.present.id !== project) return;
+      await placeResources(
+        [{ index: context?.indices?.[index] ?? index, value: resource }],
+        [], [], project, expected, refTarget, origin, false, true,
+      );
     });
   };
   const importFiles = async (files: File[], point?: Point, waitForSave = false, pasted = false) => {
-    if (shouldLinkInPlace({
-      enabled: linkedMedia.enabled,
-      copy: linkedMedia.copy,
-      pasted,
-      waitForSave,
-      hasUploadTarget: Boolean(uploadTarget.current),
-    })) {
-      const { originals, managed } = splitOriginals(files);
-      if (originals.length) {
-        const started = await importOriginals(originals, point, true, managed.length);
-        if (!managed.length) return started;
-        files = managed;
-      }
-    }
     const target = waitForSave ? null : uploadTarget.current;
     const expected = target ? uploadSource.current : null;
+    const refTarget = waitForSave ? null : referenceTarget.current;
+    const importDocumentId = historyRef.current.present.id;
+    const origin = point ?? center();
     uploadSource.current = null;
     uploadTarget.current = null;
-    let refTarget = waitForSave ? null : referenceTarget.current;
-    const importDocumentId = historyRef.current.present.id;
     referenceTarget.current = null;
-    const controller = new AbortController();
-    importAbort.current?.abort();
-    importAbort.current = controller;
-    try {
-      if (target && files.length !== 1)
-        throw new Error(t("canvas.workspace.error.replaceSingleFile"));
-      if (
-        target &&
-        (!expected ||
-          expected.projectId !== importDocumentId ||
-          expected.node.id !== target)
-      )
-        throw new Error(t("canvas.workspace.error.uploadTargetChanged"));
-      const origin = point ?? center();
-      const { successes, failures } = await readImportBatch(
-        files,
-        async (file, signal) => {
-          const validate = (kind: CanvasResource["kind"]) =>
-            assertUpload(
-              kind,
-              !target
-                ? "create"
-                : expected!.node.type === "subject"
-                  ? `subject-${expected!.subjectSlot ?? (kind === "audio" ? "voice" : "main")}`
-                  : "replace",
-              expected?.node.type,
-            );
-          validate(classifyImportFile(file).kind);
-          const projection = workspaceProjection(importDocumentId);
-          let resource = await projection.importFile(file, signal);
-          validate(resource.kind);
-          if (!target) await projection.stageCanvasFile(file, resource, signal);
-          if (expected?.node.type === "subject") {
-            // Validate the slot before registering, then retain the canonical
-            // project resource so a later projection cannot change its identity.
-            subjectWithResource(
-              expected.node.data.subject,
-              resource,
-              expected.subjectSlot,
-            );
-            if (!resource.assetId) {
-              const ref = await creationClient(importDocumentId).importBlob(
-                file,
-                file.name,
-                resource.kind,
+    const runManaged = async (batchFiles: File[], originalIndices?: number[]) => {
+      const controller = new AbortController();
+      importAbort.current?.abort();
+      importAbort.current = controller;
+      try {
+        if (target && batchFiles.length !== 1)
+          throw new Error(t("canvas.workspace.error.replaceSingleFile"));
+        if (
+          target &&
+          (!expected ||
+            expected.projectId !== importDocumentId ||
+            expected.node.id !== target)
+        )
+          throw new Error(t("canvas.workspace.error.uploadTargetChanged"));
+        const { successes, failures } = await readImportBatch(
+          batchFiles,
+          async (file, signal) => {
+            const validate = (kind: CanvasResource["kind"]) =>
+              assertUpload(
+                kind,
+                !target
+                  ? "create"
+                  : expected!.node.type === "subject"
+                    ? `subject-${expected!.subjectSlot ?? (kind === "audio" ? "voice" : "main")}`
+                    : "replace",
+                expected?.node.type,
               );
-              resource = await workspaceProjection(importDocumentId).resource(ref);
+            validate(classifyImportFile(file).kind);
+            const projection = workspaceProjection(importDocumentId);
+            let resource = await projection.importFile(file, signal);
+            validate(resource.kind);
+            if (!target) await projection.stageCanvasFile(file, resource, signal);
+            if (expected?.node.type === "subject") {
               subjectWithResource(
                 expected.node.data.subject,
                 resource,
                 expected.subjectSlot,
               );
+              if (!resource.assetId) {
+                const ref = await creationClient(importDocumentId).importBlob(
+                  file,
+                  file.name,
+                  resource.kind,
+                );
+                resource = await workspaceProjection(importDocumentId).resource(ref);
+                subjectWithResource(
+                  expected.node.data.subject,
+                  resource,
+                  expected.subjectSlot,
+                );
+              }
             }
-          }
-          return resource;
-        },
-        controller.signal,
-      );
-      if (target && failures.length) throw new Error(failures[0]!.message);
-      return await placeResources(successes, failures, files, importDocumentId, expected, refTarget, origin,
-        waitForSave, false, controller);
-    } catch (error) {
-      if (waitForSave) throw error;
-      if (!controller.signal.aborted)
-        notify(error instanceof Error ? error.message : t("canvas.workspace.toast.assetImportFailed"));
-    } finally {
-      if (importAbort.current === controller) importAbort.current = null;
+            return resource;
+          },
+          controller.signal,
+        );
+        if (historyRef.current.present.id !== importDocumentId) return;
+        if (target && failures.length) throw new Error(failures[0]!.message);
+        const mapped = originalIndices
+          ? successes.map((entry) => ({ ...entry, index: originalIndices[entry.index] ?? entry.index }))
+          : successes;
+        return await placeResources(mapped, failures, batchFiles, importDocumentId, expected, refTarget, origin,
+          waitForSave, false, controller);
+      } catch (error) {
+        if (waitForSave) throw error;
+        if (!controller.signal.aborted)
+          notify(error instanceof Error ? error.message : t("canvas.workspace.toast.assetImportFailed"));
+      } finally {
+        if (importAbort.current === controller) importAbort.current = null;
+      }
+    };
+    if (shouldLinkInPlace({
+      enabled: linkedMedia.enabled,
+      copy: linkedMedia.copy,
+      pasted,
+      waitForSave,
+      hasUploadTarget: Boolean(target),
+    })) {
+      return runMixedDesktopImport({
+        files,
+        project: importDocumentId,
+        refTarget,
+        currentProject: () => historyRef.current.present.id,
+        startOriginals: (originals, context) => importOriginals(
+          originals.map((item) => item.file),
+          origin,
+          true,
+          { project: context.project, expected, refTarget: context.refTarget, origin, indices: originals.map((item) => item.index) },
+        ),
+        importManaged: (managed) => runManaged(managed.map((item) => item.file), managed.map((item) => item.index)),
+      });
     }
+    return runManaged(files);
   };
   const placeResources = async (
     successes: { index: number; value: CanvasResource }[], failures: { name: string; message: string }[],

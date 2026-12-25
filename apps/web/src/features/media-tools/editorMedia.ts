@@ -44,13 +44,43 @@ export function shouldLinkInPlace(opts: {
   return opts.enabled && !opts.copy && !opts.pasted && !opts.waitForSave && !opts.hasUploadTarget;
 }
 
-export function splitOriginals(files: File[]) {
-  const originals: File[] = [], managed: File[] = [];
-  for (const file of files) {
+export function partitionOriginals(files: File[]) {
+  const originals: { file: File; index: number }[] = [];
+  const managed: { file: File; index: number }[] = [];
+  for (let index = 0; index < files.length; index += 1) {
+    const file = files[index]!;
     const { kind } = classifyImportFile(file);
-    (kind === "image" || kind === "video" || kind === "audio" ? originals : managed).push(file);
+    (kind === "image" || kind === "video" || kind === "audio" ? originals : managed).push({ file, index });
   }
   return { originals, managed };
+}
+
+export function splitOriginals(files: File[]) {
+  const { originals, managed } = partitionOriginals(files);
+  return { originals: originals.map((item) => item.file), managed: managed.map((item) => item.file) };
+}
+
+export async function runMixedDesktopImport<T>(opts: {
+  files: File[];
+  project: string;
+  refTarget: string | null;
+  currentProject: () => string;
+  startOriginals: (
+    originals: { file: File; index: number }[],
+    context: { project: string; refTarget: string | null },
+  ) => Promise<T>;
+  importManaged: (
+    managed: { file: File; index: number }[],
+    context: { project: string; refTarget: string | null },
+  ) => Promise<T>;
+}): Promise<T> {
+  const { originals, managed } = partitionOriginals(opts.files);
+  const context = { project: opts.project, refTarget: opts.refTarget };
+  if (originals.length) {
+    const started = await opts.startOriginals(originals, context);
+    if (!managed.length || opts.currentProject() !== opts.project) return started;
+  }
+  return opts.importManaged(managed, context);
 }
 
 export function classifyImportFile(file: Pick<File, "name" | "type">): {
