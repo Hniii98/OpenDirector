@@ -234,6 +234,7 @@ try {
       queue: [],
       tasks: [],
       cancelled: [],
+      pollCount: 0,
       pickerOpen: false,
       deferPicker: false,
       resolvePendingPicker: null,
@@ -311,7 +312,10 @@ try {
       return;
     }
     if (method === "GET") {
-      const tasks = await linkedPage.evaluate(() => window.__linkedHarness.tasks);
+      const tasks = await linkedPage.evaluate(() => {
+        window.__linkedHarness.pollCount += 1;
+        return window.__linkedHarness.tasks;
+      });
       await route.fulfill({ contentType: "application/json", body: JSON.stringify(tasks) });
       return;
     }
@@ -529,6 +533,54 @@ try {
   await linkedPage.evaluate(() => window.__linkedHarness.resolvePicker(null));
   await waitForBoundAsset(seedAssetA, prevSrc6);
   assert.equal(await linkedPage.locator(".cw-toast [role=alert]").count(), 0);
+
+  let rejectOnce = true;
+  const rejectCommandsRoute = async (route) => {
+    if (route.request().method() === "POST" && rejectOnce) {
+      rejectOnce = false;
+      const body = JSON.parse(route.request().postData() || "{}");
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          commandId: body.commandId ?? "",
+          projectId: linkedProject.id,
+          inputFingerprint: "",
+          status: "rejected",
+          changed: [],
+          jobIds: [],
+          issues: [
+            {
+              code: "revision_conflict",
+              message: "Simulated save conflict",
+              objectId: linkedProject.node,
+              field: null,
+            },
+          ],
+          eventCursor: 1,
+        }),
+      });
+      return;
+    }
+    await route.continue();
+  };
+  await linkedPage.route(`**/api/creation/projects/${linkedProject.id}/commands`, rejectCommandsRoute);
+  await triggerReplaceWith({
+    importId: "imp-fail-1", assetId: seedAssetB, name: "linked-fail.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await completeTask("imp-fail-1");
+  await linkedPage.locator(".cw-toast [role=status], .cw-toast [role=alert]")
+    .filter({ hasText: /placement|conflict|could not be placed|failed|not saved|changed/i })
+    .first()
+    .waitFor();
+  const failedRowText = await linkedPage.locator(".cw-linked").textContent();
+  assert.equal(/linked-fail\.png[\s\S]{0,80}(Verifying|Preparing|Registering)/i.test(failedRowText || ""), false);
+  const pollsAfterFail = await linkedPage.evaluate(() => window.__linkedHarness.pollCount);
+  await linkedPage.waitForTimeout(1200);
+  const pollsLater = await linkedPage.evaluate(() => window.__linkedHarness.pollCount);
+  assert.equal(pollsLater, pollsAfterFail, "polling must stop after a rejected placement settles the task as failed");
+  await linkedPage.unroute(`**/api/creation/projects/${linkedProject.id}/commands`, rejectCommandsRoute);
 
   await linkedPage.evaluate((tasks) => {
     window.__linkedHarness.queue.push(tasks[0], tasks[1]);

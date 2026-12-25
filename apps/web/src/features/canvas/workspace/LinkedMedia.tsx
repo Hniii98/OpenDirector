@@ -37,7 +37,7 @@ type PendingLinkedEntry = {
 type TargetFence = {
   openPickers: number;
   active?: AbortController;
-  waiters: (() => void)[];
+  closed?: { promise: Promise<void>; open: () => void };
 };
 const active = (task: MediaTask) => !task.errorCode && !["completed", "cancelled", "failed"].includes(task.status);
 
@@ -58,15 +58,16 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
   const fenceOf = (targetId: string) => {
     let fence = targetFences.current.get(targetId);
     if (!fence) {
-      fence = { openPickers: 0, waiters: [] };
+      fence = { openPickers: 0 };
       targetFences.current.set(targetId, fence);
     }
     return fence;
   };
-  const releaseWaiters = (fence?: TargetFence) => {
-    if (!fence?.waiters.length) return;
-    const waiters = fence.waiters.splice(0);
-    for (const wake of waiters) wake();
+  const releaseFence = (fence?: TargetFence) => {
+    if (!fence?.closed) return;
+    const { open } = fence.closed;
+    fence.closed = undefined;
+    open();
   };
   const merge = (updates: MediaTask[]) => setTasks((previous) => {
     const byId = new Map(previous.map((task) => [task.importId, task]));
@@ -77,8 +78,8 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
   async function admitTarget(targetId: string, signal?: AbortSignal) {
     for (;;) {
       if (signal?.aborted || projectAbort.current.signal.aborted) return false;
-      const fence = targetFences.current.get(targetId);
-      if (!fence || fence.openPickers === 0) return true;
+      const closed = targetFences.current.get(targetId)?.closed?.promise;
+      if (!closed) return true;
       await new Promise<void>((resolve) => {
         const done = () => {
           signal?.removeEventListener("abort", done);
@@ -87,7 +88,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
         };
         signal?.addEventListener("abort", done, { once: true });
         projectAbort.current.signal.addEventListener("abort", done, { once: true });
-        fence.waiters.push(done);
+        void closed.then(done);
       });
     }
   }
@@ -105,8 +106,11 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       if (!entry.controller?.signal.aborted && historyRef.current.present.id === originProject)
         merge([task]);
     } catch (error) {
-      if (!entry.controller?.signal.aborted)
+      if (!entry.controller?.signal.aborted) {
         notify(t("canvas.linked.placement") + " " + errorMessage(error));
+        if (historyRef.current.present.id === originProject)
+          merge([{ ...task, status: "failed", retryable: false }]);
+      }
     } finally {
       if (pending.current.get(task.importId) === entry)
         pending.current.delete(task.importId);
@@ -117,7 +121,6 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     const fence = fenceOf(targetId);
     fence.active?.abort();
     fence.active = nextController ?? new AbortController();
-    releaseWaiters(fence);
     const superseded: MediaTask[] = [];
     for (const [id, entry] of pending.current) {
       if (entry.replaceTargetId !== targetId || keepImportIds?.has(id)) continue;
@@ -146,7 +149,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       controller.abort();
       for (const fence of targetFences.current.values()) {
         fence.active?.abort();
-        releaseWaiters(fence);
+        releaseFence(fence);
       }
       targetFences.current.clear();
       for (const [id, entry] of pending.current) {
@@ -222,7 +225,14 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     );
     if (stale()) return;
     const input = { project: originProject, session: sessionId, ...selectionOptions };
-    if (fence) fence.openPickers += 1;
+    if (fence) {
+      fence.openPickers += 1;
+      if (!fence.closed) {
+        let open!: () => void;
+        const promise = new Promise<void>((resolve) => { open = resolve; });
+        fence.closed = { promise, open };
+      }
+    }
     try {
       const result = await (files ? desktop!.dropLinkedMedia!(input, files) : desktop!.selectLinkedMedia!(input));
       if (stale()) {
@@ -254,7 +264,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     } finally {
       if (fence) {
         fence.openPickers = Math.max(0, fence.openPickers - 1);
-        if (fence.openPickers === 0) releaseWaiters(fence);
+        if (fence.openPickers === 0) releaseFence(fence);
       }
     }
   }
