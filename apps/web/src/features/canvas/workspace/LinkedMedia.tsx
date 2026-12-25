@@ -5,6 +5,8 @@ import { assetSource } from "../../../backend/assetSource.ts";
 import { linkedOriginalState, reconcileLateLinkedSelection } from "../../../desktop.ts";
 import type { MediaChange, MediaSelection, MediaTask, RelinkTarget } from "../../../desktop.ts";
 import type { Translate } from "../../../i18n/I18nProvider.tsx";
+import type { CanvasNode } from "../../providers/model.ts";
+import { uploadTargetUnchanged } from "./entryPoints.ts";
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
 
 type Original = Omit<RelinkTarget, "operationId"> & {
@@ -26,18 +28,20 @@ function reason(t: Translate, code?: string) {
   }
 }
 
-type Placement = (task: MediaTask, index: number) => Promise<void>;
+type Placement = (task: MediaTask, index: number, signal?: AbortSignal) => Promise<void>;
 type PendingLinkedEntry = {
   task: MediaTask;
   apply: () => Promise<void>;
   replaceTargetId?: string;
-  controller?: AbortController;
+  signal?: AbortSignal;
   running?: boolean;
 };
-type TargetFence = {
-  openPickers: number;
-  active?: AbortController;
-  closed?: { promise: Promise<void>; open: () => void };
+type TargetTransition = { before: CanvasNode; after: CanvasNode };
+type TargetSlot = {
+  controller: AbortController;
+  holds: number;
+  gate?: { promise: Promise<void>; open: () => void };
+  transitions: TargetTransition[];
 };
 const active = (task: MediaTask) => !task.errorCode && !["completed", "cancelled", "failed"].includes(task.status);
 
@@ -50,24 +54,38 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
   const [tasks, setTasks] = useState<MediaTask[]>([]);
   const [copy, setCopy] = useState(false);
   const pending = useRef(new Map<string, PendingLinkedEntry>());
-  const targetFences = useRef(new Map<string, TargetFence>());
+  const targetSlots = useRef(new Map<string, TargetSlot>());
   const projectAbort = useRef(new AbortController());
   const visible = rt.panel === "assets";
   const busy = tasks.some(active);
   const current = () => historyRef.current.present.id === project;
-  const fenceOf = (targetId: string) => {
-    let fence = targetFences.current.get(targetId);
-    if (!fence) {
-      fence = { openPickers: 0 };
-      targetFences.current.set(targetId, fence);
+  const slotOf = (targetId: string) => {
+    let slot = targetSlots.current.get(targetId);
+    if (!slot) {
+      slot = { controller: new AbortController(), holds: 0, transitions: [] };
+      targetSlots.current.set(targetId, slot);
     }
-    return fence;
+    return slot;
   };
-  const releaseFence = (fence?: TargetFence) => {
-    if (!fence?.closed) return;
-    const { open } = fence.closed;
-    fence.closed = undefined;
-    open();
+  const hold = (targetId: string) => {
+    const slot = slotOf(targetId);
+    slot.holds += 1;
+    if (!slot.gate) {
+      let open!: () => void;
+      const promise = new Promise<void>((resolve) => { open = resolve; });
+      slot.gate = { promise, open };
+    }
+    return slot;
+  };
+  const unhold = (targetId: string) => {
+    const slot = targetSlots.current.get(targetId);
+    if (!slot) return;
+    slot.holds = Math.max(0, slot.holds - 1);
+    if (slot.holds === 0 && slot.gate) {
+      const { open } = slot.gate;
+      slot.gate = undefined;
+      open();
+    }
   };
   const merge = (updates: MediaTask[]) => setTasks((previous) => {
     const byId = new Map(previous.map((task) => [task.importId, task]));
@@ -75,11 +93,16 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     return [...byId.values()];
   });
 
-  async function admitTarget(targetId: string, signal?: AbortSignal) {
+  async function commitTarget<T>(
+    targetId: string,
+    signal: AbortSignal | undefined,
+    expected: CanvasNode,
+    run: (rebased: CanvasNode, recordCommit: (before: CanvasNode, after: CanvasNode) => void) => Promise<T>,
+  ): Promise<T | undefined> {
     for (;;) {
-      if (signal?.aborted || projectAbort.current.signal.aborted) return false;
-      const closed = targetFences.current.get(targetId)?.closed?.promise;
-      if (!closed) return true;
+      if (signal?.aborted || projectAbort.current.signal.aborted) return undefined;
+      const gate = targetSlots.current.get(targetId)?.gate?.promise;
+      if (!gate) break;
       await new Promise<void>((resolve) => {
         const done = () => {
           signal?.removeEventListener("abort", done);
@@ -88,25 +111,39 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
         };
         signal?.addEventListener("abort", done, { once: true });
         projectAbort.current.signal.addEventListener("abort", done, { once: true });
-        void closed.then(done);
+        void gate.then(done);
       });
+    }
+    if (signal?.aborted || projectAbort.current.signal.aborted) return undefined;
+    const slot = hold(targetId);
+    try {
+      let rebased = expected;
+      for (const step of slot.transitions) {
+        if (uploadTargetUnchanged(rebased, step.before)) rebased = step.after;
+      }
+      return await run(rebased, (before, after) => {
+        slot.transitions.push({ before, after });
+        if (slot.transitions.length > 8) slot.transitions.shift();
+      });
+    } finally {
+      unhold(targetId);
     }
   }
 
   async function runPending(task: MediaTask, originProject: string) {
     const entry = pending.current.get(task.importId);
     if (!entry || entry.running) return;
-    if (entry.controller?.signal.aborted) {
+    if (entry.signal?.aborted) {
       pending.current.delete(task.importId);
       return;
     }
     entry.running = true;
     try {
       await entry.apply();
-      if (!entry.controller?.signal.aborted && historyRef.current.present.id === originProject)
+      if (!entry.signal?.aborted && historyRef.current.present.id === originProject)
         merge([task]);
     } catch (error) {
-      if (!entry.controller?.signal.aborted) {
+      if (!entry.signal?.aborted) {
         notify(t("canvas.linked.placement") + " " + errorMessage(error));
         if (historyRef.current.present.id === originProject)
           merge([{ ...task, status: "failed", retryable: false }]);
@@ -118,13 +155,12 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
   }
 
   function supersedeTarget(targetId: string, nextController?: AbortController, keepImportIds?: Set<string>) {
-    const fence = fenceOf(targetId);
-    fence.active?.abort();
-    fence.active = nextController ?? new AbortController();
+    const slot = slotOf(targetId);
+    slot.controller.abort();
+    slot.controller = nextController ?? new AbortController();
     const superseded: MediaTask[] = [];
     for (const [id, entry] of pending.current) {
       if (entry.replaceTargetId !== targetId || keepImportIds?.has(id)) continue;
-      entry.controller?.abort();
       pending.current.delete(id);
       superseded.push(entry.task);
     }
@@ -147,13 +183,12 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     projectAbort.current = controller;
     return () => {
       controller.abort();
-      for (const fence of targetFences.current.values()) {
-        fence.active?.abort();
-        releaseFence(fence);
+      for (const slot of targetSlots.current.values()) {
+        slot.controller.abort();
+        slot.gate?.open();
       }
-      targetFences.current.clear();
-      for (const [id, entry] of pending.current) {
-        entry.controller?.abort();
+      targetSlots.current.clear();
+      for (const [id] of pending.current) {
         void request(base + "/linked-imports/" + id, { method: "DELETE" }).catch(() => {});
       }
       pending.current.clear();
@@ -188,8 +223,6 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
         if (!stopped && current() && nonCompleted.length) merge(nonCompleted);
         for (const task of nonCompleted) {
           if (task.status !== "cancelled") continue;
-          const entry = pending.current.get(task.importId);
-          entry?.controller?.abort();
           pending.current.delete(task.importId);
         }
       } catch (error) {
@@ -206,33 +239,24 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     options: Pick<MediaSelection, "expectedKind" | "multiple"> & { replaceTargetId?: string },
     apply: Placement,
     signal?: AbortSignal,
-    placementController?: AbortController,
   ) {
     const originProject = project;
     const originBase = base;
     const originVersion = projectInstallVersion.current;
     const projectSignal = projectAbort.current.signal;
     const { replaceTargetId, ...selectionOptions } = options;
-    const fence = replaceTargetId ? fenceOf(replaceTargetId) : undefined;
-    const priorActive = fence?.active;
+    const slot = replaceTargetId ? slotOf(replaceTargetId) : undefined;
+    const priorController = slot?.controller;
     const stale = () => Boolean(
       signal?.aborted ||
-      placementController?.signal.aborted ||
       projectSignal.aborted ||
       projectInstallVersion.current !== originVersion ||
       historyRef.current.present.id !== originProject ||
-      (fence && fence.active !== priorActive),
+      (slot && slot.controller !== priorController),
     );
     if (stale()) return;
     const input = { project: originProject, session: sessionId, ...selectionOptions };
-    if (fence) {
-      fence.openPickers += 1;
-      if (!fence.closed) {
-        let open!: () => void;
-        const promise = new Promise<void>((resolve) => { open = resolve; });
-        fence.closed = { promise, open };
-      }
-    }
+    if (replaceTargetId) hold(replaceTargetId);
     try {
       const result = await (files ? desktop!.dropLinkedMedia!(input, files) : desktop!.selectLinkedMedia!(input));
       if (stale()) {
@@ -247,14 +271,15 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       }
       if (!result?.tasks) throw new Error(reason(t, result?.errorCode));
       if (!result.tasks.length) return;
+      const nextController = replaceTargetId ? new AbortController() : undefined;
       if (replaceTargetId) {
-        supersedeTarget(replaceTargetId, placementController, new Set(result.tasks.map((task) => task.importId)));
+        supersedeTarget(replaceTargetId, nextController, new Set(result.tasks.map((task) => task.importId)));
       }
       result.tasks.forEach((task, index) => pending.current.set(task.importId, {
         task,
-        apply: () => apply(task, index),
+        apply: () => apply(task, index, nextController?.signal),
         replaceTargetId,
-        controller: placementController,
+        signal: nextController?.signal,
       }));
       merge(result.tasks);
       setPanel("assets");
@@ -262,10 +287,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     } catch (error) {
       if (!stale()) notify(errorMessage(error));
     } finally {
-      if (fence) {
-        fence.openPickers = Math.max(0, fence.openPickers - 1);
-        if (fence.openPickers === 0) releaseFence(fence);
-      }
+      if (replaceTargetId) unhold(replaceTargetId);
     }
   }
 
@@ -285,7 +307,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       if (isFresh()) notify(errorMessage(error));
     }
   }
-  return { enabled, copy, setCopy, tasks, visible, start, change, supersedeTarget, admitTarget };
+  return { enabled, copy, setCopy, tasks, visible, start, change, supersedeTarget, commitTarget };
 }
 
 function Preview({ task, project, t }: { task: MediaTask; project: string; t: Translate }) {

@@ -926,11 +926,10 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
     const kind = expected?.node.type;
     const expectedKind = kind === "video" || kind === "image" || kind === "audio" ? kind : undefined;
     const replaceTargetId = expected?.node.id;
-    const placementController = replaceTargetId ? new AbortController() : undefined;
     try {
-      return await linkedMedia.start(files, { multiple, expectedKind, replaceTargetId }, async (task, index) => {
+      return await linkedMedia.start(files, { multiple, expectedKind, replaceTargetId }, async (task, index, placementSignal) => {
         if (
-          placementController?.signal.aborted ||
+          placementSignal?.aborted ||
           projectInstallVersion.current !== version ||
           historyRef.current.present.id !== project
         ) return;
@@ -938,24 +937,38 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
         if (!asset) throw new Error(t("errors.backend.assetIdentity"));
         assertUpload(asset.kind, expected ? "replace" : "create", expected?.node.type);
         const resource = await workspaceProjection(project).resource(assetReference(asset));
-        if (replaceTargetId && !(await linkedMedia.admitTarget(replaceTargetId, placementController!.signal))) return;
         if (
-          placementController?.signal.aborted ||
+          placementSignal?.aborted ||
           projectInstallVersion.current !== version ||
           historyRef.current.present.id !== project
         ) return;
+        const onPlaced = (ids: string[]) => {
+          const next = nextLinkedSelection(selectedRef.current, initialSelection, batchSelected, ids);
+          if (next) {
+            batchSelected = next;
+            setSelected(next);
+          }
+        };
+        if (replaceTargetId && expected) {
+          await linkedMedia.commitTarget(replaceTargetId, placementSignal, expected.node, async (rebased, recordCommit) => {
+            if (
+              placementSignal?.aborted ||
+              projectInstallVersion.current !== version ||
+              historyRef.current.present.id !== project
+            ) return;
+            await placeResources(
+              [{ index: context?.indices?.[index] ?? index, value: resource }],
+              [], [], project, { ...expected, node: rebased }, refTarget, origin, false, true,
+              placementSignal, onPlaced, recordCommit,
+            );
+          });
+          return;
+        }
         await placeResources(
           [{ index: context?.indices?.[index] ?? index, value: resource }],
-          [], [], project, expected, refTarget, origin, false, true, placementController,
-          (ids) => {
-            const next = nextLinkedSelection(selectedRef.current, initialSelection, batchSelected, ids);
-            if (next) {
-              batchSelected = next;
-              setSelected(next);
-            }
-          },
+          [], [], project, expected, refTarget, origin, false, true, placementSignal, onPlaced,
         );
-      }, activeSignal, placementController);
+      }, activeSignal);
     } finally {
       if (owned && importAbort.current === owned) importAbort.current = null;
     }
@@ -1033,8 +1046,19 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
         const mapped = originalIndices
           ? successes.map((entry) => ({ ...entry, index: originalIndices[entry.index] ?? entry.index }))
           : successes;
+        if (target && expected) {
+          return await linkedMedia.commitTarget(
+            target,
+            controller.signal,
+            expected.node,
+            (rebased, recordCommit) => placeResources(
+              mapped, failures, batchFiles, importDocumentId, { ...expected, node: rebased }, refTarget, origin,
+              waitForSave, false, controller.signal, undefined, recordCommit,
+            ),
+          );
+        }
         return await placeResources(mapped, failures, batchFiles, importDocumentId, expected, refTarget, origin,
-          waitForSave, false, controller);
+          waitForSave, false, controller.signal);
       } catch (error) {
         if (waitForSave) throw error;
         if (!controller.signal.aborted)
@@ -1072,7 +1096,7 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
           importManaged: (managed) => runManaged(managed.map((item) => item.file), managed.map((item) => item.index)),
         });
       }
-      if (target) linkedMedia.supersedeTarget(target);
+      if (target) linkedMedia.supersedeTarget(target, controller);
       return await runManaged(files);
     } finally {
       if (importAbort.current === controller) importAbort.current = null;
@@ -1081,8 +1105,9 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
   const placeResources = async (
     successes: { index: number; value: CanvasResource }[], failures: { name: string; message: string }[],
     files: File[], importDocumentId: string, expected: WorkspaceRuntime["uploadSource"]["current"],
-    refTarget: string | null, origin: Point, waitForSave: boolean, background: boolean, controller?: AbortController,
+    refTarget: string | null, origin: Point, waitForSave: boolean, background: boolean, signal?: AbortSignal,
     onBackgroundPlaced?: (ids: string[]) => void,
+    onTargetCommitted?: (before: CanvasNode, after: CanvasNode) => void,
   ) => {
       const target = expected?.node.id ?? null;
       const nodes: CanvasNode[] = [];
@@ -1097,7 +1122,7 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
                   imported.kind,
                   undefined,
                   undefined,
-                  controller?.signal,
+                  signal,
                 ),
               )
             : imported;
@@ -1139,7 +1164,7 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
         );
         nodes.push(node);
       }
-      if (controller?.signal.aborted) return;
+      if (signal?.aborted) return;
       if (target && expected) {
         const latest = historyRef.current.present.nodes.find(
           (node) => node.id === target,
@@ -1176,11 +1201,19 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
           )
         : { commands: [], issue: "" };
       commands.push(...linked.commands);
+      const beforeNode = target
+        ? historyRef.current.present.nodes.find((node) => node.id === target)
+        : undefined;
       if (commands.length) {
         const batch: CanvasCommand = { type: "batch", commands };
+        const afterNode = beforeNode
+          ? applyCommand(historyRef.current.present, batch).nodes.find((node) => node.id === target)
+          : undefined;
         if (waitForSave || background) await commitCanvasCommand(batch, t("canvas.workspace.error.importUnsaved"));
         else command(batch);
+        if (beforeNode && afterNode) onTargetCommitted?.(beforeNode, afterNode);
       }
+      if (signal?.aborted) return false;
       const nextSelection = importedNodeIds({
         targetId: target,
         referenceTargetId: refTarget,

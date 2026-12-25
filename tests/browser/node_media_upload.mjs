@@ -534,6 +534,69 @@ try {
   await waitForBoundAsset(seedAssetA, prevSrc6);
   assert.equal(await linkedPage.locator(".cw-toast [role=alert]").count(), 0);
 
+  let holdState = { armed: false, dispatched: false, release: null };
+  const holdCommandsRoute = async (route) => {
+    if (route.request().method() === "POST" && holdState.armed) {
+      holdState.armed = false;
+      holdState.dispatched = true;
+      await new Promise((resolve) => { holdState.release = resolve; });
+      await route.continue();
+      return;
+    }
+    await route.continue();
+  };
+  await linkedPage.route(`**/api/creation/projects/${linkedProject.id}/commands`, holdCommandsRoute);
+
+  const prevSrcA7 = await targetNode.locator("img").getAttribute("src");
+  holdState = { armed: true, dispatched: false, release: null };
+  await triggerReplaceWith({
+    importId: "imp-a7", assetId: seedAssetB, name: "linked-b.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await completeTask("imp-a7");
+  const deadline7a = Date.now() + 20000;
+  while (!holdState.dispatched && Date.now() < deadline7a) await linkedPage.waitForTimeout(50);
+  assert.equal(holdState.dispatched, true, "expected imp-a7 command POST to dispatch");
+  await linkedPage.evaluate(() => window.__linkedHarness.deferNextPicker());
+  await targetNode.click({ button: "right" });
+  await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+  await linkedPage.waitForFunction(() => window.__linkedHarness.pickerOpen === true);
+  holdState.release?.();
+  await waitForBoundAsset(seedAssetB, prevSrcA7);
+  const prevSrcB7 = await targetNode.locator("img").getAttribute("src");
+  await linkedPage.evaluate((task) => window.__linkedHarness.resolvePicker(task), {
+    importId: "imp-b7", assetId: seedAssetD, name: "linked-d.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await completeTask("imp-b7");
+  await waitForBoundAsset(seedAssetD, prevSrcB7);
+  assert.equal(await linkedPage.locator(".cw-toast [role=alert]").count(), 0);
+  const toasts7a = await linkedPage.locator(".cw-toast [role=status]").allTextContents();
+  assert.equal(toasts7a.some((text) => /could not be placed|changed|failed/i.test(text)), false, `unexpected toast: ${toasts7a.join("; ")}`);
+
+  const prevSrcA8 = await targetNode.locator("img").getAttribute("src");
+  holdState = { armed: true, dispatched: false, release: null };
+  await triggerReplaceWith({
+    importId: "imp-a8", assetId: seedAssetA, name: "linked-a.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await completeTask("imp-a8");
+  const deadline7b = Date.now() + 20000;
+  while (!holdState.dispatched && Date.now() < deadline7b) await linkedPage.waitForTimeout(50);
+  assert.equal(holdState.dispatched, true, "expected imp-a8 command POST to dispatch");
+  await triggerReplaceWith({
+    importId: "imp-b8", assetId: seedAssetC, name: "linked-c.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await completeTask("imp-b8");
+  await linkedPage.waitForTimeout(300);
+  holdState.release?.();
+  await linkedPage.unroute(`**/api/creation/projects/${linkedProject.id}/commands`, holdCommandsRoute);
+  await waitForBoundAsset(seedAssetC, prevSrcA8);
+  assert.equal(await linkedPage.locator(".cw-toast [role=alert]").count(), 0);
+  const toasts7b = await linkedPage.locator(".cw-toast [role=status]").allTextContents();
+  assert.equal(toasts7b.some((text) => /could not be placed|changed|failed/i.test(text)), false, `unexpected toast: ${toasts7b.join("; ")}`);
+
   let rejectOnce = true;
   const rejectCommandsRoute = async (route) => {
     if (route.request().method() === "POST" && rejectOnce) {
