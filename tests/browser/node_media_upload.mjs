@@ -230,7 +230,23 @@ try {
   linkedPage.on("pageerror", (error) => linkedErrors.push(error.message));
   await linkedPage.addInitScript(() => {
     try { localStorage.setItem("opendirector.modelSetup.v1", "dismissed"); } catch {}
-    const state = { queue: [], tasks: [], cancelled: [] };
+    const state = {
+      queue: [],
+      tasks: [],
+      cancelled: [],
+      pickerOpen: false,
+      deferPicker: false,
+      resolvePendingPicker: null,
+      deferNextPicker() {
+        state.deferPicker = true;
+      },
+      resolvePicker(task) {
+        const resolve = state.resolvePendingPicker;
+        state.resolvePendingPicker = null;
+        state.pickerOpen = false;
+        if (resolve) resolve(task);
+      },
+    };
     window.__linkedHarness = state;
     window.__seenToasts = [];
     const seen = new Set();
@@ -252,6 +268,16 @@ try {
       setLocale: () => {},
       setExporting: () => {},
       selectLinkedMedia: async () => {
+        if (state.deferPicker) {
+          state.deferPicker = false;
+          state.pickerOpen = true;
+          const next = await new Promise((resolve) => {
+            state.resolvePendingPicker = resolve;
+          });
+          if (!next) return { tasks: [] };
+          state.tasks.push({ ...next });
+          return { tasks: [{ ...next }] };
+        }
         const next = state.queue.shift();
         if (!next) return { tasks: [] };
         state.tasks.push({ ...next });
@@ -386,6 +412,53 @@ try {
   assert.equal(await linkedPage.locator(".cw-toast [role=alert]").count(), 0);
   const toasts2 = await linkedPage.locator(".cw-toast [role=status]").allTextContents();
   assert.equal(toasts2.some((text) => /could not be placed|changed|failed/i.test(text)), false, `unexpected toast: ${toasts2.join("; ")}`);
+
+  await triggerReplaceWith({
+    importId: "imp-a3", assetId: seedAssetA, name: "linked-a.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await linkedPage.evaluate(() => window.__linkedHarness.deferNextPicker());
+  await targetNode.click({ button: "right" });
+  await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+  await linkedPage.waitForFunction(() => window.__linkedHarness.pickerOpen === true);
+  await completeTask("imp-a3");
+  await linkedPage.waitForTimeout(700);
+  const heldSnap1 = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+  const heldItem1 = heldSnap1.canvasItems.find((entry) => entry.id === linkedProject.node);
+  assert.equal(heldItem1?.binding?.objectRef?.assetId, seedAssetC, "completed task A must wait while newer picker B is open");
+  const prevSrc3 = await targetNode.locator("img").getAttribute("src");
+  await linkedPage.evaluate((task) => window.__linkedHarness.resolvePicker(task), {
+    importId: "imp-b3", assetId: seedAssetD, name: "linked-d.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await linkedPage.waitForFunction(() => window.__linkedHarness.cancelled.includes("imp-a3"));
+  await completeTask("imp-b3");
+  await waitForBoundAsset(seedAssetD, prevSrc3);
+  const afterConfirmSnap = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+  assert.ok(afterConfirmSnap.assets.some((asset) => asset.id === seedAssetA));
+  assert.equal(await linkedPage.locator(".cw-toast [role=alert]").count(), 0);
+  const toasts3 = await linkedPage.locator(".cw-toast [role=status]").allTextContents();
+  assert.equal(toasts3.some((text) => /could not be placed|changed|failed/i.test(text)), false, `unexpected toast: ${toasts3.join("; ")}`);
+
+  await triggerReplaceWith({
+    importId: "imp-a4", assetId: seedAssetA, name: "linked-a.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await linkedPage.evaluate(() => window.__linkedHarness.deferNextPicker());
+  await targetNode.click({ button: "right" });
+  await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+  await linkedPage.waitForFunction(() => window.__linkedHarness.pickerOpen === true);
+  await completeTask("imp-a4");
+  await linkedPage.waitForTimeout(700);
+  const heldSnap2 = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+  const heldItem2 = heldSnap2.canvasItems.find((entry) => entry.id === linkedProject.node);
+  assert.equal(heldItem2?.binding?.objectRef?.assetId, seedAssetD, "completed task A must wait while newer picker B is open");
+  const prevSrc4 = await targetNode.locator("img").getAttribute("src");
+  await linkedPage.evaluate(() => window.__linkedHarness.resolvePicker(null));
+  await waitForBoundAsset(seedAssetA, prevSrc4);
+  assert.equal(await linkedPage.locator(".cw-toast [role=alert]").count(), 0);
+  const toasts4 = await linkedPage.locator(".cw-toast [role=status]").allTextContents();
+  assert.equal(toasts4.some((text) => /could not be placed|changed|failed/i.test(text)), false, `unexpected toast: ${toasts4.join("; ")}`);
 
   await linkedPage.evaluate((tasks) => {
     window.__linkedHarness.queue.push(tasks[0], tasks[1]);
