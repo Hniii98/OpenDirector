@@ -34,11 +34,11 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
   const base = creationPath(project);
   const desktop = window.opendirectorDesktop;
   const enabled = !!desktop?.selectLinkedMedia;
-  const { t, notify, setPanel, historyRef } = rt;
+  const { t, notify, setPanel, historyRef, projectInstallVersion } = rt;
   const [tasks, setTasks] = useState<MediaTask[]>([]);
   const [copy, setCopy] = useState(false);
   const pending = useRef(new Map<string, () => Promise<void>>());
-  const epoch = useRef(0);
+  const projectAbort = useRef(new AbortController());
   const visible = rt.panel === "assets";
   const busy = tasks.some(active);
   const current = () => historyRef.current.present.id === project;
@@ -48,13 +48,17 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     return [...byId.values()];
   });
 
-  useEffect(() => () => {
-    epoch.current += 1;
-    for (const id of pending.current.keys())
-      void request(base + "/linked-imports/" + id, { method: "DELETE" }).catch(() => {});
-    pending.current.clear();
-    setTasks([]);
-    setCopy(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    projectAbort.current = controller;
+    return () => {
+      controller.abort();
+      for (const id of pending.current.keys())
+        void request(base + "/linked-imports/" + id, { method: "DELETE" }).catch(() => {});
+      pending.current.clear();
+      setTasks([]);
+      setCopy(false);
+    };
   }, [project]);
 
   useEffect(() => {
@@ -90,14 +94,22 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
   }, [project, busy, enabled]);
 
   async function start(files: File[] | undefined, options: Pick<MediaSelection, "expectedKind" | "multiple">,
-    apply: Placement) {
-    const startEpoch = epoch.current;
+    apply: Placement, signal?: AbortSignal) {
     const originProject = project;
     const originBase = base;
+    const originVersion = projectInstallVersion.current;
+    const projectSignal = projectAbort.current.signal;
+    const stale = () => Boolean(
+      signal?.aborted ||
+      projectSignal.aborted ||
+      projectInstallVersion.current !== originVersion ||
+      historyRef.current.present.id !== originProject,
+    );
+    if (stale()) return;
     const input = { project: originProject, session: sessionId, ...options };
     try {
       const result = await (files ? desktop!.dropLinkedMedia!(input, files) : desktop!.selectLinkedMedia!(input));
-      if (epoch.current !== startEpoch || historyRef.current.present.id !== originProject) {
+      if (stale()) {
         if (result?.tasks?.length) {
           void reconcileLateLinkedSelection(
             result.tasks,
@@ -114,19 +126,24 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       setPanel("assets");
       return true;
     } catch (error) {
-      if (epoch.current === startEpoch && historyRef.current.present.id === originProject) notify(errorMessage(error));
+      if (!stale()) notify(errorMessage(error));
     }
   }
 
   async function change(task: MediaTask, retry: boolean) {
-    const startEpoch = epoch.current;
     const originProject = project;
+    const originVersion = projectInstallVersion.current;
+    const projectSignal = projectAbort.current.signal;
+    const isFresh = () =>
+      !projectSignal.aborted &&
+      projectInstallVersion.current === originVersion &&
+      historyRef.current.present.id === originProject;
     try {
       const next = await request<MediaTask>(base + "/linked-imports/" + task.importId + (retry ? "/retry" : ""),
         { method: retry ? "POST" : "DELETE" });
-      if (epoch.current === startEpoch && historyRef.current.present.id === originProject) merge([next]);
+      if (isFresh()) merge([next]);
     } catch (error) {
-      if (epoch.current === startEpoch && historyRef.current.present.id === originProject) notify(errorMessage(error));
+      if (isFresh()) notify(errorMessage(error));
     }
   }
   return { enabled, copy, setCopy, tasks, visible, start, change };

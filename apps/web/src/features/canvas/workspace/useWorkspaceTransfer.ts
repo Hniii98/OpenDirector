@@ -21,7 +21,7 @@ import { importWorkspaceDocument, prefetchWorkspaceProjects, workspaceProjection
 import { downloadFile, downloadFilename } from "../../library/assets";
 import { referenceIssueText, referenceIssue } from "../connectionPolicy";
 
-import { classifyImportFile, runMixedDesktopImport, shouldLinkInPlace } from "../../media-tools/editorMedia";
+import { classifyImportFile, nextLinkedSelection, runMixedDesktopImport, shouldLinkInPlace } from "../../media-tools/editorMedia";
 import { lockedNodeIds } from "../hierarchy";
 import { readImportBatch } from "../../library/importBatch";
 import {
@@ -893,6 +893,12 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
     }
     fileInput.current?.click();
   };
+  const beginImport = () => {
+    const controller = new AbortController();
+    importAbort.current?.abort();
+    importAbort.current = controller;
+    return controller;
+  };
   const importOriginals = async (
     files?: File[],
     point?: Point,
@@ -903,41 +909,62 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
       refTarget: string | null;
       origin: Point;
       indices?: number[];
+      signal?: AbortSignal;
+      startVersion?: number;
     },
   ) => {
     const expected = context ? context.expected : uploadTarget.current ? uploadSource.current : null;
     const refTarget = context ? context.refTarget : referenceTarget.current;
     const project = context ? context.project : historyRef.current.present.id;
     const origin = context ? context.origin : point ?? center();
+    const version = context?.startVersion ?? projectInstallVersion.current;
+    const initialSelection = [...selectedRef.current];
+    let batchSelected: string[] = [];
     if (!context) uploadTarget.current = uploadSource.current = referenceTarget.current = null;
+    const owned = context?.signal ? null : beginImport();
+    const activeSignal = context?.signal ?? owned!.signal;
     const kind = expected?.node.type;
     const expectedKind = kind === "video" || kind === "image" || kind === "audio" ? kind : undefined;
-    return linkedMedia.start(files, { multiple, expectedKind }, async (task, index) => {
-      if (historyRef.current.present.id !== project) return;
-      const asset = creationClient(project).snapshot.assets.find((value) => value.id === task.assetId);
-      if (!asset) throw new Error(t("errors.backend.assetIdentity"));
-      assertUpload(asset.kind, expected ? "replace" : "create", expected?.node.type);
-      const resource = await workspaceProjection(project).resource(assetReference(asset));
-      if (historyRef.current.present.id !== project) return;
-      await placeResources(
-        [{ index: context?.indices?.[index] ?? index, value: resource }],
-        [], [], project, expected, refTarget, origin, false, true,
-      );
-    });
+    try {
+      return await linkedMedia.start(files, { multiple, expectedKind }, async (task, index) => {
+        if (projectInstallVersion.current !== version || historyRef.current.present.id !== project) return;
+        const asset = creationClient(project).snapshot.assets.find((value) => value.id === task.assetId);
+        if (!asset) throw new Error(t("errors.backend.assetIdentity"));
+        assertUpload(asset.kind, expected ? "replace" : "create", expected?.node.type);
+        const resource = await workspaceProjection(project).resource(assetReference(asset));
+        if (projectInstallVersion.current !== version || historyRef.current.present.id !== project) return;
+        await placeResources(
+          [{ index: context?.indices?.[index] ?? index, value: resource }],
+          [], [], project, expected, refTarget, origin, false, true, undefined,
+          (ids) => {
+            const next = nextLinkedSelection(selectedRef.current, initialSelection, batchSelected, ids);
+            if (next) {
+              batchSelected = next;
+              setSelected(next);
+            }
+          },
+        );
+      }, activeSignal);
+    } finally {
+      if (owned && importAbort.current === owned) importAbort.current = null;
+    }
   };
   const importFiles = async (files: File[], point?: Point, waitForSave = false, pasted = false) => {
     const target = waitForSave ? null : uploadTarget.current;
     const expected = target ? uploadSource.current : null;
     const refTarget = waitForSave ? null : referenceTarget.current;
     const importDocumentId = historyRef.current.present.id;
+    const startVersion = projectInstallVersion.current;
     const origin = point ?? center();
     uploadSource.current = null;
     uploadTarget.current = null;
     referenceTarget.current = null;
+    const controller = beginImport();
+    const isCurrent = () =>
+      !controller.signal.aborted &&
+      projectInstallVersion.current === startVersion &&
+      historyRef.current.present.id === importDocumentId;
     const runManaged = async (batchFiles: File[], originalIndices?: number[]) => {
-      const controller = new AbortController();
-      importAbort.current?.abort();
-      importAbort.current = controller;
       try {
         if (target && batchFiles.length !== 1)
           throw new Error(t("canvas.workspace.error.replaceSingleFile"));
@@ -990,7 +1017,7 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
           },
           controller.signal,
         );
-        if (historyRef.current.present.id !== importDocumentId) return;
+        if (!isCurrent()) return;
         if (target && failures.length) throw new Error(failures[0]!.message);
         const mapped = originalIndices
           ? successes.map((entry) => ({ ...entry, index: originalIndices[entry.index] ?? entry.index }))
@@ -1001,37 +1028,49 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
         if (waitForSave) throw error;
         if (!controller.signal.aborted)
           notify(error instanceof Error ? error.message : t("canvas.workspace.toast.assetImportFailed"));
-      } finally {
-        if (importAbort.current === controller) importAbort.current = null;
       }
     };
-    if (shouldLinkInPlace({
-      enabled: linkedMedia.enabled,
-      copy: linkedMedia.copy,
-      pasted,
-      waitForSave,
-      hasUploadTarget: Boolean(target),
-    })) {
-      return runMixedDesktopImport({
-        files,
-        project: importDocumentId,
-        refTarget,
-        currentProject: () => historyRef.current.present.id,
-        startOriginals: (originals, context) => importOriginals(
-          originals.map((item) => item.file),
-          origin,
-          true,
-          { project: context.project, expected, refTarget: context.refTarget, origin, indices: originals.map((item) => item.index) },
-        ),
-        importManaged: (managed) => runManaged(managed.map((item) => item.file), managed.map((item) => item.index)),
-      });
+    try {
+      if (shouldLinkInPlace({
+        enabled: linkedMedia.enabled,
+        copy: linkedMedia.copy,
+        pasted,
+        waitForSave,
+        hasUploadTarget: Boolean(target),
+      })) {
+        return await runMixedDesktopImport({
+          files,
+          project: importDocumentId,
+          refTarget,
+          signal: controller.signal,
+          isCurrent,
+          startOriginals: (originals, context) => importOriginals(
+            originals.map((item) => item.file),
+            origin,
+            true,
+            {
+              project: context.project,
+              expected,
+              refTarget: context.refTarget,
+              origin,
+              indices: originals.map((item) => item.index),
+              signal: context.signal,
+              startVersion,
+            },
+          ),
+          importManaged: (managed) => runManaged(managed.map((item) => item.file), managed.map((item) => item.index)),
+        });
+      }
+      return await runManaged(files);
+    } finally {
+      if (importAbort.current === controller) importAbort.current = null;
     }
-    return runManaged(files);
   };
   const placeResources = async (
     successes: { index: number; value: CanvasResource }[], failures: { name: string; message: string }[],
     files: File[], importDocumentId: string, expected: WorkspaceRuntime["uploadSource"]["current"],
     refTarget: string | null, origin: Point, waitForSave: boolean, background: boolean, controller?: AbortController,
+    onBackgroundPlaced?: (ids: string[]) => void,
   ) => {
       const target = expected?.node.id ?? null;
       const nodes: CanvasNode[] = [];
@@ -1130,17 +1169,17 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
         if (waitForSave || background) await commitCanvasCommand(batch, t("canvas.workspace.error.importUnsaved"));
         else command(batch);
       }
+      const nextSelection = importedNodeIds({
+        targetId: target,
+        referenceTargetId: refTarget,
+        createdIds: nodes.map((n) => n.id),
+      });
       if (background) {
+        onBackgroundPlaced?.(nextSelection);
         if (linked.issue) notify(linked.issue);
         return commands.length > 0;
       }
-      setSelected(
-        importedNodeIds({
-          targetId: target,
-          referenceTargetId: refTarget,
-          createdIds: nodes.map((n) => n.id),
-        }),
-      );
+      setSelected(nextSelection);
       const importSummary = failures.length
         ? `${t("canvas.workspace.toast.importedAssets", {
             count: successes.length,

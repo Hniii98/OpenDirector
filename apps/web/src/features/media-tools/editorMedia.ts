@@ -64,23 +64,39 @@ export async function runMixedDesktopImport<T>(opts: {
   files: File[];
   project: string;
   refTarget: string | null;
-  currentProject: () => string;
+  signal?: AbortSignal;
+  isCurrent: () => boolean;
   startOriginals: (
     originals: { file: File; index: number }[],
-    context: { project: string; refTarget: string | null },
+    context: { project: string; refTarget: string | null; signal?: AbortSignal },
   ) => Promise<T>;
   importManaged: (
     managed: { file: File; index: number }[],
-    context: { project: string; refTarget: string | null },
+    context: { project: string; refTarget: string | null; signal?: AbortSignal },
   ) => Promise<T>;
-}): Promise<T> {
+}): Promise<T | undefined> {
+  if (opts.signal?.aborted || !opts.isCurrent()) return undefined;
   const { originals, managed } = partitionOriginals(opts.files);
-  const context = { project: opts.project, refTarget: opts.refTarget };
+  const context = { project: opts.project, refTarget: opts.refTarget, signal: opts.signal };
   if (originals.length) {
     const started = await opts.startOriginals(originals, context);
-    if (!managed.length || opts.currentProject() !== opts.project) return started;
+    if (!managed.length || opts.signal?.aborted || !opts.isCurrent()) return started;
   }
   return opts.importManaged(managed, context);
+}
+
+const sameIds = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((id, index) => id === b[index]);
+
+export function nextLinkedSelection(
+  current: readonly string[],
+  initial: readonly string[],
+  batch: readonly string[],
+  added: readonly string[],
+): string[] | null {
+  if (!added.length) return null;
+  if (!sameIds(current, initial) && !sameIds(current, batch)) return null;
+  return [...new Set([...batch, ...added])];
 }
 
 export function classifyImportFile(file: Pick<File, "name" | "type">): {

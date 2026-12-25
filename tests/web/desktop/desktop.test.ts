@@ -48,42 +48,48 @@ test("retrying a linked original clears whole-file fallback state", async () => 
   assert.equal(nextWholeFileSource(true, undefined), undefined);
 });
 
-test("mixed desktop imports preserve reference target and indices and abort remainder on project switch", async () => {
-  const { runMixedDesktopImport } = await import("../../../apps/web/src/features/media-tools/editorMedia.ts");
+test("mixed desktop imports preserve reference target and indices and abort remainder on switch, A->B->A, or shared abort", async () => {
+  const { runMixedDesktopImport, nextLinkedSelection } = await import("../../../apps/web/src/features/media-tools/editorMedia.ts");
   const files = [
     new File(["v"], "clip.mp4", { type: "video/mp4" }),
     new File(["t"], "notes.txt", { type: "text/plain" }),
     new File(["i"], "frame.png", { type: "image/png" }),
   ];
   let current = "proj-a";
+  let version = 1;
+  const controller1 = new AbortController();
   const seen: unknown[] = [];
   await runMixedDesktopImport({
     files,
     project: "proj-a",
     refTarget: "gen-node-1",
-    currentProject: () => current,
+    signal: controller1.signal,
+    isCurrent: () => current === "proj-a" && version === 1,
     startOriginals: async (originals, context) => {
-      seen.push({ kind: "originals", context, items: originals.map((o) => [o.index, o.file.name]) });
+      seen.push({ kind: "originals", project: context.project, refTarget: context.refTarget, items: originals.map((o) => [o.index, o.file.name]) });
       return true;
     },
     importManaged: async (managed, context) => {
-      seen.push({ kind: "managed", context, items: managed.map((m) => [m.index, m.file.name]) });
+      seen.push({ kind: "managed", project: context.project, refTarget: context.refTarget, items: managed.map((m) => [m.index, m.file.name]) });
       return true;
     },
   });
   assert.deepEqual(seen, [
-    { kind: "originals", context: { project: "proj-a", refTarget: "gen-node-1" }, items: [[0, "clip.mp4"], [2, "frame.png"]] },
-    { kind: "managed", context: { project: "proj-a", refTarget: "gen-node-1" }, items: [[1, "notes.txt"]] },
+    { kind: "originals", project: "proj-a", refTarget: "gen-node-1", items: [[0, "clip.mp4"], [2, "frame.png"]] },
+    { kind: "managed", project: "proj-a", refTarget: "gen-node-1", items: [[1, "notes.txt"]] },
   ]);
 
   let managedCalled = false;
+  const controller2 = new AbortController();
   await runMixedDesktopImport({
     files,
     project: "proj-a",
     refTarget: "gen-node-1",
-    currentProject: () => current,
+    signal: controller2.signal,
+    isCurrent: () => current === "proj-a" && version === 1,
     startOriginals: async () => {
       current = "proj-b";
+      version += 1;
       return true;
     },
     importManaged: async () => {
@@ -92,6 +98,56 @@ test("mixed desktop imports preserve reference target and indices and abort rema
     },
   });
   assert.equal(managedCalled, false);
+
+  current = "proj-a";
+  const roundTripStartVersion = version;
+  const controller3 = new AbortController();
+  await runMixedDesktopImport({
+    files,
+    project: "proj-a",
+    refTarget: "gen-node-1",
+    signal: controller3.signal,
+    isCurrent: () => current === "proj-a" && version === roundTripStartVersion,
+    startOriginals: async () => {
+      current = "proj-b";
+      version += 1;
+      current = "proj-a";
+      version += 1;
+      return true;
+    },
+    importManaged: async () => {
+      managedCalled = true;
+      return true;
+    },
+  });
+  assert.equal(managedCalled, false);
+
+  const abortVersion = version;
+  const controller4 = new AbortController();
+  await runMixedDesktopImport({
+    files,
+    project: "proj-a",
+    refTarget: "gen-node-1",
+    signal: controller4.signal,
+    isCurrent: () => current === "proj-a" && version === abortVersion,
+    startOriginals: async () => {
+      controller4.abort();
+      return true;
+    },
+    importManaged: async () => {
+      managedCalled = true;
+      return true;
+    },
+  });
+  assert.equal(managedCalled, false);
+
+  const first = nextLinkedSelection(["welcome"], ["welcome"], [], ["mp4"]);
+  assert.deepEqual(first, ["mp4"]);
+  const second = nextLinkedSelection(first!, ["welcome"], first!, ["wav"]);
+  assert.deepEqual(second, ["mp4", "wav"]);
+  const third = nextLinkedSelection(second!, ["welcome"], second!, ["png"]);
+  assert.deepEqual(third, ["mp4", "wav", "png"]);
+  assert.equal(nextLinkedSelection(["other"], ["welcome"], second!, ["png"]), null);
 });
 
 test("late linked selections cancel pending tasks and refresh when already registered or cancel fails", async () => {
