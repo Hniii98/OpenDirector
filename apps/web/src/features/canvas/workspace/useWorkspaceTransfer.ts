@@ -938,6 +938,7 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
         if (!asset) throw new Error(t("errors.backend.assetIdentity"));
         assertUpload(asset.kind, expected ? "replace" : "create", expected?.node.type);
         const resource = await workspaceProjection(project).resource(assetReference(asset));
+        if (replaceTargetId && !(await linkedMedia.admitTarget(replaceTargetId, placementController!.signal))) return;
         if (
           placementController?.signal.aborted ||
           projectInstallVersion.current !== version ||

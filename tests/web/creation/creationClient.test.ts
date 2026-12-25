@@ -3289,13 +3289,29 @@ test("background asset-only project events allow canvas save basis to advance wh
   client.close();
 });
 
-test("hiding a baseline node missing from a lagging basis does not throw", async () => {
-  const { client, projection, document, basis, item, node } = presentationFixture();
+test("hiding a baseline node missing from a lagging basis skips absent items and rejects newer remote items", async (t) => {
+  const { client, projection, document, basis, item } = presentationFixture();
   const laggingBasis = { ...basis, canvasItems: [] };
   projection.basis = laggingBasis;
   projection.baseline = document;
-  client.install({ ...basis, canvasItems: [item] });
-  const prepared = await projection.prepare({ ...document, nodes: [] });
-  assert.ok(prepared.operations.some((op) => op.type === "canvas.hide" && op.payload.itemId === node.id));
+  client.install(laggingBasis);
+  const absentPrepared = await projection.prepare({ ...document, nodes: [] });
+  assert.equal(absentPrepared.operations.some((op) => op.type === "canvas.hide"), false);
+
+  const remoteItem = { ...item, revision: 2, position: { x: 240, y: 180 } };
+  client.install({ ...basis, eventCursor: 2, canvasItems: [remoteItem] });
+  let batchCalled = false;
+  t.mock.method(client, "batch", async () => {
+    batchCalled = true;
+    return undefined;
+  });
+  await assert.rejects(
+    () => projection.save({ ...document, nodes: [] }, { saveView: false }),
+    (error: unknown) =>
+      error instanceof CreationCommandError &&
+      error.receipt.issues[0]?.code === "revision_conflict",
+  );
+  assert.equal(batchCalled, false);
+  assert.deepEqual(client.snapshot.canvasItems[0], remoteItem);
   client.close();
 });

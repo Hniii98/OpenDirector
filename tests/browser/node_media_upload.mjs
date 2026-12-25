@@ -460,6 +460,76 @@ try {
   const toasts4 = await linkedPage.locator(".cw-toast [role=status]").allTextContents();
   assert.equal(toasts4.some((text) => /could not be placed|changed|failed/i.test(text)), false, `unexpected toast: ${toasts4.join("; ")}`);
 
+  const armResourceHold = async (projectId) => {
+    await linkedPage.evaluate(async (id) => {
+      const { workspaceProjection } = await import("/src/backend/workspace.ts");
+      const proj = workspaceProjection(id);
+      const original = proj.resource.bind(proj);
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      window.__holdResource = { entered: false, release };
+      proj.resource = async (...args) => {
+        window.__holdResource.entered = true;
+        await gate;
+        proj.resource = original;
+        return original(...args);
+      };
+    }, projectId);
+  };
+
+  await triggerReplaceWith({
+    importId: "imp-a5", assetId: seedAssetB, name: "linked-b.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await armResourceHold(linkedProject.id);
+  await completeTask("imp-a5");
+  await linkedPage.waitForFunction(() => window.__holdResource?.entered === true);
+  await linkedPage.evaluate(() => window.__linkedHarness.deferNextPicker());
+  await targetNode.click({ button: "right" });
+  await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+  await linkedPage.waitForFunction(() => window.__linkedHarness.pickerOpen === true);
+  await linkedPage.evaluate(() => window.__holdResource.release());
+  await linkedPage.waitForTimeout(700);
+  const heldInflight1 = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+  assert.equal(
+    heldInflight1.canvasItems.find((entry) => entry.id === linkedProject.node)?.binding?.objectRef?.assetId,
+    seedAssetA,
+    "in-flight resource read must wait while newer picker B is open",
+  );
+  const prevSrc5 = await targetNode.locator("img").getAttribute("src");
+  await linkedPage.evaluate((task) => window.__linkedHarness.resolvePicker(task), {
+    importId: "imp-b5", assetId: seedAssetC, name: "linked-c.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await linkedPage.waitForFunction(() => window.__linkedHarness.cancelled.includes("imp-a5"));
+  await completeTask("imp-b5");
+  await waitForBoundAsset(seedAssetC, prevSrc5);
+  assert.equal(await linkedPage.locator(".cw-toast [role=alert]").count(), 0);
+
+  await triggerReplaceWith({
+    importId: "imp-a6", assetId: seedAssetA, name: "linked-a.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await armResourceHold(linkedProject.id);
+  await completeTask("imp-a6");
+  await linkedPage.waitForFunction(() => window.__holdResource?.entered === true);
+  await linkedPage.evaluate(() => window.__linkedHarness.deferNextPicker());
+  await targetNode.click({ button: "right" });
+  await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+  await linkedPage.waitForFunction(() => window.__linkedHarness.pickerOpen === true);
+  await linkedPage.evaluate(() => window.__holdResource.release());
+  await linkedPage.waitForTimeout(700);
+  const heldInflight2 = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+  assert.equal(
+    heldInflight2.canvasItems.find((entry) => entry.id === linkedProject.node)?.binding?.objectRef?.assetId,
+    seedAssetC,
+    "in-flight resource read must wait while newer picker B is open",
+  );
+  const prevSrc6 = await targetNode.locator("img").getAttribute("src");
+  await linkedPage.evaluate(() => window.__linkedHarness.resolvePicker(null));
+  await waitForBoundAsset(seedAssetA, prevSrc6);
+  assert.equal(await linkedPage.locator(".cw-toast [role=alert]").count(), 0);
+
   await linkedPage.evaluate((tasks) => {
     window.__linkedHarness.queue.push(tasks[0], tasks[1]);
   }, [

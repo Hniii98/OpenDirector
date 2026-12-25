@@ -2219,10 +2219,28 @@ export class CreationProjection {
       operations.push({ type: "canvas.move", payload: { items: moves } });
     for (const { id } of this.baseline.nodes)
       if (!document.nodes.some((n) => n.id === id)) {
-        const item =
-          items.get(id) ??
-          this.client.snapshot.canvasItems.find((candidate) => candidate.id === id);
-        if (!item) continue;
+        const item = items.get(id);
+        if (!item) {
+          if (this.client.snapshot.canvasItems.some((candidate) => candidate.id === id))
+            throw new CreationCommandError({
+              commandId: "",
+              projectId: this.client.id,
+              inputFingerprint: "",
+              status: "rejected",
+              changed: [],
+              jobIds: [],
+              issues: [
+                {
+                  code: "revision_conflict",
+                  message: tNow("errors.backend.saveConflict"),
+                  objectId: id,
+                  field: null,
+                },
+              ],
+              eventCursor: this.client.snapshot.eventCursor,
+            });
+          continue;
+        }
         expect("canvas_item", item);
         operations.push({ type: "canvas.hide", payload: { itemId: id } });
       }
