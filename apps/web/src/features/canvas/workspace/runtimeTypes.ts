@@ -45,6 +45,7 @@ type CanvasReferences = ReturnType<typeof useCanvasReferences>;
  * object so later hooks and the view read the same render's values.
  */
 export interface WorkspaceRuntime extends WorkspaceState, WorkspaceSetters {
+  linkedMedia: ReturnType<typeof import("./LinkedMedia.tsx").useLinkedMedia>;
   doc: CanvasDocument;
   openProjectEditor: (target: ProjectEditorTarget, signal?: AbortSignal) => Promise<void>;
   single: CanvasNode | null;

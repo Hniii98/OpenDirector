@@ -119,6 +119,22 @@
   background: #fafbfc;
   color: #30343c;
 }
+:root[data-theme="light"] .cw-linked {
+  color: #555b66;
+}
+:root[data-theme="light"] .cw-linked > div {
+  border-bottom-color: #e4e7ec;
+}
+:root[data-theme="light"] .cw-linked strong {
+  color: #1f2329;
+}
+:root[data-theme="light"] .cw-linked button {
+  background: #eef0f4;
+  color: #30343c;
+}
+:root[data-theme="light"] .cw-linked button:hover {
+  background: #dfe2e7;
+}
 :root[data-theme="light"] textarea.cw-text-window-input:read-only {
   color: #757b86;
 }

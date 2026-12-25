@@ -14,7 +14,7 @@ import threading
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 import uvicorn
 
 from opendirector.infrastructure.server_discovery import remove_server_discovery, write_server_discovery
@@ -32,7 +32,17 @@ class Initialize(BaseModel):
     type: Literal['initialize']
     version: Literal[1]
     port: int | None = Field(default=None, ge=0, le=65535)
-    migrationToken: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+    migrationToken: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$', repr=False)
+    mediaProfile: Path | None = Field(default=None, repr=False)
+    mediaToken: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$', repr=False)
+
+    @model_validator(mode='after')
+    def media_access(self):
+        if (self.mediaProfile is None) != (self.mediaToken is None):
+            raise ValueError('Incomplete media configuration')
+        if self.mediaProfile is not None and (not self.mediaProfile.is_absolute() or self.mediaToken == self.migrationToken):
+            raise ValueError('Invalid media configuration')
+        return self
 
 
 class Control(BaseModel):
@@ -53,7 +63,21 @@ class UpdateResult(BaseModel):
     snapshot: dict
 
 
-CONTROL = TypeAdapter(Annotated[Control | SessionRegistration | UpdateResult, Field(discriminator='type')])
+class MediaResult(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    type: Literal['media-result']
+    requestId: int = Field(ge=1)
+    confirmed: bool
+
+
+class MediaSelection(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    type: Literal['media-selection']
+    requestId: int = Field(ge=1)
+    files: list[str] | None = Field(repr=False)
+
+
+CONTROL = TypeAdapter(Annotated[Control | SessionRegistration | UpdateResult | MediaResult | MediaSelection, Field(discriminator='type')])
 
 
 def resolve_preferred_port(preferred_port: int | None = None) -> int:
@@ -124,7 +148,7 @@ def runtime_check() -> dict[str, str]:
     return versions
 
 
-async def serve(preferred_port: int | None = None, migration_token: str | None = None) -> None:
+async def serve(preferred_port: int | None = None, migration_token: str | None = None, *, media=None) -> None:
     output = sys.stdout
 
     def emit(event: dict[str, object]) -> None:
@@ -134,22 +158,45 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
     pending: dict[int, asyncio.Future] = {}
     next_id = 0
 
-    async def desktop_updates(action, value):
+    async def ask_parent(event, timeout):
         nonlocal next_id
         next_id += 1
         key = next_id
         future = pending[key] = asyncio.get_running_loop().create_future()
         try:
-            emit(dict(type='updates', requestId=key, action=action, value=value))
-            return await asyncio.wait_for(future, 12)
+            emit(dict(requestId=key, **event))
+            return await asyncio.wait_for(future, timeout)
         finally:
             pending.pop(key, None)
+
+    async def desktop_updates(action, value):
+        return await ask_parent(dict(type='updates', action=action, value=value), 12)
+
+    async def confirm_media(scope):
+        event = dict(type='media-confirm', scope=scope)
+        if len(json.dumps(event)) > 65500:
+            return False
+        try:
+            return await ask_parent(event, 120) is True
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            return False
+
+    async def pick_media(action):
+        try:
+            result = await ask_parent(dict(type='media-pick', action=action), 90)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            result = None
+        if not isinstance(result, list):
+            from opendirector.domain.projects import ProjectError
+            raise ProjectError('无法读取所选文件。', 409, code='source_unauthorized')
+        return result
 
     emit({'type': 'starting', 'version': 1})
     with redirect_stdout(sys.stderr):
         versions = await asyncio.to_thread(runtime_check)
         initialize_folders()
-        app = create_app(desktop_updates=desktop_updates)
+        app = create_app(desktop_updates=desktop_updates, desktop_media=media,
+                         confirm_media=confirm_media if media else None, pick_media=pick_media if media else None)
         store = app.state.project_store
     legacy = legacy_workspace() if store else None
     migration = DesktopMigration(store.repository, legacy, migration_token) if store else None
@@ -186,24 +233,32 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
                                          timeout_graceful_shutdown=15))
 
     async def control() -> None:
-        while True:
-            line = await commands.get()
-            if not line:
-                server.should_exit = True
-                return
-            message = CONTROL.validate_json(line)
-            if message.type == 'update-result':
-                future = pending.get(message.requestId)
-                if future and not future.done():
-                    future.set_result(message.snapshot)
-                continue
-            if message.type == 'session':
-                sessions.add(str(message.sessionId))
-                continue
-            if message.type == 'shutdown':
-                server.should_exit = True
-                return
-            emit({'type': 'inspection', 'requestId': message.requestId, **app.state.desktop_activity()})
+        try:
+            while True:
+                line = await commands.get()
+                if not line:
+                    server.should_exit = True
+                    return
+                message = CONTROL.validate_json(line)
+                if message.type in {'update-result', 'media-result', 'media-selection'}:
+                    future = pending.get(message.requestId)
+                    if future and not future.done():
+                        if message.type == 'media-selection':
+                            future.set_result(message.files)
+                        else:
+                            future.set_result(message.snapshot if message.type == 'update-result' else message.confirmed)
+                    continue
+                if message.type == 'session':
+                    sessions.add(str(message.sessionId))
+                    continue
+                if message.type == 'shutdown':
+                    server.should_exit = True
+                    return
+                emit({'type': 'inspection', 'requestId': message.requestId, **app.state.desktop_activity()})
+        finally:
+            for future in list(pending.values()):
+                if not future.done():
+                    future.cancel()
 
     threading.Thread(target=read_controls, name='desktop-parent', daemon=True).start()
     reader = asyncio.create_task(control())
@@ -231,7 +286,8 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
 def main() -> None:
     try:
         message = Initialize.model_validate_json(sys.stdin.readline(65537))
-        asyncio.run(serve(message.port, message.migrationToken))
+        media = (message.mediaProfile, message.mediaToken) if message.mediaProfile else None
+        asyncio.run(serve(message.port, message.migrationToken, media=media))
     except ValueError:
         print(json.dumps({'type': 'fatal', 'version': 1, 'message': 'Invalid desktop control message.'}), flush=True)
         raise SystemExit(1) from None

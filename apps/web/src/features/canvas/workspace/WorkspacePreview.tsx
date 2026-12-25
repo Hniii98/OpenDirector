@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { errorMessage } from "../../../backend/api.ts";
 import { creationClient } from "../../../backend/creationClient.ts";
+import { assetSource } from "../../../backend/assetSource.ts";
 import type { Asset } from "../../../contracts/generated.ts";
 import { useT } from "../../../i18n/I18nProvider.tsx";
 import { downloadFile, downloadFilename } from "../../library/assets.ts";
@@ -30,10 +31,10 @@ export function WorkspacePreview({ preview, onClose, onDownloadNode }: {
     return () => element.close();
   }, []);
   useEffect(() => {
-    if (!asset || asset.kind === "file") return;
+    if (asset?.kind !== "text") return;
     let active = true;
     const client = creationClient(asset.projectId);
-    const read = asset.kind === "text" ? client.textContent(asset.id) : client.mediaUrl(asset.id);
+    const read = client.textContent(asset.id);
     void read.then(value => { if (active) setContent(value); })
       .catch(reason => { if (active) setError(errorMessage(reason)); });
     return () => { active = false; };
@@ -48,12 +49,12 @@ export function WorkspacePreview({ preview, onClose, onDownloadNode }: {
       setDownloadError(errorMessage(reason));
     }
   };
-  const src = isNode ? preview.data.src : content;
+  const src = isNode ? preview.data.src : assetSource(preview.projectId, preview.id);
   const text = isNode ? preview.data.text : content;
   const unavailable = () => setError(t("errors.preview.unavailable"));
   let body;
   if (error) body = <p role="alert">{error}</p>;
-  else if (asset && kind !== "file" && content === undefined)
+  else if (asset && kind === "text" && content === undefined)
     body = <p role="status">{t("errors.preview.loading")}</p>;
   else if (kind === "image" && src) body = <AssetMedia as="img" src={src} alt={title} onError={unavailable} />;
   else if (kind === "video" && src) body = <AssetMedia as="video" src={src} controls onError={unavailable} />;

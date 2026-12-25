@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { eventSchema, proxyRequest, videoPlayback, Host, startupDeadline } from "../src/host.mjs";
+import { eventSchema, formatMediaDisclosure, proxyRequest, videoPlayback, Host, startupDeadline } from "../src/host.mjs";
 import { messages } from "../src/locale.mjs";
 import { migrationMessages } from "../src/migration-locale.mjs";
 import { registerCommand } from "../src/command.mjs";
@@ -391,4 +391,135 @@ test('The granted permissions do not extend to other origins', () => {
       assert.equal(permissionGranted(permission, origin), false, `${permission} on ${String(origin)}`);
     }
   }
+});
+
+test('pending media playback pins the owning session without exposing a path or a privileged header', async () => {
+  const playback = videoPlayback();
+  const project = '22222222-2222-4222-8222-222222222222';
+  const session = '33333333-3333-4333-8333-333333333333';
+  const task = '44444444-4444-4444-8444-444444444444';
+  assert.equal(playback.issueImport(project, session, '../no'), undefined);
+  const previewId = '55555555-5555-4555-8555-555555555555';
+  assert.equal(playback.issueImport(project, session, task), undefined);
+  const url = playback.issueImport(project, session, task, previewId);
+  assert.notEqual(url, playback.issueImport(project, session, task, project));
+  const host = { url: 'http://127.0.0.1:18000' };
+  const forward = async (target, options) => {
+    assert.equal(target, host.url + '/api/creation/projects/' + project + '/linked-imports/' + task + '/content?previewId=' + previewId);
+    assert.equal(options.headers.get('x-opendirector-session'), session);
+    assert.equal(options.headers.has('x-opendirector-media'), false);
+    return new Response('abc', {status: 206, headers: {
+      'Content-Type': 'audio/wav', 'Content-Length': '3', 'Content-Range': 'bytes 0-2/4',
+    }});
+  };
+  assert.equal((await proxyRequest(new Request(url.replace(task, project)), host, forward, playback)).status, 403);
+  const request = new Request(url, { headers: {'x-opendirector-media': 'unsafe', 'range': 'bytes=0-2'} });
+  assert.equal((await proxyRequest(request, host, forward, playback)).status, 206);
+  const streaming = await proxyRequest(new Request(url), host, async () => new Response("abc", {
+    status: 206, headers: { "Content-Type": "audio/wav", "Content-Range": "bytes 0-2/4",
+      "X-OpenDirector-Preview-Length": "3" },
+  }), playback);
+  assert.equal(streaming.status, 206);
+  assert.equal(streaming.headers.get("content-length"), "3");
+  assert.equal(streaming.headers.has("x-opendirector-preview-length"), false);
+  assert.equal(await streaming.text(), "abc");
+});
+
+test('formatMediaDisclosure includes helper providers, skips local pipeline steps, and returns null when local-only', () => {
+  const scope = {
+    local: false,
+    provider: { url: 'https://api.example.com/v1/images', modelId: 'img-pro' },
+    storage: { bucket: 'uploads', region: 'us-east-1' },
+    helper: { provider: { url: 'https://helper.example.com/v1/chat', modelId: 'helper-1' }, storage: null },
+    inputs: [{ name: 'clip\none.mp4' }, { name: 'ref\ttwo.png' }],
+  };
+  assert.equal(
+    formatMediaDisclosure(scope),
+    'https://api.example.com · img-pro · uploads (us-east-1)\n+ https://helper.example.com · helper-1\nclip one.mp4, ref two.png',
+  );
+  const pipeline = {
+    stepA: { local: true, provider: { url: 'http://127.0.0.1:8000', modelId: 'local' }, inputs: [{ name: 'a.mp4' }] },
+    stepB: { local: false, provider: { url: 'https://remote.example.com/gen', modelId: 'vid-1' }, inputs: [{ name: 'b.mp4' }] },
+  };
+  assert.equal(formatMediaDisclosure(pipeline), 'https://remote.example.com · vid-1\nb.mp4');
+  assert.equal(formatMediaDisclosure({ ...scope, storage: { bucket: 'uploads' }, helper: undefined }),
+    'https://api.example.com · img-pro · uploads\nclip one.mp4, ref two.png');
+  assert.equal(formatMediaDisclosure({ ...scope, provider: { url: 'not-a-url', modelId: 'img-pro' } }), null);
+  assert.equal(formatMediaDisclosure({ ...scope, provider: { url: 'file:///etc/passwd', modelId: 'img-pro' } }), null);
+  assert.equal(formatMediaDisclosure({ ...scope, provider: { url: 'https://api.example.com', modelId: '  ' } }), null);
+  assert.equal(formatMediaDisclosure({ ...scope, inputs: [{ name: 123 }] }), null);
+  assert.equal(formatMediaDisclosure({
+    ...scope,
+    provider: { url: 'https://api.example.com', modelId: 'img\npro' },
+    storage: { bucket: 'b\tu', region: 'us\r1' },
+    helper: undefined,
+  }), 'https://api.example.com · img pro · b u (us 1)\nclip one.mp4, ref two.png');
+  assert.equal(formatMediaDisclosure({ ...scope, helper: { provider: { url: 'bad', modelId: 'h' } } }), null);
+  assert.equal(formatMediaDisclosure({ stepA: pipeline.stepA }), null);
+  assert.equal(formatMediaDisclosure(null), null);
+});
+
+test('videoPlayback release revokes only the owning session and clear revokes all sessions', () => {
+  const playback = videoPlayback();
+  const project = '22222222-2222-4222-8222-222222222222';
+  const sessionA = '33333333-3333-4333-8333-333333333333';
+  const sessionB = '66666666-6666-4666-8666-666666666666';
+  const task = '44444444-4444-4444-8444-444444444444';
+  const previewId = '55555555-5555-4555-8555-555555555555';
+  const urlA = playback.issueImport(project, sessionA, task, previewId);
+  const urlB = playback.issueImport(project, sessionB, task, previewId);
+  assert.ok(playback.resolve(new URL(urlA)));
+  assert.ok(playback.resolve(new URL(urlB)));
+  playback.release(sessionA);
+  assert.equal(playback.resolve(new URL(urlA)), undefined);
+  assert.ok(playback.resolve(new URL(urlB)));
+  playback.clear();
+  assert.equal(playback.resolve(new URL(urlB)), undefined);
+});
+
+test('Host selection requests map HTTP errors and network failures to safe error codes', async (t) => {
+  const { Writable } = await import('node:stream');
+  const dir = await mkdtemp(join(tmpdir(), 'od-host-sel-'));
+  const log = new Writable({ write(_chunk, _enc, cb) { cb(); } });
+  const host = new Host({
+    python: process.execPath,
+    env: process.env,
+    directory: dir,
+    log,
+    onExit() {},
+    port: 0,
+    updates: {},
+    mediaProfile: dir,
+  });
+  host.ready.catch(() => {});
+  host.url = 'http://127.0.0.1:1';
+  const origFetch = globalThis.fetch;
+  t.after(async () => {
+    globalThis.fetch = origFetch;
+    if (host.child.exitCode === null) {
+      await new Promise(resolve => {
+        host.child.once('close', resolve);
+        host.child.kill('SIGKILL');
+      });
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+  globalThis.fetch = async () => new Response(JSON.stringify({ code: 'source_unauthorized', detail: 'bad' }), { status: 409 });
+  assert.deepEqual(
+    await host.importLinked({ project: 'p', session: 's' }, ['/tmp/a.mp4']),
+    { errorCode: 'source_unauthorized' },
+  );
+  assert.deepEqual(
+    await host.archive({ project: 'p', session: 's', locale: 'en-US' }, 'open', '/tmp/a.canvas', {}),
+    { errorCode: 'source_unauthorized', message: 'bad' },
+  );
+  globalThis.fetch = async () => { throw new TypeError('fetch failed'); };
+  assert.deepEqual(
+    await host.mediaDisclosure({ project: 'p', session: 's', command: {} }),
+    { errorCode: 'storage_unavailable' },
+  );
+  assert.deepEqual(
+    await host.relink({ project: 'p', session: 's', operationId: 'o', commandId: 'c', assetId: 'a', bindingVersion: 1 }, '/tmp/a.mp4'),
+    { errorCode: 'storage_unavailable' },
+  );
 });

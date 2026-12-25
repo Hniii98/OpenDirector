@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect } from "react";
 
 import type { AssistantModelSelection } from "../../../backend/chat.ts";
+import { assetSource } from "../../../backend/assetSource.ts";
 import { creationClient } from "../../../backend/creationClient.ts";
 import { CreationEditorSession } from "../../../backend/creationEditorSession";
 import { projectAssetMetadata } from "../../../backend/creationProjection.ts";
@@ -143,9 +144,7 @@ export function EditorHost({
         projectResources={creationClient(doc.id).snapshot.assets.map((asset) =>
           projectAssetMetadata(asset),
         )}
-        onReadProjectMedia={(assetId, signal) =>
-          creationClient(doc.id).mediaUrl(assetId, { signal })
-        }
+        onReadProjectMedia={async (assetId) => assetSource(doc.id, assetId)}
         resources={[
           ...resources,
           ...doc.nodes

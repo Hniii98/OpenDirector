@@ -18,7 +18,11 @@ function mediaKind(asset: ChatAsset) {
 }
 function useMediaSource(projectId: string, asset: ChatAsset, active: boolean) {
   const kind = mediaKind(asset);
-  const media = useAssetMedia(kind === "text" || kind === "file" ? undefined : assetSource(projectId, asset.id), active);
+  const media = useAssetMedia(
+    kind === "text" || kind === "file" ? undefined : assetSource(projectId, asset.id),
+    active,
+    kind === "video" || kind === "audio" ? "playback" : "original",
+  );
   const [failed, setFailed] = useState(false);
   return {src: media.src ?? "", failed: failed || media.state === "failed", setFailed};
 }

@@ -775,6 +775,32 @@ const resource: CanvasResource = {
   mimeType: "video/webm",
 };
 
+test("adding a probed 10 GB project video retains its streaming source without fetching bytes", async () => {
+  const video = { ...resource, src: "opendirector-asset://" + crypto.randomUUID() + "/" + crypto.randomUUID(),
+    durationSeconds: 1000, width: 1920, height: 1080, size: 10 * 1024 ** 3 };
+  assert.equal(await withMediaDuration(video), video);
+});
+
+test("a mixed desktop selection keeps text and documents on the managed import path", async () => {
+  const { splitOriginals } = await import("../../../apps/web/src/features/media-tools/editorMedia.ts");
+  const files = ["one.mkv", "two.txt", "three.wav", "four.docx", "five.png"]
+    .map((name) => new File(["test"], name, { type: name.endsWith(".txt") ? "text/plain" : "" }));
+  const { originals, managed } = splitOriginals(files);
+  assert.deepEqual(originals.map((file) => file.name), ["one.mkv", "three.wav", "five.png"]);
+  assert.deepEqual(managed.map((file) => file.name), ["two.txt", "four.docx"]);
+});
+
+test("in-place linking respects waitForSave, copy, paste, and upload target while allowing reference targets", async () => {
+  const { shouldLinkInPlace } = await import("../../../apps/web/src/features/media-tools/editorMedia.ts");
+  const base = { enabled: true, copy: false, pasted: false, waitForSave: false, hasUploadTarget: false };
+  assert.equal(shouldLinkInPlace(base), true);
+  assert.equal(shouldLinkInPlace({ ...base, waitForSave: true }), false);
+  assert.equal(shouldLinkInPlace({ ...base, copy: true }), false);
+  assert.equal(shouldLinkInPlace({ ...base, pasted: true }), false);
+  assert.equal(shouldLinkInPlace({ ...base, hasUploadTarget: true }), false);
+  assert.equal(shouldLinkInPlace({ ...base, enabled: false }), false);
+});
+
 test("Editor Media — imports fall back only for missing or generic MIME and preserve explicit types", async () => {
   // imports fall back only for missing or generic MIME and preserve explicit types
   {

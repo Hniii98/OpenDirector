@@ -63,6 +63,7 @@ function CanvasNodeContents({ id, data, selected }: NodeProps<CanvasFlowNode>) {
   const media = useAssetMedia(
     !posterFirst && ["image", "video", "audio"].includes(kind) ? data.src : undefined,
     mediaEnabled,
+    kind === "audio" || kind === "video" ? "playback" : "original",
   );
   const mediaPending = !posterFirst && Boolean(data.src) && media.state !== "ready";
   const locked = Boolean(actions?.isLocked(id));

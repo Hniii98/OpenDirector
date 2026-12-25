@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 function listen(channel, callback) {
   const listener = (_event, value) => callback(value);
   ipcRenderer.on(channel, listener);
@@ -6,6 +6,23 @@ function listen(channel, callback) {
 }
 
 contextBridge.exposeInMainWorld('opendirectorDesktop', {
+  selectLinkedMedia: request => ipcRenderer.invoke('desktop:linked-import', request),
+  relinkMedia: request => ipcRenderer.invoke('desktop:linked-relink', request),
+  confirmMedia: request => ipcRenderer.invoke('desktop:media-disclosure', request),
+  saveCanvas: (request, plan) => ipcRenderer.invoke('desktop:save-canvas', request, plan),
+  openCanvas: (request, file) => {
+    const path = webUtils.getPathForFile(file);
+    if (path) return ipcRenderer.invoke('desktop:open-canvas', request, path);
+  },
+  dropLinkedMedia: (request, files) => {
+    if (!Array.isArray(files)) return;
+    const paths = files.map(file => {
+      try { return webUtils.getPathForFile(file); } catch { return ''; }
+    });
+    return ipcRenderer.invoke('desktop:linked-import', request, paths);
+  },
+  importPreview: (project, session, task, previewId) =>
+    ipcRenderer.invoke('desktop:import-preview', project, session, task, previewId),
   videoPlayback: (project, asset, revision) => ipcRenderer.invoke('desktop:video-playback', project, asset, revision),
   updates: {
     snapshot: () => ipcRenderer.invoke('updates:snapshot'),

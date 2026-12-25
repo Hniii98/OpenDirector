@@ -38,6 +38,21 @@ const mediaExtensions: Readonly<Record<string, string>> = {
 /** Missing/generic browser MIME may fall back to the filename; explicit types win.
  * This classifies an import, not its validity: the media decoder still validates it.
  */
+export function shouldLinkInPlace(opts: {
+  enabled: boolean; copy: boolean; pasted: boolean; waitForSave: boolean; hasUploadTarget: boolean;
+}) {
+  return opts.enabled && !opts.copy && !opts.pasted && !opts.waitForSave && !opts.hasUploadTarget;
+}
+
+export function splitOriginals(files: File[]) {
+  const originals: File[] = [], managed: File[] = [];
+  for (const file of files) {
+    const { kind } = classifyImportFile(file);
+    (kind === "image" || kind === "video" || kind === "audio" ? originals : managed).push(file);
+  }
+  return { originals, managed };
+}
+
 export function classifyImportFile(file: Pick<File, "name" | "type">): {
   kind: CanvasResource["kind"];
   mimeType: string;

@@ -8,6 +8,7 @@ import { studyImage } from "../../library/assets";
 import { CreationAssetList } from "../../library/CreationAssetList.tsx";
 import { AssetMedia } from "../../library/useAssetMedia.tsx";
 import { CanvasIcon } from "../CanvasIcon";
+import { LinkedMediaPanel } from "./LinkedMedia.tsx";
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
 import { IconButton } from "./workspaceChrome.tsx";
 
@@ -135,8 +136,11 @@ export function WorkspaceSideDrawer({
             onClick={() => openFilePicker()}
           >
             <CanvasIcon name="upload" />
-            {t("canvas.rail.uploadLocal")}
+            {rt.linkedMedia.enabled
+              ? t(rt.linkedMedia.copy ? "canvas.linked.copy" : "canvas.linked.link")
+              : t("canvas.rail.uploadLocal")}
           </button>
+          {rt.linkedMedia.enabled && <LinkedMediaPanel key={doc.id} rt={rt} readOnly={readOnly} />}
           <h3>{t("canvas.workspace.panel.canvasAssets")}</h3>
           <div className="cw-asset-grid">
             {[...doc.nodes, ...(doc.hiddenNodes ?? [])]

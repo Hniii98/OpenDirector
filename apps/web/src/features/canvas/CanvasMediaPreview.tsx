@@ -108,7 +108,8 @@ export function CanvasVideoPreview({
   const [manualPlay, setManualPlay] = useState(false);
   const [hoverReady, setHoverReady] = useState(false);
   const resolved = useAssetMedia(
-    props.src, !posterFirst || requested, posterFirst ? "playback" : "original",
+    props.src, !posterFirst || requested,
+    posterFirst || globalThis.window?.opendirectorDesktop?.selectLinkedMedia ? "playback" : "original",
   );
   const [streamResult, setStreamResult] = useState<{ src: string; failed: boolean }>();
   const streamFailed = !!resolved.streaming && streamResult?.src === resolved.src && !!streamResult?.failed;

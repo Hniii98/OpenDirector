@@ -404,3 +404,60 @@ def check_ssh_listener_serves_authenticated_api_and_closes_with_workspace(tmp_pa
         assert all(not listener.is_serving() for listener in server.servers)
 
     asyncio.run(exercise())
+
+
+def test_desktop_media_handshake_is_private_and_separate(tmp_path):
+    base = dict(type='initialize', version=1, migrationToken='a' * 64)
+    fields = dict(mediaProfile=str(tmp_path), mediaToken='b' * 64)
+    valid = Initialize.model_validate({**base, **fields})
+    assert valid.mediaProfile == tmp_path
+    assert fields['mediaToken'] not in repr(valid)
+    for update in (dict(mediaToken='b' * 64), dict(mediaProfile=str(tmp_path)),
+                   {**fields, 'mediaToken': base['migrationToken']},
+                   {**fields, 'mediaToken': 'bad'}, {**fields, 'mediaProfile': 'relative'}):
+        with pytest.raises(ValueError):
+            Initialize.model_validate({**base, **update})
+
+
+def test_create_app_wires_confirm_media_and_linked_routes(tmp_path, monkeypatch):
+    from opendirector.infrastructure.local_projects import LocalProjects
+    import opendirector_api.main as api_main
+
+    captured = []
+    original = api_main.CreationGeneration
+
+    def capture(*args, **kwargs):
+        instance = original(*args, **kwargs)
+        captured.append(instance)
+        return instance
+
+    monkeypatch.setattr(api_main, 'CreationGeneration', capture)
+
+    async def confirm(_scope):
+        return True
+
+    async def pick(_action):
+        return []
+
+    store = LocalProjects(tmp_path / 'repo')
+    token = 'c' * 64
+    app = api_main.create_app(store, desktop_media=(tmp_path / 'profile', token), confirm_media=confirm, pick_media=pick)
+    assert len(captured) == 1
+    assert captured[0].confirm_media is confirm
+    routes = set(app.openapi()['paths'])
+    assert '/api/creation/projects/{project_id}/linked-media/disclosure' in routes
+    assert '/api/creation/projects/{project_id}/linked-media/renders/{operation_id}' in routes
+    assert '/api/creation/projects/{project_id}/canvas-archives/export' in routes
+
+
+def test_desktop_media_control_messages_and_pending_cancellation():
+    from opendirector_api.desktop import CONTROL, MediaResult, MediaSelection
+
+    confirm = CONTROL.validate_json(json.dumps({'type': 'media-result', 'requestId': 7, 'confirmed': True}))
+    assert isinstance(confirm, MediaResult) and confirm.confirmed is True
+    selection = CONTROL.validate_json(json.dumps({'type': 'media-selection', 'requestId': 8, 'files': ['a.mp4']}))
+    assert isinstance(selection, MediaSelection) and selection.files == ['a.mp4']
+    denied = CONTROL.validate_json(json.dumps({'type': 'media-selection', 'requestId': 9, 'files': None}))
+    assert isinstance(denied, MediaSelection) and denied.files is None
+    with pytest.raises(ValueError):
+        CONTROL.validate_json(json.dumps({'type': 'media-result', 'requestId': 10, 'confirmed': 'yes'}))

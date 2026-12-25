@@ -322,6 +322,15 @@ Select a node, then choose an action from its toolbar.
 
 For a local edit, mark an area or create a selection first, then enter your instructions and confirm the action. If a required model capability is missing, follow the tool's instructions to configure it. Hover over a disabled control for an explanation.
 
+### Link media from a local drive, external drive, or mounted NAS
+
+On desktop, choosing images, video, or audio for the canvas or dropping files onto it links the originals by default. To keep an independent copy, select **Copy into project** in the asset library before importing. Browser uploads still copy the files.
+
+- Check each file’s progress in the asset library. Once the app identifies the media, select **Preview** to play or seek. You can edit each file or use it with the agent as soon as verification and registration finish. An original can be available even if the player cannot decode a track.
+- Reconnect a disconnected drive. If you moved files, choose **Relink file** or **Relink from folder**. Relinking requires identical content. To adopt changed content, select the target node, choose **Replace selected node**, and pick the new file.
+- If generation or export is waiting for verification, confirm again when verification finishes. Check the provider and affected media before sending content to a remote service. If storage cannot keep the original stable during export, use **Copy into project** on the linked item first.
+- Removing a link leaves the original intact. To use the canvas on another machine, reconnect any missing media and export a `.canvas` file with the required media. Allow disk space for the archive and temporary copies during import.
+
 ### Import a video from a link
 
 Right-click the canvas, choose **New node → Import video from link**, and paste the page of a single video. OpenDirector downloads it on the computer that runs the app, registers it as a video asset and adds it as a video node, ready for references, trimming or other video tools.

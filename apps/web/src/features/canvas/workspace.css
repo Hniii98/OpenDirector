@@ -1443,6 +1443,30 @@ html[data-desktop-chrome] .cw-rail {
 .cw-wide-button:hover {
   background: #3c3c40;
 }
+.cw-linked {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #b4b4b8;
+}
+.cw-linked > div {
+  padding: 10px 0;
+  border-bottom: 1px solid #ffffff18;
+}
+.cw-linked strong, .cw-linked small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.cw-linked strong { color: #eee; font-weight: 500; }
+.cw-linked button {
+  color: inherit;
+  background: #303034;
+  padding: 5px 8px;
+  border-radius: 6px;
+  margin: 6px 5px 0 0;
+}
+.cw-linked button:hover { background: #414147; }
+.cw-linked button:disabled { opacity: .5; }
+.cw-linked :is(img, video, audio, progress) { width: 100%; max-height: 180px; }
 .cw-search-input {
   width: 100%;
   font-size: 12px !important;

@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Asset } from "../../contracts/generated.ts";
-import { creationClient, MEDIA_PRIORITY } from "../../backend/creationClient.ts";
+import { creationClient } from "../../backend/creationClient.ts";
+import { assetSource } from "../../backend/assetSource.ts";
+import { useAssetMedia } from "./useAssetMedia.tsx";
 import { CanvasIcon } from "../canvas/CanvasIcon.tsx";
 import { useT } from "../../i18n/I18nProvider.tsx";
 
@@ -25,25 +27,22 @@ export function HoverPreview({
   const panel = useRef<HTMLDivElement>(null);
   const [content, setContent] = useState<string>();
   const [failed, setFailed] = useState(false);
+  const videoMedia = useAssetMedia(
+    preview.asset?.kind === "video" ? assetSource(projectId, preview.asset.id) : undefined,
+    true,
+    "playback",
+  );
   useEffect(() => {
     const asset = preview.asset;
-    if (!asset) return;
+    if (!asset || asset.kind === "video") return;
     const controller = new AbortController();
     const client = creationClient(projectId);
-    // A video preview reads the whole file. Read it like on-screen canvas media
-    // so leaving the row abandons it; otherwise moving the pointer down a list
-    // of videos queues every file ahead of the canvas's own media.
     const pending =
       asset.kind === "image"
         ? client.thumbnailUrl(asset.id)
         : asset.kind === "text" && asset.metadata.size <= 65536
           ? client.textContent(asset.id)
-          : asset.kind === "video"
-            ? client.mediaUrl(asset.id, {
-                signal: controller.signal,
-                priority: MEDIA_PRIORITY.visible,
-              })
-            : Promise.resolve("");
+          : Promise.resolve("");
     void pending
       .then((value) => {
         if (!controller.signal.aborted) setContent(value);
@@ -73,27 +72,31 @@ export function HoverPreview({
         <strong>{preview.name}</strong>
         <span>{preview.label}</span>
       </header>
-      {failed ? (
+      {failed || (asset?.kind === "video" && videoMedia.state === "failed") ? (
         <p>{t("errors.preview.unavailable")}</p>
       ) : !asset ? (
         <p>{t("errors.preview.empty")}</p>
+      ) : asset.kind === "video" ? (
+        videoMedia.src ? (
+          <video
+            src={videoMedia.src}
+            muted
+            playsInline
+            preload="metadata"
+            onError={() => setFailed(true)}
+            onLoadedMetadata={(event) => {
+              const video = event.currentTarget;
+              if (video.duration > 0.3)
+                video.currentTime = Math.min(0.3, video.duration / 2);
+            }}
+          />
+        ) : (
+          <p>{t("errors.preview.loading")}</p>
+        )
       ) : content === undefined ? (
         <p>{t("errors.preview.loading")}</p>
       ) : asset.kind === "image" ? (
         <img src={content} alt={preview.name} onError={() => setFailed(true)} />
-      ) : asset.kind === "video" ? (
-        <video
-          src={content}
-          muted
-          playsInline
-          preload="metadata"
-          onError={() => setFailed(true)}
-          onLoadedMetadata={(event) => {
-            const video = event.currentTarget;
-            if (video.duration > 0.3)
-              video.currentTime = Math.min(0.3, video.duration / 2);
-          }}
-        />
       ) : asset.kind === "text" && asset.metadata.size <= 65536 ? (
         <pre>
           {content
