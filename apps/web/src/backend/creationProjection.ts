@@ -2219,7 +2219,10 @@ export class CreationProjection {
       operations.push({ type: "canvas.move", payload: { items: moves } });
     for (const { id } of this.baseline.nodes)
       if (!document.nodes.some((n) => n.id === id)) {
-        const item = items.get(id)!;
+        const item =
+          items.get(id) ??
+          this.client.snapshot.canvasItems.find((candidate) => candidate.id === id);
+        if (!item) continue;
         expect("canvas_item", item);
         operations.push({ type: "canvas.hide", payload: { itemId: id } });
       }

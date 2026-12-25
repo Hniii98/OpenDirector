@@ -27,6 +27,12 @@ function reason(t: Translate, code?: string) {
 }
 
 type Placement = (task: MediaTask, index: number) => Promise<void>;
+type PendingLinkedEntry = {
+  task: MediaTask;
+  apply: () => Promise<void>;
+  replaceTargetId?: string;
+  controller?: AbortController;
+};
 const active = (task: MediaTask) => !task.errorCode && !["completed", "cancelled", "failed"].includes(task.status);
 
 export function useLinkedMedia(rt: WorkspaceRuntime) {
@@ -37,7 +43,9 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
   const { t, notify, setPanel, historyRef, projectInstallVersion } = rt;
   const [tasks, setTasks] = useState<MediaTask[]>([]);
   const [copy, setCopy] = useState(false);
-  const pending = useRef(new Map<string, () => Promise<void>>());
+  const pending = useRef(new Map<string, PendingLinkedEntry>());
+  const replaceSeq = useRef(0);
+  const acceptedReplaceSeq = useRef(new Map<string, number>());
   const projectAbort = useRef(new AbortController());
   const visible = rt.panel === "assets";
   const busy = tasks.some(active);
@@ -48,14 +56,40 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     return [...byId.values()];
   });
 
+  function supersedeTarget(targetId: string, keepImportIds?: Set<string>, advanceSequence = true) {
+    if (advanceSequence) acceptedReplaceSeq.current.set(targetId, ++replaceSeq.current);
+    const superseded: MediaTask[] = [];
+    for (const [id, entry] of pending.current) {
+      if (entry.replaceTargetId !== targetId || keepImportIds?.has(id)) continue;
+      entry.controller?.abort();
+      pending.current.delete(id);
+      superseded.push(entry.task);
+    }
+    if (!superseded.length) return;
+    const cancelledIds = new Set(superseded.map((task) => task.importId));
+    setTasks((previous) => previous.map((task) =>
+      cancelledIds.has(task.importId) && active(task)
+        ? { ...task, status: "cancelled" }
+        : task,
+    ));
+    void reconcileLateLinkedSelection(
+      superseded,
+      (id) => request(base + "/linked-imports/" + id, { method: "DELETE" }),
+      () => creationClient(project).refresh(),
+    );
+  }
+
   useEffect(() => {
     const controller = new AbortController();
     projectAbort.current = controller;
     return () => {
       controller.abort();
-      for (const id of pending.current.keys())
+      for (const [id, entry] of pending.current) {
+        entry.controller?.abort();
         void request(base + "/linked-imports/" + id, { method: "DELETE" }).catch(() => {});
+      }
       pending.current.clear();
+      acceptedReplaceSeq.current.clear();
       setTasks([]);
       setCopy(false);
     };
@@ -75,15 +109,25 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
           await creationClient(project).refresh();
           for (const task of completed) {
             if (stopped || !current()) return;
-            const apply = pending.current.get(task.importId);
+            const entry = pending.current.get(task.importId);
+            if (!entry || entry.controller?.signal.aborted) {
+              pending.current.delete(task.importId);
+              continue;
+            }
             pending.current.delete(task.importId);
-            if (apply) await apply().catch((error) =>
-              notify(t("canvas.linked.placement") + " " + errorMessage(error)));
+            await entry.apply().catch((error) => {
+              if (!entry.controller?.signal.aborted)
+                notify(t("canvas.linked.placement") + " " + errorMessage(error));
+            });
           }
         }
         if (!stopped && current()) merge(relevant);
-        for (const task of relevant)
-          if (task.status === "cancelled") pending.current.delete(task.importId);
+        for (const task of relevant) {
+          if (task.status !== "cancelled") continue;
+          const entry = pending.current.get(task.importId);
+          entry?.controller?.abort();
+          pending.current.delete(task.importId);
+        }
       } catch (error) {
         if (!stopped) notify(errorMessage(error));
       }
@@ -93,20 +137,29 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [project, busy, enabled]);
 
-  async function start(files: File[] | undefined, options: Pick<MediaSelection, "expectedKind" | "multiple">,
-    apply: Placement, signal?: AbortSignal) {
+  async function start(
+    files: File[] | undefined,
+    options: Pick<MediaSelection, "expectedKind" | "multiple"> & { replaceTargetId?: string },
+    apply: Placement,
+    signal?: AbortSignal,
+    placementController?: AbortController,
+  ) {
     const originProject = project;
     const originBase = base;
     const originVersion = projectInstallVersion.current;
     const projectSignal = projectAbort.current.signal;
+    const { replaceTargetId, ...selectionOptions } = options;
+    const seq = replaceTargetId ? ++replaceSeq.current : 0;
     const stale = () => Boolean(
       signal?.aborted ||
+      placementController?.signal.aborted ||
       projectSignal.aborted ||
       projectInstallVersion.current !== originVersion ||
-      historyRef.current.present.id !== originProject,
+      historyRef.current.present.id !== originProject ||
+      (replaceTargetId && seq < (acceptedReplaceSeq.current.get(replaceTargetId) ?? 0)),
     );
     if (stale()) return;
-    const input = { project: originProject, session: sessionId, ...options };
+    const input = { project: originProject, session: sessionId, ...selectionOptions };
     try {
       const result = await (files ? desktop!.dropLinkedMedia!(input, files) : desktop!.selectLinkedMedia!(input));
       if (stale()) {
@@ -121,7 +174,16 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       }
       if (!result?.tasks) throw new Error(reason(t, result?.errorCode));
       if (!result.tasks.length) return;
-      result.tasks.forEach((task, index) => pending.current.set(task.importId, () => apply(task, index)));
+      if (replaceTargetId) {
+        acceptedReplaceSeq.current.set(replaceTargetId, seq);
+        supersedeTarget(replaceTargetId, new Set(result.tasks.map((task) => task.importId)), false);
+      }
+      result.tasks.forEach((task, index) => pending.current.set(task.importId, {
+        task,
+        apply: () => apply(task, index),
+        replaceTargetId,
+        controller: placementController,
+      }));
       merge(result.tasks);
       setPanel("assets");
       return true;
@@ -146,7 +208,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       if (isFresh()) notify(errorMessage(error));
     }
   }
-  return { enabled, copy, setCopy, tasks, visible, start, change };
+  return { enabled, copy, setCopy, tasks, visible, start, change, supersedeTarget };
 }
 
 function Preview({ task, project, t }: { task: MediaTask; project: string; t: Translate }) {

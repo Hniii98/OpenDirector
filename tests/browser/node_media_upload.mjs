@@ -179,6 +179,248 @@ try {
   const failedItem = failedSnapshot.canvasItems.find((entry) => entry.id === failureProject.node);
   assert.ok(!failedItem.binding?.objectRef?.assetId, "a failed upload must not bind an asset");
   await failing.close();
+
+  const linkedSeed = await browser.newPage({ locale: "en-US" });
+  await linkedSeed.route((url) => url.pathname === "/", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<html><body></body></html>" }));
+  await linkedSeed.goto(`${base}/`);
+  const linkedProject = await linkedSeed.evaluate(async ({ picA, picB }) => {
+    const { createDocument, createNode } = await import("/src/features/providers/model.ts");
+    const { importWorkspaceDocument } = await import("/src/backend/workspace.ts");
+    const { creationClient } = await import("/src/backend/creationClient.ts");
+    const { releaseBackendProject } = await import("/src/backend/projects.ts");
+    const toBlob = (b64) => {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new Blob([bytes], { type: "image/png" });
+    };
+    const document = createDocument(`Linked replace fence ${crypto.randomUUID().slice(0, 8)}`);
+    const node = createNode("image", { x: 120, y: 120 }, { title: "Original image" });
+    document.nodes = [node];
+    const saved = await importWorkspaceDocument(document);
+    const client = creationClient(saved.id);
+    const initial = await client.importBlob(toBlob(picA), "initial.png", "image");
+    const { workspaceProjection } = await import("/src/backend/workspace.ts");
+    const initialRes = await workspaceProjection(saved.id).resource(initial);
+    const { saveWorkspaceDocument } = await import("/src/backend/workspace.ts");
+    await saveWorkspaceDocument({
+      ...saved,
+      nodes: saved.nodes.map((n) => n.id === node.id ? {
+        ...n,
+        data: { ...n.data, src: initialRes.src, backendAssetId: initial.assetId, width: initialRes.width, height: initialRes.height },
+      } : n),
+    });
+    const a = (await client.importBlob(toBlob(picA), "linked-a.png", "image")).assetId;
+    const b = (await client.importBlob(toBlob(picB), "linked-b.png", "image")).assetId;
+    const c = (await client.importBlob(toBlob(picA), "linked-c.png", "image")).assetId;
+    const d = (await client.importBlob(toBlob(picB), "linked-d.png", "image")).assetId;
+    await releaseBackendProject();
+    return { id: saved.id, node: node.id, assets: { a, b, c, d } };
+  }, { picA: picture.buffer.toString("base64"), picB: replacement.buffer.toString("base64") });
+  await linkedSeed.close();
+
+  const seedAssetA = linkedProject.assets.a;
+  const seedAssetB = linkedProject.assets.b;
+  const seedAssetC = linkedProject.assets.c;
+  const seedAssetD = linkedProject.assets.d;
+
+  const linkedPage = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+  const linkedErrors = [];
+  linkedPage.on("pageerror", (error) => linkedErrors.push(error.message));
+  await linkedPage.addInitScript(() => {
+    try { localStorage.setItem("opendirector.modelSetup.v1", "dismissed"); } catch {}
+    const state = { queue: [], tasks: [], cancelled: [] };
+    window.__linkedHarness = state;
+    window.__seenToasts = [];
+    const seen = new Set();
+    const record = () => {
+      for (const el of document.querySelectorAll(".cw-toast [role=alert], .cw-toast [role=status]")) {
+        const text = (el.textContent || "").trim();
+        if (text && !seen.has(text)) {
+          seen.add(text);
+          window.__seenToasts.push(text);
+        }
+      }
+    };
+    window.addEventListener("DOMContentLoaded", () => {
+      new MutationObserver(record).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+      record();
+    });
+    window.opendirectorDesktop = {
+      registerSession: () => {},
+      setLocale: () => {},
+      setExporting: () => {},
+      selectLinkedMedia: async () => {
+        const next = state.queue.shift();
+        if (!next) return { tasks: [] };
+        state.tasks.push({ ...next });
+        return { tasks: [{ ...next }] };
+      },
+      dropLinkedMedia: async () => {
+        const next = state.queue.shift();
+        if (!next) return { tasks: [] };
+        state.tasks.push({ ...next });
+        return { tasks: [{ ...next }] };
+      },
+    };
+  });
+  linkedPage.setDefaultTimeout(20000);
+  await linkedPage.route(`**/api/creation/projects/${linkedProject.id}/linked-media`, async (route) => {
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify([]) });
+  });
+  await linkedPage.route(`**/api/creation/projects/${linkedProject.id}/linked-imports**`, async (route) => {
+    const url = new URL(route.request().url());
+    const method = route.request().method();
+    if (method === "DELETE") {
+      const id = url.pathname.split("/").pop();
+      const updated = await linkedPage.evaluate((importId) => {
+        const harness = window.__linkedHarness;
+        harness.cancelled.push(importId);
+        const task = harness.tasks.find((item) => item.importId === importId);
+        if (task) task.status = "cancelled";
+        return task ?? { importId, assetId: "", name: "", kind: "image", bytesRead: 0, preview: false, retryable: false, status: "cancelled" };
+      }, id);
+      await route.fulfill({ contentType: "application/json", body: JSON.stringify(updated) });
+      return;
+    }
+    if (method === "GET") {
+      const tasks = await linkedPage.evaluate(() => window.__linkedHarness.tasks);
+      await route.fulfill({ contentType: "application/json", body: JSON.stringify(tasks) });
+      return;
+    }
+    await route.continue();
+  });
+
+  await linkedPage.goto(`${base}/ai-tool/ai-canvas/${linkedProject.id}`);
+  await linkedPage.waitForFunction(() => {
+    const workspace = document.querySelector(".cw-workspace");
+    return workspace?.getAttribute("aria-busy") === "false" && !workspace.inert;
+  });
+
+  const targetNode = linkedPage.locator(`.react-flow__node[data-id="${linkedProject.node}"]`);
+  await targetNode.waitFor();
+
+  const triggerReplaceWith = async (task) => {
+    await linkedPage.evaluate((nextTask) => window.__linkedHarness.queue.push(nextTask), task);
+    await targetNode.click({ button: "right" });
+    await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+    await linkedPage.waitForFunction(
+      (id) => window.__linkedHarness.tasks.some((item) => item.importId === id),
+      task.importId,
+    );
+  };
+  const completeTask = async (importId) => {
+    await linkedPage.evaluate((id) => {
+      const task = window.__linkedHarness.tasks.find((item) => item.importId === id);
+      if (task) task.status = "completed";
+    }, importId);
+  };
+  const waitForBoundAsset = async (expectedAssetId, previousSrc) => {
+    let matched = false;
+    let lastItem = null;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const snap = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+      const item = snap.canvasItems.find((entry) => entry.id === linkedProject.node);
+      lastItem = item?.binding ?? null;
+      if (item?.binding?.role === "material" && item.binding.objectRef?.assetId === expectedAssetId) {
+        matched = true;
+        break;
+      }
+      await linkedPage.waitForTimeout(100);
+    }
+    if (!matched) {
+      const toasts = await linkedPage.locator(".cw-toast").allTextContents();
+      const seenToasts = await linkedPage.evaluate(() => window.__seenToasts);
+      const tasks = await linkedPage.evaluate(() => window.__linkedHarness.tasks);
+      assert.fail(`expected node ${linkedProject.node} to bind asset ${expectedAssetId}; got ${JSON.stringify(lastItem)}; toasts=${JSON.stringify(toasts)}; seenToasts=${JSON.stringify(seenToasts)}; errors=${JSON.stringify(linkedErrors)}; tasks=${JSON.stringify(tasks)}`);
+    }
+    if (previousSrc !== undefined) {
+      await linkedPage.waitForFunction(({ id, prev }) => {
+        const img = document.querySelector(`.react-flow__node[data-id="${id}"] img`);
+        return Boolean(img && img.complete && img.naturalWidth > 0 && img.getAttribute("src") !== prev);
+      }, { id: linkedProject.node, prev: previousSrc }, { timeout: 20000 });
+    }
+  };
+
+  await triggerReplaceWith({
+    importId: "imp-a1", assetId: seedAssetA, name: "linked-a.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await triggerReplaceWith({
+    importId: "imp-b1", assetId: seedAssetB, name: "linked-b.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await linkedPage.waitForFunction(() => window.__linkedHarness.cancelled.includes("imp-a1"));
+  await completeTask("imp-a1");
+  await linkedPage.waitForTimeout(700);
+  const midSnap1 = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+  const midItem1 = midSnap1.canvasItems.find((entry) => entry.id === linkedProject.node);
+  assert.notEqual(midItem1?.binding?.objectRef?.assetId, seedAssetA, "superseded task A must not replace node when completing first");
+  assert.ok(midSnap1.assets.some((asset) => asset.id === seedAssetA), "reconciled superseded asset A must remain registered");
+  const prevSrc1 = await targetNode.locator("img").getAttribute("src");
+  await completeTask("imp-b1");
+  await waitForBoundAsset(seedAssetB, prevSrc1);
+  assert.equal(await linkedPage.locator(".cw-toast [role=alert]").count(), 0);
+  const toasts1 = await linkedPage.locator(".cw-toast [role=status]").allTextContents();
+  assert.equal(toasts1.some((text) => /could not be placed|changed|failed/i.test(text)), false, `unexpected toast: ${toasts1.join("; ")}`);
+
+  await triggerReplaceWith({
+    importId: "imp-a2", assetId: seedAssetA, name: "linked-a.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await triggerReplaceWith({
+    importId: "imp-b2", assetId: seedAssetC, name: "linked-c.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await linkedPage.waitForFunction(() => window.__linkedHarness.cancelled.includes("imp-a2"));
+  const prevSrc2 = await targetNode.locator("img").getAttribute("src");
+  await completeTask("imp-b2");
+  await waitForBoundAsset(seedAssetC, prevSrc2);
+  await completeTask("imp-a2");
+  await linkedPage.waitForTimeout(700);
+  const midSnap2 = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+  const midItem2 = midSnap2.canvasItems.find((entry) => entry.id === linkedProject.node);
+  assert.equal(midItem2?.binding?.objectRef?.assetId, seedAssetC, "late superseded task A must not revert node replaced by B");
+  assert.ok(midSnap2.assets.some((asset) => asset.id === seedAssetA), "reconciled superseded asset A must remain registered");
+  assert.equal(await linkedPage.locator(".cw-toast [role=alert]").count(), 0);
+  const toasts2 = await linkedPage.locator(".cw-toast [role=status]").allTextContents();
+  assert.equal(toasts2.some((text) => /could not be placed|changed|failed/i.test(text)), false, `unexpected toast: ${toasts2.join("; ")}`);
+
+  await linkedPage.evaluate((tasks) => {
+    window.__linkedHarness.queue.push(tasks[0], tasks[1]);
+  }, [
+    { importId: "imp-ind-1", assetId: seedAssetA, name: "linked-a.png", kind: "image", bytesRead: 10, preview: false, retryable: false, status: "preparing" },
+    { importId: "imp-ind-2", assetId: seedAssetD, name: "linked-d.png", kind: "image", bytesRead: 10, preview: false, retryable: false, status: "preparing" },
+  ]);
+  const referenceButton = linkedPage.getByRole("button", { name: "Reference in place" });
+  if (!(await referenceButton.isVisible())) {
+    await linkedPage.getByRole("button", { name: "Linked media" }).click();
+  }
+  const chooser1 = linkedPage.waitForEvent("filechooser");
+  await referenceButton.click();
+  await (await chooser1).setFiles({ ...picture, name: "ind-1.png" });
+  await linkedPage.waitForFunction(() => window.__linkedHarness.tasks.some((item) => item.importId === "imp-ind-1"));
+  const chooser2 = linkedPage.waitForEvent("filechooser");
+  await referenceButton.click();
+  await (await chooser2).setFiles({ ...replacement, name: "ind-2.png" });
+  await linkedPage.waitForFunction(() => window.__linkedHarness.tasks.some((item) => item.importId === "imp-ind-2"));
+  await completeTask("imp-ind-1");
+  await completeTask("imp-ind-2");
+  let createdCount = 0;
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const snap = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+    createdCount = snap.canvasItems.filter((entry) => entry.id !== linkedProject.node && entry.visible !== false).length;
+    if (createdCount >= 2) break;
+    await linkedPage.waitForTimeout(100);
+  }
+  assert.equal(createdCount, 2, "independent linked create imports must both complete and place nodes");
+  const cancelledAfterIndependent = await linkedPage.evaluate(() => window.__linkedHarness.cancelled);
+  assert.equal(cancelledAfterIndependent.includes("imp-ind-1"), false);
+  assert.equal(cancelledAfterIndependent.includes("imp-ind-2"), false);
+  assert.deepEqual(linkedErrors, []);
+  await linkedPage.close();
+
   console.log("Replacing node media uploads and keeps the saved asset");
 } finally {
   await browser.close();

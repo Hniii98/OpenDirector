@@ -92,6 +92,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
   const workshopOpen = editing?.type === "character_workshop";
 
   const autosaveEpoch = useRef(0);
+  const canvasCommitting = useRef(0);
   const invalidateScheduledAutosave = useCallback(() => {
     autosaveEpoch.current++;
   }, []);
@@ -270,11 +271,18 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
     if (switchPending.current) throw new Error(failureMessage);
     const next = executeCommand(current, value, frameCapabilities.current).present;
     invalidateScheduledAutosave();
-    if (!(await persist(next, false))) throw new Error(saveError.current || failureMessage);
-    if (historyRef.current.present.id !== next.id) throw new Error(failureMessage);
+    canvasCommitting.current += 1;
+    let persisted = false;
+    try {
+      if (!(await persist(next, false))) throw new Error(saveError.current || failureMessage);
+      if (historyRef.current.present.id !== next.id) throw new Error(failureMessage);
+      persisted = true;
+    } finally {
+      canvasCommitting.current -= 1;
+    }
     // A caller may open an editor immediately and flush the current document.
     // Publish the acknowledged command before that caller can read the old one.
-    flushSync(() => command(value));
+    if (persisted) flushSync(() => command(value));
   };
 
   const replayHistory = (forward = false) => {
@@ -557,7 +565,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
     const timeout = setTimeout(() => {
       // An editor transaction explicitly flushes the current canvas draft.
       // Its preceding timer must not save that old document after the receipt.
-      if (epoch === autosaveEpoch.current && !switchPending.current && !editorSaving.current)
+      if (epoch === autosaveEpoch.current && !switchPending.current && !editorSaving.current && !canvasCommitting.current)
         void persist(doc, true, true);
     }, contentChanged ? 450 : 900);
     return () => clearTimeout(timeout);
@@ -587,7 +595,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
         return;
       }
       const current = historyRef.current.present;
-      if (editorSaving.current || historyRef.current.transaction || getPendingRebase()?.projectId === doc.id) return;
+      if (editorSaving.current || canvasCommitting.current || historyRef.current.transaction || getPendingRebase()?.projectId === doc.id) return;
       const baseline = projection.baseline;
       if (baseline && !sameCanvasContent(current, baseline)) {
         const snapshot = client.snapshot;
@@ -596,7 +604,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
         queue.runWhenIdle(async () => {
           try {
             const next = await projection.read(snapshot);
-            if (!active || ticket !== token || queue.hasQueuedSave || editorSaving.current ||
+            if (!active || ticket !== token || queue.hasQueuedSave || editorSaving.current || canvasCommitting.current ||
               historyRef.current.transaction || historyWriteVersion.current !== historyRenderVersion ||
               current !== historyRef.current.present || client.snapshot !== snapshot ||
               projection.baseline !== baseline) return;
@@ -642,6 +650,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
             historyWriteVersion.current !== historyRenderVersion ||
             ticket !== token ||
             editorSaving.current ||
+            canvasCommitting.current ||
             client.snapshot !== snapshot ||
             historyRef.current.present !== current
           )

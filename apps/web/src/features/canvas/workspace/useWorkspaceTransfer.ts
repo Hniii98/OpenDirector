@@ -925,17 +925,27 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
     const activeSignal = context?.signal ?? owned!.signal;
     const kind = expected?.node.type;
     const expectedKind = kind === "video" || kind === "image" || kind === "audio" ? kind : undefined;
+    const replaceTargetId = expected?.node.id;
+    const placementController = replaceTargetId ? new AbortController() : undefined;
     try {
-      return await linkedMedia.start(files, { multiple, expectedKind }, async (task, index) => {
-        if (projectInstallVersion.current !== version || historyRef.current.present.id !== project) return;
+      return await linkedMedia.start(files, { multiple, expectedKind, replaceTargetId }, async (task, index) => {
+        if (
+          placementController?.signal.aborted ||
+          projectInstallVersion.current !== version ||
+          historyRef.current.present.id !== project
+        ) return;
         const asset = creationClient(project).snapshot.assets.find((value) => value.id === task.assetId);
         if (!asset) throw new Error(t("errors.backend.assetIdentity"));
         assertUpload(asset.kind, expected ? "replace" : "create", expected?.node.type);
         const resource = await workspaceProjection(project).resource(assetReference(asset));
-        if (projectInstallVersion.current !== version || historyRef.current.present.id !== project) return;
+        if (
+          placementController?.signal.aborted ||
+          projectInstallVersion.current !== version ||
+          historyRef.current.present.id !== project
+        ) return;
         await placeResources(
           [{ index: context?.indices?.[index] ?? index, value: resource }],
-          [], [], project, expected, refTarget, origin, false, true, undefined,
+          [], [], project, expected, refTarget, origin, false, true, placementController,
           (ids) => {
             const next = nextLinkedSelection(selectedRef.current, initialSelection, batchSelected, ids);
             if (next) {
@@ -944,7 +954,7 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
             }
           },
         );
-      }, activeSignal);
+      }, activeSignal, placementController);
     } finally {
       if (owned && importAbort.current === owned) importAbort.current = null;
     }
@@ -1061,6 +1071,7 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
           importManaged: (managed) => runManaged(managed.map((item) => item.file), managed.map((item) => item.index)),
         });
       }
+      if (target) linkedMedia.supersedeTarget(target);
       return await runManaged(files);
     } finally {
       if (importAbort.current === controller) importAbort.current = null;

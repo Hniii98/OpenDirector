@@ -112,11 +112,19 @@ export class CreationClient {
     string,
     "used" | "pending" | "unknown" | "unavailable"
   >();
-  private assetEvents?: { first: number; last: number };
+  private assetEventCursors = new Set<number>();
+  private noteAssetEvent(cursor?: number | null) {
+    if (cursor != null) this.assetEventCursors.add(cursor);
+  }
   coversCanvasSave(basis: number, committed: number) {
-    if (this.snapshot.eventCursor !== committed || committed <= basis) return false;
-    return committed === basis + 1 || (this.assetEvents?.last === committed - 1 &&
-      this.assetEvents.first <= basis + 1);
+    if (committed <= basis || this.snapshot.eventCursor < committed) return false;
+    for (let cursor = basis + 1; cursor <= this.snapshot.eventCursor; cursor++) {
+      if (cursor !== committed && !this.assetEventCursors.has(cursor)) return false;
+    }
+    for (const cursor of this.assetEventCursors) {
+      if (cursor <= basis) this.assetEventCursors.delete(cursor);
+    }
+    return true;
   }
   private queue: Promise<unknown> = Promise.resolve();
   private historyRead?: {
@@ -646,10 +654,9 @@ export class CreationClient {
   private async refreshAfterCommand(type: CommandInput["type"], receipt: CommandReceipt) {
     const cursor = committedEventCursor(receipt);
     if ((type === "asset.writeText" || type === "asset.import") && cursor != null &&
+        receipt.changed.length > 0 &&
         receipt.changed.every((change) => change.objectType === "asset")) {
-      const previous = this.assetEvents;
-      if (!previous || cursor > previous.last)
-        this.assetEvents = { first: previous?.last === cursor - 1 ? previous.first : cursor, last: cursor };
+      this.noteAssetEvent(cursor);
     }
     await this.refresh(receipt.eventCursor ?? undefined,
       receipt.eventCursor != null && deferredCommands.has(type));
@@ -737,6 +744,9 @@ export class CreationClient {
   }
   private async handleProjectEvent(event: ProjectEvent) {
     if (event.projectId !== this.id) throw new Error(tNow("errors.backend.eventMismatch"));
+    if (event.changed?.length && event.changed.every((change) => change.version?.objectType === "asset")) {
+      this.noteAssetEvent(event.cursor);
+    }
     if (event.cursor > this.snapshot.eventCursor)
       await this.refreshSubscription(event.cursor, event.commandId);
     if (event.source === "external" || event.source === "agent")
@@ -1466,6 +1476,7 @@ export class CreationClient {
     this.referenceCheck?.abort();
     for (const read of this.mediaReads.values()) read.controller.abort();
     this.mediaReads.clear();
+    this.assetEventCursors.clear();
     this.workshopReceipts.clear();
     for (const pending of this.media.values())
       void pending.then(URL.revokeObjectURL, () => {});
