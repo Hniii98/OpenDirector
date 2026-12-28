@@ -722,11 +722,23 @@ try {
     .waitFor();
   const failedRowText = await linkedPage.locator(".cw-linked").textContent();
   assert.equal(/linked-fail\.png[\s\S]{0,80}(Verifying|Preparing|Registering)/i.test(failedRowText || ""), false);
+  assert.equal(/linked-fail\.png[\s\S]{0,120}Could not access this media/i.test(failedRowText || ""), false);
+  assert.equal(/linked-fail\.png[\s\S]{0,120}Could not apply to the canvas/i.test(failedRowText || ""), true);
   const pollsAfterFail = await linkedPage.evaluate(() => window.__linkedHarness.pollCount);
   await linkedPage.waitForTimeout(1200);
   const pollsLater = await linkedPage.evaluate(() => window.__linkedHarness.pollCount);
   assert.equal(pollsLater, pollsAfterFail, "polling must stop after a rejected placement settles the task as failed");
   await linkedPage.unroute(`**/api/creation/projects/${linkedProject.id}/commands`, rejectCommandsRoute);
+
+  const prevSrcRetry = await targetNode.locator("img").getAttribute("src");
+  await triggerReplaceWith({
+    importId: "imp-retry-1", assetId: seedAssetB, name: "linked-retry.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await completeTask("imp-retry-1");
+  await waitForBoundAsset(seedAssetB, prevSrcRetry);
+  const retriedPanelText = await linkedPage.locator(".cw-linked").textContent();
+  assert.equal(/linked-fail\.png/i.test(retriedPanelText || ""), false, "stale placement-failure row must clear after retry succeeds for the same asset");
 
   await linkedPage.evaluate((tasks) => {
     window.__linkedHarness.queue.push(tasks[0], tasks[1]);

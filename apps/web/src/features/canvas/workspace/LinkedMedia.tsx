@@ -23,6 +23,7 @@ function reason(t: Translate, code?: string) {
     case "source_format": case "source_ambiguous": case "content_changed": case "unverified":
     case "command_conflict": case "online": case "offline": case "unauthorized": case "verifying":
     case "unbound": case "cancelled": case "registered": case "running": case "preparing":
+    case "placement":
       return t(`canvas.linked.${code}`);
     default: return t("canvas.linked.failed");
   }
@@ -135,13 +136,20 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     entry.running = true;
     try {
       await entry.apply();
-      if (!entry.signal?.aborted && historyRef.current.present.id === originProject)
-        merge([task]);
+      if (!entry.signal?.aborted && historyRef.current.present.id === originProject) {
+        setTasks((previous) => {
+          const byId = new Map(previous
+            .filter((item) => !(task.assetId && item.assetId === task.assetId && item.status === "failed" && item.errorCode === "placement"))
+            .map((item) => [item.importId, item]));
+          byId.set(task.importId, task);
+          return [...byId.values()];
+        });
+      }
     } catch (error) {
       if (!entry.signal?.aborted) {
         notify(t("canvas.linked.placement") + " " + errorMessage(error));
         if (historyRef.current.present.id === originProject)
-          merge([{ ...task, status: "failed", retryable: false }]);
+          merge([{ ...task, status: "failed", errorCode: "placement", retryable: false }]);
       }
     } finally {
       if (pending.current.get(task.importId) === entry)
