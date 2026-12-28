@@ -6,6 +6,58 @@ from contextlib import contextmanager
 
 
 @contextmanager
+def held_file_lock(path: Path):
+    import subprocess
+    import threading
+    source = (
+        "import sys\n"
+        "from filelock import FileLock\n"
+        "with FileLock(sys.argv[1], timeout=10, thread_local=False, preserve_lock_file=True):\n"
+        "    print('locked', flush=True)\n"
+        "    sys.stdin.readline()\n"
+    )
+    process = subprocess.Popen(
+        [sys.executable, '-c', source, str(path)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding='utf-8',
+    )
+    try:
+        lines = []
+        reader = threading.Thread(target=lambda: lines.append(process.stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(timeout=10)
+        if reader.is_alive():
+            process.kill()
+            process.wait(timeout=10)
+            reader.join(timeout=5)
+            error = process.stderr.read()
+            raise AssertionError(f'Lock holder did not start: timeout {error!r}')
+        ready = lines[0] if lines else ''
+        if ready.strip() != 'locked':
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=10)
+            error = process.stderr.read()
+            raise AssertionError(f'Lock holder did not start: {ready!r} {error!r}')
+        yield process
+    finally:
+        if process.poll() is None:
+            try:
+                process.stdin.write('\n')
+                process.stdin.flush()
+            except OSError:
+                pass
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=10)
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+
+
+@contextmanager
 def project_heartbeat(client, project_id: str, session: str, *, interval=15):
     """Drive the same PUT/15-second lease renewal as a visible project window.
 

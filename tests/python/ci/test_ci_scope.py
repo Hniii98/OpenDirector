@@ -210,10 +210,10 @@ def test_real_selector_outputs_drive_real_aggregate(tmp_path_factory):
                                   capture_output=True, text=True, encoding='utf-8', check=True)
         decision = dict(line.split('=', 1) for line in output.read_text(encoding='utf-8').splitlines())
         assert decision == json.loads(selected.stdout)
-        results = {'static': {'result': 'success', 'outputs': decision},
+        results = {'static': {'result': 'success', 'outputs': decision}, 'review-first': {'result': 'skipped'},
                    **{lane: {'result': 'skipped'} for lane in ['python', 'python-native', 'windows-cli', 'frontend', 'browser', 'desktop']}}
         aggregated = subprocess.run([sys.executable, str(ROOT / 'scripts/ci/summarize_checks.py')],
-            env={**env, 'CHECK_RESULTS': json.dumps(results), 'STATIC_ENABLED': 'true'},
+            env={**env, 'CHECK_RESULTS': json.dumps(results), 'STATIC_ENABLED': 'true', 'REVIEW_FIRST_ENABLED': 'false'},
             capture_output=True, text=True, encoding='utf-8')
         assert aggregated.returncode == 0, aggregated.stderr
         assert 'Documentation-only PR' in summary.read_text(encoding='utf-8')
@@ -347,15 +347,17 @@ def test_workflow_wires_every_heavy_lane_to_successful_static_scope():
     assert scope_step['run'] == 'python scripts/ci/select_checks.py'
     assert set(jobs['static']['outputs']) == {'run-heavy', 'run-desktop', 'scope-reason', 'changed-files'}
     for lane in ['python', 'python-native', 'windows-cli', 'frontend', 'browser']:
-        assert jobs[lane]['needs'] == 'static'
-        assert '!inputs.review-first-wait' in jobs[lane]['if']
+        assert jobs[lane]['needs'] == ['static', 'review-first']
+        assert "(!inputs.review-first-pilot || needs.review-first.result == 'success')" in jobs[lane]['if']
         assert "needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false'" in jobs[lane]['if']
         assert "!inputs.static-checks && needs.static.result == 'skipped'" in jobs[lane]['if']
     shards = json.loads((ROOT / 'scripts/ci/python_shards.json').read_text(encoding='utf-8'))['shards']
     windows = jobs['windows-cli']
     assert windows['runs-on'] == 'windows-latest'
     assert any('pytest tests/python/desktop/test_launcher.py' in step.get('run', '') for step in windows['steps'])
-    for case in ('test_deepseek_runtime.py::test_install_dsh_while_welcome_is_open',
+    for case in ('test_windows_moss_engine.py::test_shutdown_interrupts_stalled_comfy_download',
+                 'test_local_models.py::test_host_exit_waits_for_comfy_install_and_prevents_late_registration',
+                 'test_deepseek_runtime.py::test_install_dsh_while_welcome_is_open',
                  'test_deepseek_runtime.py::test_workspace_denial_keeps_input_for_explicit_retry',
                  'test_owner_rights.py::TestWindowsOwnerRights::test_original_root_and_outside_acl_survive',
                  'test_owner_rights.py::TestWindowsOwnerRights::test_partial_preparation_is_rolled_back',
@@ -365,9 +367,9 @@ def test_workflow_wires_every_heavy_lane_to_successful_static_scope():
     assert jobs['python']['strategy']['fail-fast'] is False
     assert jobs['python']['strategy']['matrix']['shard'] == list(shards)
     assert jobs['checks']['if'] == 'always()'
-    assert set(jobs['checks']['needs']) == {'static', 'python', 'python-native', 'windows-cli', 'frontend', 'browser', 'desktop'}
-    checkout, wait, summarize = jobs['checks']['steps']
-    assert 'review-first-wait' in wait['if'] and 'exit 1' in wait['run']
+    assert set(jobs['checks']['needs']) == {'static', 'review-first', 'python', 'python-native', 'windows-cli', 'frontend', 'browser', 'desktop'}
+    checkout, summarize = jobs['checks']['steps']
+    assert summarize['env']['REVIEW_FIRST_ENABLED'] == '${{ toJSON(inputs.review-first-pilot) }}'
     assert checkout['uses'].startswith('actions/checkout@')
     assert summarize['run'] == 'python scripts/ci/summarize_checks.py'
     assert summarize['env']['CHECK_RESULTS'] == '${{ toJSON(needs) }}'
@@ -381,8 +383,8 @@ def test_ci_and_release_share_read_only_installer_checks():
         return yaml.safe_load((ROOT / f'.github/workflows/{name}.yml').read_text(encoding='utf-8'))
 
     desktop = workflow('release-checks')['jobs']['desktop']
-    assert desktop['needs'] == 'static'
-    assert '!inputs.review-first-wait' in desktop['if']
+    assert desktop['needs'] == ['static', 'review-first']
+    assert "(!inputs.review-first-pilot || needs.review-first.result == 'success')" in desktop['if']
     assert "needs.static.outputs.run-desktop != 'false'" in desktop['if']
     assert '!inputs.static-checks' in desktop['if']
     assert desktop['uses'] == workflow('desktop-release')['jobs']['installers']['uses']
@@ -483,15 +485,17 @@ SUMMARY_SCRIPT = Path(__file__).resolve().parents[3] / 'scripts/ci/summarize_che
 LANES = ['static', 'python', 'python-native', 'windows-cli', 'frontend', 'browser', 'desktop']
 
 
-def run_summary(tmp_path, statuses, enabled=True, *, scope=None, event='pull_request'):
+def run_summary(tmp_path, statuses, enabled=True, *, scope=None, event='pull_request', pilot=False):
     summary = tmp_path / 'summary.md'
     results = {lane: {'result': status} for lane, status in statuses.items()}
+    results.setdefault('review-first', {'result': 'success' if pilot else 'skipped'})
     if scope is not None:
         results['static']['outputs'] = scope
     result = subprocess.run(
         [sys.executable, str(SUMMARY_SCRIPT)],
         env={**os.environ, 'CHECK_RESULTS': json.dumps(results), 'GITHUB_EVENT_NAME': event,
-            'STATIC_ENABLED': json.dumps(enabled), 'GITHUB_STEP_SUMMARY': str(summary),
+            'STATIC_ENABLED': json.dumps(enabled), 'REVIEW_FIRST_ENABLED': json.dumps(pilot),
+            'GITHUB_STEP_SUMMARY': str(summary),
             'PYTHONIOENCODING': 'utf-8'},
         capture_output=True, text=True, encoding='utf-8', timeout=10,
     )
@@ -610,3 +614,27 @@ def test_only_proven_desktop_skip_can_pass(tmp_path_factory):
 
             unproven, _ = run_summary(tmp_path, statuses, scope={**scope, 'changed-files': '0'}, event=event)
             assert unproven.returncode != 0
+
+
+@pytest.mark.parametrize('admission', ['failure', 'cancelled', 'skipped'])
+def test_pilot_never_passes_without_admission_even_if_other_jobs_are_green(tmp_path, admission):
+    result, _ = run_summary(tmp_path, {**dict.fromkeys(LANES, 'success'), 'review-first': admission},
+                            pilot=True)
+    assert result.returncode != 0
+    assert 'review-first' in result.stderr
+
+
+def test_pilot_static_only_attempt_stays_red_and_admitted_attempt_passes(tmp_path):
+    waiting = {**dict.fromkeys(LANES, 'skipped'), 'static': 'success', 'review-first': 'failure'}
+    result, _ = run_summary(tmp_path, waiting, pilot=True)
+    assert result.returncode != 0
+    assert 'PRECHECK admission' in result.stdout
+    result, _ = run_summary(tmp_path, dict.fromkeys(LANES, 'success'), pilot=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_pilot_docs_only_retains_existing_scope_exception(tmp_path):
+    result, _ = run_summary(tmp_path, {**DOC_RESULTS, 'review-first': 'skipped'}, scope=DOC_SCOPE, pilot=True)
+    assert result.returncode == 0, result.stderr
+    result, _ = run_summary(tmp_path, dict.fromkeys(LANES, 'success'), enabled=False, pilot=True)
+    assert result.returncode != 0

@@ -1,17 +1,52 @@
 # Local H3 runtime
 
-New Windows deployments of MiniMax H3 Lite, MOSS-Image-SFT and MiniMax-H3-Image share the official ComfyUI 0.49.0 NVIDIA portable build. It includes Python 3.13 and PyTorch 2.14.1+cu130. No system Git, Python or pip is required.
+On Windows, MiniMax H3 Lite and three image models share the official ComfyUI
+0.49.0 NVIDIA portable build matching the Windows host architecture: x64
+(`ComfyUI_windows_portable_nvidia.7z`, Python 3.13, PyTorch 2.14.1+cu130) or
+ARM64 (`ComfyUI_windows_portable_nvidia_arm64.7z`, Python 3.14,
+PyTorch 2.16.0.dev20261026+cu134). No system Git, Python or pip is required for
+the desktop app.
 
-The version and portable package digest identify the engine directory. A cross-process file lock covers setup and verification and is released before downloading weights. Processes, ports, inputs, outputs, user settings and logs remain separate. Existing standalone installations keep their directories.
+The shared directory is `engines/comfyui-nvidia-{version}-{sha}` under the
+local inference root. The last component uses the first 12 characters of the
+portable archive’s SHA-256 digest. The file lock
+`engines/.comfyui-portable-{version}.lock` protects setup and verification.
+The installer releases it before downloading weights. Existing x64 standalone
+installations keep their directories; Windows ARM64 leaves any existing
+standalone x64 directory untouched, uses the architecture-keyed shared engine,
+and reuses compatible weights.
+
+Each recipe has its own process, port, `state.json`, `runtime.json`, inputs,
+outputs, user settings and logs.
+
+| Model | Recipe ID | Default port | Default directory |
+| --- | --- | ---: | --- |
+| MiniMax H3 Lite | `comfyui-h3-lite` | 18188 | `local-h3` |
+| MOSS-Image-SFT | `moss-image-sft-comfyui` | 18288 | `local-moss-sft` |
+| MiniMax-H3-Image | `comfyui-h3-image` | 18388 | `local-minimax-image` |
+| Qwen-Image-2.1-Turbo | `comfyui-qwen-image-21-turbo` | 18488 | `local-qwen-image-21-turbo` |
 
 [#856](https://github.com/ThinkFlowLab/OpenDirector/issues/856) · [#933](https://github.com/ThinkFlowLab/OpenDirector/issues/933) · [#714](https://github.com/ThinkFlowLab/OpenDirector/issues/714)
+
+## Adding a ComfyUI model
+
+Start in `packages/core/src/opendirector/local_comfyui/models/`. Keep the recipe
+ID, model ID, weight revisions, workflow and sampling parameters together.
+`h3_lite.py` uses a separate `h3_workflow.py` for the video graphs. For an
+image model, bind the recipe to its installer and manager in `image_runtime.py`.
+The common image classes in `image_base.py` depend only on shared services.
+
+Register the deployment in `application/providers/local_engines.py` and adapt
+generation requests and results in `integrations/comfyui.py`. Assign a separate
+state directory and port. Run `lint-imports` to check that shared ComfyUI
+services have no dependency on a model implementation.
 
 ## What gets installed
 
 | Component | Source | Size |
 | --- | --- | --- |
-| ComfyUI NVIDIA portable | GitHub Releases or gh-proxy.com | ~2.06 GB download, ~4.6 GB extracted |
-| App-local C++ runtime | Pinned `msvc-runtime 14.51.36231` from PyPI. Verify size and SHA-256 and extract only three DLLs beside embedded Python | ~2 MB download |
+| ComfyUI NVIDIA portable | GitHub Releases or gh-proxy.com | ~2.06 GB download / ~4.6 GB extracted (x64), or ~1.90 GB download / ~4.1 GB extracted (ARM64) |
+| App-local C++ runtime | Pinned `msvc-runtime 14.51.36231` from PyPI (`cp313-win_amd64` on x64, `cp314-win_arm64` on ARM64). Verify size and SHA-256. Extract three DLLs beside embedded Python on x64. On ARM64 also extract `vcomp140.dll` for PyTorch OpenMP support | ~2 MB (x64) or ~3.6 MB (ARM64) download |
 | Diffusion model `minimax_h3_fl2va_pruned_w6a8` | `Comfy-Org/minimax-H3` on ModelScope | 15.98 GB |
 | Text encoder `qwen3vl_32b_minimax_h3_nvfp4_awq` | ModelScope | 15.69 GB |
 | Video VAE `minimax_h3_video_vae_int8_convrot` | ModelScope | 2.81 GB |
@@ -27,201 +62,204 @@ pinned SHA-256 before a file is promoted out of its `.part` name.
 
 MOSS-Image downloads race Hugging Face (and its configured mirror) against
 ModelScope for each artifact using a real Range sample. The faster reachable
-source wins; a failed transfer is recorded in the source health cache and the
-next source resumes the same `.part` file. ModelScope serves the same pinned
+source wins. The source health cache records failed transfers. The next
+source resumes the same `.part` file. ModelScope serves the same pinned
 SHA-256 bytes from `Comfy-Org/MOSS-Image` and the archived lvladikov LoRA path.
 
 ## Inference engines
 
-The **Local models → Engines** view manages each engine independently of model
-weights. On the current platform a supported engine can be downloaded or
-deleted without deploying a model. Deleting removes only the runtime directory;
-model weights, model records, and private data stay in place. Installation is
-blocked while a model using that engine is running, deploying, or active, and
-deletion cannot overlap a runtime download.
+**Local models → Engines** manages the runtime separately from weights. A
+deployment reuses a ready engine and downloads it only if needed. Deleting an
+engine keeps model records, weights and private data. Stop all models using
+that engine and wait for active deployments, jobs and downloads to finish
+before deleting it.
 
-Model deployment checks the matching engine first. A ready runtime is reused
-without downloading it again; a missing or deleted runtime is prepared
-automatically before weights are downloaded. `GET /api/local-models` exposes
-`frameworks`, and the actions are `POST /api/local-models/frameworks/{id}/install`
-and `POST /api/local-models/frameworks/{id}/remove`.
+Read `GET /api/local-models/frameworks` for available engines or
+`GET /api/local-models?library=true` for the library, deployments and engines
+together. Use `POST /api/local-models/frameworks/{id}/install` or
+`POST /api/local-models/frameworks/{id}/remove` for engine operations.
+The Windows ComfyUI engine ID is `comfyui-cuda`.
 
-## Requirements
+## H3 Lite requirements
 
-- Windows x64 with an NVIDIA GPU. 8 GB of VRAM runs the lite tier through
-  ComfyUI dynamic loading; 16 GB or more is comfortable.
-- About 46.5 GiB of free disk space for t2v/i2v/flf2v (34.5 GiB of
-  deduplicated weights plus a 12 GiB environment reserve); all four
-  capabilities need about 63.2 GiB (51.2 GiB of deduplicated weights).
-- An NVIDIA driver recent enough for CUDA 13 (the runtime bundles the CUDA
-  libraries through PyTorch; the CUDA toolkit is not required).
-- Network access to ModelScope, PyPI and GitHub Releases or its proxy for the first
-  install. Generation is fully local afterwards.
+- Windows x64 or Windows ARM64 with an NVIDIA GPU. The hardware check looks for
+  at least 8 GiB of VRAM, 30 GiB of RAM and NVIDIA driver version 580 or later.
+  The recommended configuration is 16 GiB of VRAM and 64 GiB of RAM.
+  PyTorch supplies the CUDA libraries.
+- For a fresh install, allow about 46.5 GiB for `t2v`, `i2v` and `flf2v`
+  (34.5 GiB of weights plus a 12 GiB environment reserve). All four
+  capabilities need about 63.2 GiB (51.2 GiB of weights).
+- The initial download uses ModelScope, PyPI and GitHub Releases or a configured
+  proxy. Generation then runs locally.
 
 ## Installing and running
 
-From the UI: **Settings → Model connections → Local models**, accept the license,
-install a capability, then start the environment from the model card. The local
-connection is created automatically with `protocol: comfyui`, `modelId: minimax-h3-lite`,
-`connectionType: self_hosted`, `authMode: none` and the runtime URL.
+1. Open **Settings → Model connections → Local models → Library**. Find
+   **MiniMax H3 Lite** and choose **Set up model**.
+2. Select the capabilities you need, check disk space and review the licenses.
+   If you accept, check the box and choose **Download selected**.
+3. After setup finishes, choose **Start model** on the model card. Select
+   MiniMax H3 Lite on a video node to generate a video. Use **Stop model**
+   when finished. Shutting down the API also stops the managed service.
 
-From a shell:
+Deployment registers the local video connection automatically, with
+`protocol` set to `comfyui`, `modelId` to `minimax-h3-lite`, `connectionType`
+to `self_hosted` and `authMode` to `none`. The picker disables this connection
+while the service is stopped.
 
-```powershell
-python -m opendirector.local_h3.cli status
-python -m opendirector.local_h3.cli install --accept-license
-python -m opendirector.local_h3.cli start
-python -m opendirector.local_h3.cli generate --prompt "a fox in snow" --seconds 5 --out fox.mp4
+### Recipe API
+
+The H3-specific CLI and HTTP routes have been retired. Use the OpenDirector
+API with the prefix `/api/local-models/recipes/comfyui-h3-lite`. Send the
+`X-OpenDirector-Request: 1` header and use JSON for request bodies.
+
+| Method and path after the prefix | Purpose |
+| --- | --- |
+| `GET /setup` | Read `catalog`, `status` and installation progress in `status.install`. |
+| `GET /hardware?capabilities=t2v,r2v` | Check hardware and get a per-volume `space` plan in bytes. Omitting the query selects the three frame capabilities. An empty `capabilities=` requests no new download and retains installed usage. |
+| `POST /pick-folder` | Open the native Windows folder picker on the API host. |
+| `PUT /root` | Change the H3 directory using an absolute `path` and a boolean `move` flag. |
+| `POST /actions` | Deploy, start, restart, stop or remove the deployment. |
+| `GET` at the prefix itself | Read the current `deployment`, including its ID and state. |
+
+After accepting the licenses, send this body to `POST /actions` for text-to-video
+and full reference.
+
+```json
+{"action":"deploy","acceptLicense":true,"capabilities":["t2v","r2v"]}
 ```
 
-HTTP endpoints used by the UI:
+Deployment runs in the background. Wait for `deployment.installed` to be
+`true` and check for an error before starting. Use the returned deployment ID
+for subsequent actions. For H3 Lite a start request looks like this.
 
-- `GET /api/local-h3/status`
-- `GET /api/local-h3/hardware?capabilities=t2v,r2v` returns the hardware checks
-  and `space` plan in bytes; an empty `capabilities=` reports a zero plan, while
-  omitting the parameter keeps the default frame capabilities
-- `GET /api/local-models/recipes/moss-image-sft-comfyui/space?accelerated=true`
-  returns the same structured space plan for MOSS (runtime `ready`/`partial`/`missing`,
-  per-volume new download, long-term usage, install peak, cached bytes and deficit,
-  totals, `ok` and verified artifacts), derived from the same weight, runtime cache
-  and volume checks used by installation admission
-- `POST /api/local-h3/install` `{acceptLicense, reference}`
-- `POST /api/local-h3/start`, `POST /api/local-h3/stop`
-- `POST /api/local-h3/connection`
+```json
+{"action":"start","deploymentId":"comfyui-h3-lite"}
+```
 
-The server listens on `127.0.0.1:18188` (`OPENDIRECTOR_LOCAL_H3_PORT`). It is
-started on demand and stopped when the API shuts down.
+Use `stop` or `restart` with the same ID. To remove only the reference
+capability, send `{"action":"remove","deploymentId":"comfyui-h3-lite","capabilities":["r2v"]}`.
+The image recipes expose their space plans via
+`GET /api/local-models/recipes/{recipe_id}/space`. MOSS accepts
+`?accelerated=true` to include its acceleration adapter.
 
-The ComfyUI API stays bound to loopback and is gated by a per-start token header
-(`X-OpenDirector-Token`, written to `runtime.json` and sent by the managed
-client); requests without it are rejected with 401. The health endpoint remains
-readable so readiness probes work.
+The managed ComfyUI server binds to loopback. Its client sends the per-start
+`X-OpenDirector-Token` stored in `runtime.json` for protected requests. When
+`runtime.json` is owned by another deployment sharing that root, the token is
+stored in the current engine directory's `.runtime-<hash>.json` record. Health
+checks remain readable without that token.
 
 ## Settings and capabilities
 
-**Settings → Model connections** has two tabs: **API services** and **Local models**. The
-local tab lists MiniMax H3 (lite) with its install/run state and the actions
-deploy, stop, details and remove. Deploying opens a capability dialog:
+Choose **Details** on the model card to change installed capabilities.
 
 - **Text to video**, **Image to video**, **First and last frames** share the
   `fl2va` diffusion model and the 8-step turbo LoRA.
 - **Full reference** (`r2v`) downloads the `ref2va` diffusion model and its
   4-step LoRA, and unlocks reference mode in the video node.
 
-The dialog shows a recommended-configuration table (OS, GPU, VRAM, RAM, disk,
-driver), checked against the detected machine with ✓/✕, and per-capability
-progress bars driven by `/api/local-h3/status`. Shared common weights are listed
-once and each capability shows only the additional weight it contributes. The
-space plan reports the selected capabilities' new download, long-term retained
-size, install peak, cached bytes and per-volume deficit in GiB. It distinguishes
-weight size from first-run traffic: new download counts only selected weights that
-are not already verified in cache plus remaining runtime archive bytes, while the
-environment reserve counts toward long-term usage and install peak rather than
-traffic. The same plan shape and wording are used by Windows MOSS setup, including
-cold install, fully or partially cached runtime archives, ready environment
-occupancy, cached weights and per-volume deficits. It deduplicates
-shared weights, subtracts verified complete cached weights and completed `.part`
-chunks, reports whether the runtime package is ready, partially cached, or missing, and
-splits peaks and deficits when the install root and weight cache are on
-different volumes. Only complete current pinned runtime packages that pass SHA-256
-verification and completed `.part` chunks reduce the runtime reserve; an old or incomplete extracted
-runtime tree is not reusable cache, so repair/reinstall admission still reserves
-space for a fresh extraction while the old tree remains on disk. Cached weight
-files are SHA-256 verified before their size is deducted; positive and negative
-verification results are stored in the application data directory
-(`%LOCALAPPDATA%/OpenDirector/verified-weights.json` or
-`~/.local/share/OpenDirector/verified-weights.json`) keyed by resolved path,
-size, modification time, and expected hash, and are invalidated when the file
-changes. UI hardware probes reuse valid credentials, while starting an
-installation re-verifies every selected cached weight with SHA-256 before
-computing the install peak and refreshes the stored result. Long-term usage
-shows the replaced runtime estimate, or the actual ready environment occupancy
-once ready. Install peak counts only the additional space still needed and does
-not double-count cached files, so it can be lower than long-term usage. The
-dialog explains the inference-environment reserve included in long-term usage
-and install peak, disables download while a deficit remains, and
-offers **Recheck space** after freeing disk space. The dialog only installs
-capabilities; starting and stopping the service happens on the model card
-(**Start environment** / **Stop model**). The connection is created
-automatically once a capability set is installed, even while the service is
-stopped. In that state the picker entry is disabled and explains that the local
-service is not running; starting the runtime from the local model card enables
-it again. Models that only expose first/last frames treat a single reference
-image as the first frame.
+The dialog shows hardware checks and progress for each capability. It counts
+shared weights once. The space plan reports new downloads, long-term usage,
+additional space needed at the install peak, cached bytes and any deficit on
+each volume. Windows image models use the same measurements.
 
-CLI equivalents:
+- Verified files and completed `.part` chunks reduce the download estimate.
+  Only current, verified archives and resumable chunks reduce the runtime
+  reserve. Incomplete extractions still need room for a replacement.
+- A ready runtime contributes its actual size to long-term usage. It needs no
+  extra installation space. The installer checks the engine volume and the
+  weight cache volume separately when they differ.
+- H3 hardware checks can reuse weight verification results in
+  `%LOCALAPPDATA%/OpenDirector/verified-weights.json` or
+  `~/.local/share/OpenDirector/verified-weights.json`. The cache key includes
+  the resolved path, size, modification time and expected SHA-256. Installation
+  verifies the selected weights again before calculating the required space.
 
-```powershell
-python -m opendirector.local_h3.cli install --accept-license --capabilities t2v,i2v,flf2v
-python -m opendirector.local_h3.cli install --accept-license --capabilities t2v,r2v
-```
+If a volume has a deficit, free up space and choose **Recheck space** to
+enable the download.
 
 ## Generation contract
 
-The `comfyui` video protocol uses stock ComfyUI nodes:
+The `comfyui` video protocol uses the stock ComfyUI nodes
 `UNETLoader`, `CLIPLoader` (`minimax`), `VAELoader` (video and audio),
 `MiniMaxH3ImageToVideo`, `BasicGuider`, `BasicScheduler`, `KSamplerSelect`,
 `RandomNoise`, `SamplerCustomAdvanced`, `VAEDecode`, `VAEDecodeAudio`,
 `CreateVideo`, `SaveVideo`.
 
 The lite tier supports text-to-video and first/last frames at 480P and 768P,
-4–15 seconds, 24 fps. Reference-to-video needs the `ref2va` diffusion artifact
-(`install --reference`); it is not downloaded by default. The adapter resumes a
-running prompt from `externalTaskId` instead of submitting a second job, and
-reports an error when ComfyUI no longer has that prompt's history rather than
-silently resubmitting.
+4–15 seconds, 24 fps. Select `r2v` during deployment for the `ref2va` model.
+The UI initially checks all missing capabilities. When a job has an
+`externalTaskId`, the adapter reads that prompt's history. If the history is
+gone, the job reports an error and does not submit another prompt.
 
-Memory policy: under 48 GB of RAM the supervisor disables pinned memory, async
-offload and the intermediate cache; under 10 GB of VRAM it also disables
-dynamic VRAM and uses ComfyUI's estimate-based low-VRAM loading. Dynamic VRAM
-streaming crashed during H3 sampling on an 8 GB RTX 5060, while the estimate
-path completes the same job; the threshold can be overridden with
-`OPENDIRECTOR_LOCAL_H3_ARGS`.
+Below 48 GiB of RAM the supervisor disables pinned memory, async offload and
+the intermediate cache. On GPUs below 10 GiB of VRAM the H3 recipe also disables
+dynamic VRAM. This avoids a sampling crash previously observed on an 8 GB
+RTX 5060. `OPENDIRECTOR_LOCAL_H3_ARGS` appends launch arguments to H3 Lite only.
 
 ## Install location
 
 The install dialog exposes the managed root. The Browse button opens the native
-Windows folder picker on the API host; changing the path stops the runtime and
-moves the installation directory (excluding the separate cache) to the chosen
-absolute path, then records it in
+Windows folder picker on the API host. Changing the path stops the service and
+moves the model directory to the chosen absolute path. The shared engine and
+separate weight cache stay in place. OpenDirector saves the new path in
 `%LOCALAPPDATA%\OpenDirector\local-h3-root.json` so later starts reuse it.
-The target must be empty.
+Choose an empty or new folder outside other model directories, the engine
+directory and the weight cache. This includes locations reserved for models
+you have yet to install. Wait for generation to finish before moving H3.
+During the move, new H3 requests are rejected and can be submitted again
+after it finishes. When changing drives, OpenDirector keeps the source until
+the copy and the new setting are saved. A directory junction inside the
+installation prevents a cross-drive move.
 
 ## Uninstalling
 
 The capability dialog can also remove installed capabilities. Shared weights
-stay while another enabled capability still needs them (t2v/i2v/flf2v share the
-fl2va diffusion model); uninstalling the last capability that needs a file
-deletes it, while the common text encoder and VAEs remain for future installs.
+stay while another enabled capability still needs them. For example, the
+installer removes the `fl2va` diffusion model only after you remove the last
+of `t2v`, `i2v` and `flf2v`. The common text encoder and VAEs remain available.
 
 Removing a deployment stops its service and clears its enabled capabilities. Shared engines stay installed. A legacy private runtime is removed with its deployment. Weight deletion is optional.
 
 ## Port conflicts
 
-The runtime prefers `18188`. On start it first adopts a healthy ComfyUI whose
-argv points at this local-h3 root, even when `runtime.json` was lost (for
-example after a crash or an app restart). If the port belongs to another
-program it picks the next free port (18189–18218) and the saved model
-connection is rewritten to that URL. Set `OPENDIRECTOR_LOCAL_H3_PORT` to force
-a different base port. To inspect an occupant manually:
-
-```powershell
-Get-NetTCPConnection -LocalPort 18188 -State Listen
-taskkill /PID <pid> /T /F
-```
+H3 Lite prefers `127.0.0.1:18188`. To reuse a shared-engine process,
+OpenDirector checks that its model cache and user directory match this
+deployment. If the base port belongs to another program, it looks for a free
+port among the next 30 and updates the connection. Set
+`OPENDIRECTOR_LOCAL_H3_PORT` to change the H3 base port.
 
 ## Validation
 
+From the repository root, run the CPU checks for the H3 recipe and shared
+engine. These tests use fixtures for GPU and process behavior.
+
 ```powershell
-python -m pytest -q tests/test_local_h3.py
-$env:OPENDIRECTOR_LOCAL_H3_E2E='1'
-OPENDIRECTOR_LOCAL_H3_E2E=1 python -m pytest -q tests/test_local_h3_gpu.py
-node scripts/check-i18n.mjs
+python -m pytest -q tests/python/canvas/test_local_h3.py tests/python/providers/test_comfy_shared.py
+lint-imports
+npm run check:i18n
 node node_modules/typescript/bin/tsc --noEmit
 ```
 
-The GPU test is opt-in because it needs the installed runtime and weights; it drives a real
-generation through the same provider adapter the Job pipeline uses.
+For a real GPU check on Windows, install the H3 Lite text-to-video capability
+first. Run the following opt-in test under the same account with the same
+runtime and weight paths.
 
-Real generation is validated by the CLI above; keep the produced MP4 and its
-`ffprobe` facts as evidence.
+```powershell
+$env:OPENDIRECTOR_LOCAL_H3_E2E = '1'
+python -m pytest -q -rs tests/python/canvas/test_local_h3_gpu.py
+```
+
+This provider test requests a 640×384, two-second, one-step video without
+reference images. Check that it passed and did not skip. For an application
+test, generate a video from a project, save the MP4 and inspect it with
+`ffprobe`. The [historical outputs](local-h3/evidence/README.md) describe
+different runs.
+
+To check an upgrade on an existing four-model Windows installation, record
+the engine and weight paths, deployment IDs and file hashes before upgrading.
+Check that each model starts without downloading the engine or cached weights.
+Generate and inspect one H3 Lite video and an image from each image model.
+Stop each model individually and check the others' status. In a disposable copy, remove one
+deployment at a time and verify that the shared runtime and remaining
+deployments still work.

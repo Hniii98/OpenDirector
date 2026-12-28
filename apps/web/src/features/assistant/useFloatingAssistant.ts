@@ -67,8 +67,12 @@ export function useFloatingAssistant(
   surface: AssistantSurface,
   dockedWidth: number,
   onDock: (side: DockSide) => void,
+  startDocked = false,
 ) {
-  const [preference, setPreference] = useState(readPreference);
+  const [preference, setPreference] = useState(() => {
+    const saved = readPreference();
+    return startDocked ? { ...saved, floating: false } : saved;
+  });
   const [moving, setMoving] = useState(false);
   const [dockPreview, setDockPreview] = useState<DockSide | null>(null);
   const gesture = useRef<Move | null>(null);
@@ -117,7 +121,7 @@ export function useFloatingAssistant(
   }
   function commitDock(side: DockSide) {
     onDock(side);
-    if (preference.floating) save({ ...preference, floating: false });
+    save({ ...preference, floating: false });
   }
   function dockAt(move: Move, event: PointerEvent<HTMLElement>): DockSide | null {
     const x = event.clientX - move.surfaceOrigin.x;

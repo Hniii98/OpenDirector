@@ -12,7 +12,7 @@ import {
   WorkspaceOverlayDialogs,
 } from "./WorkspaceDialogs";
 import { useChatResultLocation } from "./useChatResultLocation";
-import type { EditingState } from "../../../backend/editSession.ts";
+import { getEditingState, type EditingState } from "../../../backend/editSession.ts";
 import type { EditSession } from "./EditSession.tsx";
 import { projectDisplayName } from "../projectDisplayName";
 import { persistCurrentDocument } from "../projectManagement";
@@ -22,11 +22,11 @@ import { Background, BackgroundVariant, MiniMap, SelectionMode, ViewportPortal }
 import "@xyflow/react/dist/style.css";
 import { videoOrigins, videoSelection, type CompositeBinding } from "../../media-tools/videoSelection";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
-import type { NodeConflictResolution } from "../../../backend/canvasRebase.ts";
-import { checkConflictChoices, getPendingRebase, setPendingRebase, subscribePendingRebase } from "./canvasConflictStore.ts";
+import { type CanvasConflictChoices, checkConflictChoices, getPendingRebase, setPendingRebase, subscribePendingRebase } from "./canvasConflictStore.ts";
 import { NodeConflictOverlay } from "./NodeConflictOverlay.tsx";
 import { resolveCanvasLink as resolveChatCanvasLink, type AssistantModelSelection } from "../../../backend/chat.ts";
 import { settleChatDraft } from "../../../backend/chatDrafts.ts";
+import { clearCanvasDraft } from "../../../backend/workspaceDrafts.ts";
 import { createNode, type CanvasNode } from "../../providers/model.ts";
 
 import { errorMessage } from "../../../backend/api.ts";
@@ -119,7 +119,8 @@ const NodeVersionHistory = lazy(() => import("../NodeVersionHistory").then((m) =
 
 
 
-export function WorkspaceView({ rt, editingState, editSession }: {
+export function WorkspaceView({ rt, editingState, editSession, enterCanvas }: {
+  enterCanvas?: boolean;
   rt: WorkspaceRuntime;
   editingState?: EditingState;
   editSession: EditSession;
@@ -361,24 +362,28 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     getPendingRebase,
   );
   const handleApplyRebaseConflicts = useCallback(
-    async (choices: Record<string, NodeConflictResolution>) => {
+    async (choices: CanvasConflictChoices) => {
       if (!pendingRebase || pendingRebase.projectId !== doc.id) return;
       await saveQueue.current!.wait();
-      const current = () => getPendingRebase() === pendingRebase && historyRef.current.present.id === doc.id;
+      const current = () => getPendingRebase() === pendingRebase && historyRef.current.present.id === doc.id &&
+        getEditingState(doc.id)?.mode !== "preview";
       if (!current()) return;
       const projection = workspaceProjection(doc.id);
       const latest = await projection.client.refresh();
       const remote = await projection.read(latest);
-      const checked = await checkConflictChoices(pendingRebase, choices, remote);
+      const checked = choices === "discardBackup" ? null : await checkConflictChoices(pendingRebase, choices, remote);
       if (!current()) return;
       if (projection.client.snapshot !== latest) {
         throw new Error(t("errors.backend.saveConflict"));
       }
+      if (choices === "discardBackup" && !clearCanvasDraft(doc.id)) {
+        throw new Error(t("canvas.workspace.draft.discardFailed"));
+      }
       projection.baseline = remote;
       projection.basis = latest;
-      setPendingRebase(checked.conflicts.length ? { projectId: doc.id, rebased: checked } : null);
+      setPendingRebase(checked?.conflicts.length ? { projectId: doc.id, rebased: checked } : null);
       setHistory((history) => ({ ...history, present: {
-        ...checked.merged, viewport: history.present.viewport, settings: history.present.settings,
+        ...(checked?.merged ?? remote), viewport: history.present.viewport, settings: history.present.settings,
       } }));
     },
     [pendingRebase, doc.id, historyRef, saveQueue, setHistory, t],
@@ -465,7 +470,16 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     openModelSettings("image");
     return new Promise(resolve => { canvasEntry.current = resolve; });
   }
-  const { viewChatResult, locateCanvasItem } = useChatResultLocation(rt, requestCanvasEntry);
+  const pendingCanvasEntry = useRef(enterCanvas && workspaceMode === "agent");
+  useEffect(() => {
+    if (!pendingCanvasEntry.current || !ready || backendCatalog.loading) return;
+    pendingCanvasEntry.current = false;
+    if (workspaceMode !== "agent" || canvasEntry.current) return;
+    void Promise.resolve(requestCanvasEntry()).then(allowed => {
+      if (allowed) changeWorkspaceMode("canvas");
+    });
+  }, [ready, backendCatalog.loading, workspaceMode, readOnly]);
+  const { viewChatResult, locateCanvasItem, placeDocument } = useChatResultLocation(rt, requestCanvasEntry);
 
   const waitForCanvasFrame = () =>
     new Promise<void>((resolve) =>
@@ -713,7 +727,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
   }, [composerPromptFocusRequest, setComposerPromptFocusRequest]);
   const finishFirstRun = (mode: WorkspaceMode = "canvas") => {
     pendingFirstNodes.current = null;
-    dismissModelSetup(mode);
+    if (!readOnly) dismissModelSetup(mode);
     changeWorkspaceMode(mode);
     // On narrow screens, open the canvas pane. The chat layout always shows the conversation.
     if (assistantLayout.mobile) setAssistantOpen(false);
@@ -897,7 +911,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
   };
   const [desktopSearchRequest, setDesktopSearchRequest] = useState(0);
   useAppShortcuts({
-    enabled: ready && !switching && !help && !settingsOpen && !projectRenaming,
+    enabled: ready && !switching && !editHandoffPending && !help && !settingsOpen && !projectRenaming,
     handlers: {
       "new-project": createDesktopProject,
       "switch-project": () => {
@@ -943,7 +957,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
   const workspace = (
     <div
       inert={!ready || switching || editHandoffPending}
-      aria-busy={!ready || switching}
+      aria-busy={!ready || switching || editHandoffPending}
       className={`cw-workspace${panning ? " cw-workspace-panning" : ""}${spacePressed ? " cw-workspace-space-panning" : ""}`}
       ref={root}
       data-testid="canvas-workspace"
@@ -1074,6 +1088,10 @@ export function WorkspaceView({ rt, editingState, editSession }: {
       }}
     >
       <WorkspaceTopbar
+        onHome={() => void leaveWorkspace(async () => {
+          window.location.replace("/?home");
+          return true;
+        }).catch(error => notify(errorMessage(error)))}
         docId={doc.id}
         docTitle={doc.title}
         docDefaultNameIndex={doc.defaultNameIndex}
@@ -1113,7 +1131,10 @@ export function WorkspaceView({ rt, editingState, editSession }: {
         onRenameProject={renameProject}
         onDeleteProject={deleteProject}
         onExportDocument={() => void exportDocument()}
-        onInstallDocument={installDocument}
+        onInstallDocument={(next) => {
+          clearCanvasDraft(next.id);
+          installDocument(next);
+        }}
         onResetSaveStatus={() => setSaveStatus({ state: "saved" })}
         onNotify={notify}
         onTogglePanel={togglePanel}
@@ -2299,6 +2320,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           onPreviewResult={setPreview}
           onViewResultOnCanvas={viewChatResult}
           onLocateCanvasItem={locateCanvasItem}
+          onPlaceDocument={placeDocument}
           onEditResult={rt.openProjectEditor}
           onFocusCanvasNode={(id): CanvasNodeState => {
             const current = historyRef.current.present;
@@ -2522,12 +2544,13 @@ export function WorkspaceView({ rt, editingState, editSession }: {
       </LeaveWorkspace.Provider>
       <WorkspaceOverlayDialogs
         rt={rt}
-        readOnly={readOnly}
+        readOnly={readOnly || editHandoffPending}
         framePicker={framePicker}
         onClearFramePicker={() => setFramePicker(undefined)}
       />
-      {pendingRebase && pendingRebase.projectId === doc.id && (
+      {!readOnly && pendingRebase && pendingRebase.projectId === doc.id && (
         <NodeConflictOverlay
+          staleBackup={pendingRebase.rebased.stale}
           conflicts={pendingRebase.rebased.conflicts}
           onApply={handleApplyRebaseConflicts}
         />

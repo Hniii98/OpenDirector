@@ -36,7 +36,7 @@ const expected = {
     summary: "5/5 complete · 1 wait not finished · 2 with jobs still running",
     unsettled: "Not finished",
     jobsRunning: "Jobs running",
-    done: "Complete",
+    done: "Completed",
   },
   "zh-CN": {
     summary: "5/5 已完成 · 1 次等待未结束 · 2 次返回时仍有任务运行",

@@ -135,49 +135,50 @@ export function backgroundRead<T>(task: () => Promise<T>, signal?: AbortSignal) 
 
 const BACKGROUND_PROJECT_READ = /^\/creation\/projects\/[^/]+\/(?:assistant\/(?!conversations(?:\/[^/?]+)?(?:\?|$))[^?]*|reference-catalog(?!\?nodeId=)|reference-evidence|canvas-texts|history|version-counts)(?:\?|$)/;
 
-export function request<T>(path: string, options: RequestInit = {}, leaseRenewed = false): Promise<T> {
-  const run = () => requestNow<T>(path, options, leaseRenewed);
-  if ((options.method === undefined || options.method === "GET") && BACKGROUND_PROJECT_READ.test(path))
-    return backgroundRead(run, options.signal ?? undefined);
-  return run();
+export async function sessionFetch(path: string, options: RequestInit = {}): Promise<Response> {
+  await sessionReady;
+  const requestedSession = sessionId;
+  const recover = leaseRecovery;
+  const send = async () => {
+    try {
+      return await fetch(`/api${path}`, {
+        ...options,
+        headers: { ...headers, ...options.headers },
+      });
+    } catch (failure) {
+      if (options.signal?.aborted) throw failure;
+      throw new ApiError(tNow("api.networkError"), null, "network_error");
+    }
+  };
+  const response = await send();
+  if (response.status !== 409 || !recover) return response;
+  const projectId = PROJECT_PATH.exec(path)?.[1];
+  const current = () => requestedSession === sessionId && recover === leaseRecovery && !options.signal?.aborted;
+  if (!projectId || !current()) return response;
+  const error = await responseError(response.clone());
+  if (error.code !== "session_expired" || !current()) return response;
+  const renewed = await recover(projectId).catch(() => false);
+  return renewed && current() ? send() : response;
 }
 
 async function requestNow<T>(
   path: string,
   options: RequestInit = {},
-  leaseRenewed = false,
 ): Promise<T> {
-  await sessionReady;
-  const requestedSession = sessionId;
-  let response: Response;
-  try {
-    response = await fetch(`/api${path}`, {
-      ...options,
-      headers: { ...headers, ...options.headers },
-    });
-  } catch (failure) {
-    if (options.signal?.aborted) throw failure;
-    throw new ApiError(tNow("api.networkError"), null, "network_error");
-  }
-  if (!response.ok) {
-    const error = await responseError(response);
-    const projectId = PROJECT_PATH.exec(path)?.[1];
-    if (
-      error.status === 409 &&
-      error.code === "session_expired" &&
-      !leaseRenewed &&
-      requestedSession === sessionId &&
-      projectId &&
-      leaseRecovery &&
-      !options.signal?.aborted &&
-      (await leaseRecovery(projectId).catch(() => false))
-    ) {
-      if (requestedSession === sessionId) return requestNow<T>(path, options, true);
-    }
-    throw error;
-  }
+  const response = await sessionFetch(path, options);
+  if (!response.ok) throw await responseError(response);
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
+}
+
+export function request<T>(
+  path: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const run = () => requestNow<T>(path, options);
+  if ((options.method === undefined || options.method === "GET") && BACKGROUND_PROJECT_READ.test(path))
+    return backgroundRead(run, options.signal ?? undefined);
+  return run();
 }
 
 export function json(

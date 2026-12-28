@@ -385,11 +385,12 @@ async def test_shared_job_acceptance_snapshots_all_modes_and_adopts_real_media(t
         ('first_frame', ['first_frame', 'last_frame'], 'image-to-video'),
         ('reference', ['reference', 'reference'], 'omni-video'),
     ]:
-        for model_id in ['kling-4.0', 'kling-4.0-flash']:
+        for model_id in ['kling-4.0', 'kling-4.0-flash', 'kling-4.5-preview']:
+            expected_route = 'image-to-video' if model_id == 'kling-4.5-preview' and mode == 'reference' else route
             for changed_intent in [False, True]:
                 tmp_path = tmp_path_factory.mktemp('case')
                 images = make_images_case(tmp_path)
-                await check_shared_job_acceptance_snapshots_all_modes_and_adopts_real_media(images, video_bytes, mode, roles, route, changed_intent, model_id)
+                await check_shared_job_acceptance_snapshots_all_modes_and_adopts_real_media(images, video_bytes, mode, roles, expected_route, changed_intent, model_id)
 
 
 async def check_shared_job_acceptance_snapshots_all_modes_and_adopts_real_media(images, video_bytes, mode, roles, route, changed_intent, model_id):
@@ -567,10 +568,34 @@ def test_response_logs_filter_echoed_keys_on_api_and_unauthenticated_cdn(caplog)
     assert 'sensitive-base64-image' not in caplog.text
 
 
+def test_preview_multi_reference(images):
+    selected = config('kling-4.5-preview')
+    adapter = KlingVideoGeneration(images[1])
+    value = request_task(images, 'reference', ['reference', 'reference'])
+    first, second = value['referenceIds']
+    value['klingPromptContent'] = [dict(type='reference', assetId=key) for key in (second, first)]
+    value['parameters'] = kling_parameters(selected, dict(videoMode='reference'), True)
+    prepared = adapter.prepare_inputs(value['projectId'], value, selected)
+    path, payload = adapter.payload(selected, value, prepared)
+    assert path == '/image-to-video/kling-4.5-preview'
+    assert payload['settings'] == dict(duration=5, resolution='1080p', aspect_ratio='16:9')
+    prompt, *pictures = payload['contents']
+    assert prompt == dict(type='prompt', text='@image_2@image_1')
+    assert [(p['type'], p['id']) for p in pictures] == [('refer_image', 'image_1'), ('refer_image', 'image_2')]
+    del value['klingPromptContent']
+    value['klingReferences'] = [dict(assetId=first, role='reference', referenceId=str(i)) for i in range(9)]
+    assert len(adapter.prepare_inputs(value['projectId'], value, selected)['contents']) == 10
+    for role in ('reference', 'first_frame'):
+        value['klingReferences'] = value['klingReferences'][:9 if role == 'reference' else 1]
+        value['klingReferences'].append(dict(assetId=second, role=role))
+        with pytest.raises(ProjectError):
+            adapter.prepare_inputs(value['projectId'], value, selected)
+
+
 def test_preview_text_and_frame_requests(images):
     selected = config('kling-4.5-preview')
     adapter = KlingVideoGeneration(images[1])
-    assert input_rules(selected)['videoModes'] == ['first_frame']
+    assert input_rules(selected)['videoModes'] == ['first_frame', 'reference']
     assert kling_parameters(selected, {}, False)['ratio'] == '16:9'
     assert kling_parameters(selected, {'aspectRatio': '3:4'}, False)['ratio'] == '3:4'
     assert kling_parameters(selected, {'aspectRatio': '3:4'}, True)['ratio'] == 'adaptive'
@@ -589,7 +614,7 @@ def test_preview_text_and_frame_requests(images):
     validate_kling_prompt('a' * 26000 + '中' * 11000, preview=True)
     with pytest.raises(ProjectError):
         validate_kling_prompt('a' * 26000 + '中' * 11001, preview=True)
-    for invalid in [dict(videoMode='reference'), dict(resolution='720P'), dict(durationSeconds=46)]:
+    for invalid in [dict(videoMode='edit'), dict(resolution='720P'), dict(durationSeconds=46)]:
         with pytest.raises(ProjectError):
             kling_parameters(selected, invalid, False)
 

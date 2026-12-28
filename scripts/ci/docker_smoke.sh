@@ -23,11 +23,19 @@ endpoint() {
   [[ $address =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]] || return 1
   echo "http://$address"
 }
+expect_log() {
+  if ! grep "$1" "$2"; then
+    cat "$2" >&2
+    return 1
+  fi
+}
 echo "Smoke project $COMPOSE_PROJECT_NAME"
 if docker run --rm --network none "$OPENDIRECTOR_IMAGE" >missing.log 2>&1; then exit 1; fi
-grep 'Missing workspace volume' missing.log
-if docker run --rm --network none --mount type=volume,destination=/data,readonly "$OPENDIRECTOR_IMAGE" >readonly.log 2>&1; then exit 1; fi
-grep 'Cannot write workspace' readonly.log
+expect_log 'Missing workspace volume' missing.log
+readonly_volume="$COMPOSE_PROJECT_NAME-readonly"
+docker volume create --label "com.docker.compose.project=$COMPOSE_PROJECT_NAME" "$readonly_volume" >/dev/null
+if docker run --rm --network none --mount "type=volume,source=$readonly_volume,destination=/data,readonly" "$OPENDIRECTOR_IMAGE" >readonly.log 2>&1; then exit 1; fi
+expect_log 'Cannot write workspace' readonly.log
 docker compose up -d
 docker compose up -d --wait --wait-timeout 120
 url=$(endpoint)
@@ -83,4 +91,4 @@ docker compose exec -T opendirector sha256sum -c - < project.sum
 docker compose down
 if OPENDIRECTOR_VOLUME="$COMPOSE_PROJECT_NAME-absent" OPENDIRECTOR_EXTERNAL=true docker compose up -d; then exit 1; fi
 if OPENDIRECTOR_VOLUME="$COMPOSE_PROJECT_NAME-replacement" docker compose run --rm opendirector >guard.log 2>&1; then exit 1; fi
-grep 'Workspace changed' guard.log
+expect_log 'Workspace changed' guard.log

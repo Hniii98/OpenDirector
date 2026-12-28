@@ -14,11 +14,11 @@ from opendirector.domain.creation.assets import AssetRef
 
 MemoryKind = Literal['constraint', 'preference', 'decision', 'fact', 'observation', 'correction']
 MemoryStatus = Literal['candidate', 'active', 'superseded', 'suppressed', 'tombstone']
-MemorySource = Literal['preference-change', 'published-asset', 'revision', 'decision', 'remember', 'observation-record']
+MemorySource = Literal['preference-change', 'published-asset', 'revision', 'decision', 'remember', 'observation-record', 'observation-confirm', 'observation-attribute']
 FINGERPRINT_PATTERN = r'^sha256:[0-9a-f]{64}$'
 TOOLS_DIGEST = 'sha256:' + sha256(b'opendirector:agent-tools:v1').hexdigest()
 MEMORY_SECTION_NAMES = ('rules', 'observations', 'decisions')
-RENDERER_VERSION = 'opendirector:memory-render:v2'
+RENDERER_VERSION = 'opendirector:memory-render:v3'
 MEDIA_CARD_ROLES = ('reference', 'first_frame', 'output', 'adopted', 'rejected')
 MEDIA_CARD_STATUSES = ('current', 'stale', 'missing', 'tombstone')
 OBSERVATION_STRUCTURED_MAX_BYTES = 2048
@@ -43,6 +43,9 @@ class MemoryEvidence(MemoryModel):
     assetRole: str | None = Field(default=None, max_length=64)
     configFingerprint: str = Field(pattern=FINGERPRINT_PATTERN)
     source: MemorySource
+    observationId: UUID | None = None
+    attributeKey: str | None = Field(default=None, max_length=512)
+    attributeDigest: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
 
 
 class MemoryRecord(MemoryModel):
@@ -104,6 +107,8 @@ def canonical_observation_structured(structured: dict) -> str:
             for key, item in value.items():
                 if not isinstance(key, str):
                     raise ValueError('structured observation keys must be strings')
+                if len(key) > OBSERVATION_STRUCTURED_MAX_STRING:
+                    raise ValueError('structured observation keys must be at most 512 characters')
                 walk(item, depth + 1)
             return
         raise ValueError('structured observation contains a non-JSON value')

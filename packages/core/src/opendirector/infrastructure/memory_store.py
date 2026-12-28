@@ -31,7 +31,7 @@ JOURNAL_MAX_ENTRIES = 200
 JOURNAL_MAX_BYTES = 512 * 1024
 EVENTS_MAX_BYTES = 1024 * 1024
 EVENTS_KEEP_ENTRIES = 500
-CONTEXT_INDEX_VERSION = 3
+CONTEXT_INDEX_VERSION = 4
 CONTEXT_INDEX_MAX_BYTES = 256 * 1024
 
 
@@ -194,7 +194,7 @@ class MemoryStore:
             not isinstance(value, dict)
             or set(value) != {
                 'v', 'signature', 'checksum', 'seq', 'version', 'active',
-                'activeObservations', 'sections', 'renderer', 'media',
+                'activeObservations', 'sections', 'renderer', 'media', 'basis',
             }
             or value.get('v') != CONTEXT_INDEX_VERSION
             or value.get('renderer') != RENDERER_VERSION
@@ -262,6 +262,22 @@ class MemoryStore:
             type(active_observations) is not int
             or active_observations < 0
             or active_observations > sections['observations']['total']
+        ):
+            return None
+        basis = value.get('basis')
+        if not isinstance(basis, dict) or set(basis) != {
+            'configFingerprint', 'configStrict', 'assetsDigest', 'assetsStrict', 'projectId',
+        }:
+            return None
+        config_fingerprint = basis.get('configFingerprint')
+        assets_digest = basis.get('assetsDigest')
+        project_id = basis.get('projectId')
+        if (
+            type(basis.get('configStrict')) is not bool
+            or type(basis.get('assetsStrict')) is not bool
+            or (config_fingerprint is not None and not isinstance(config_fingerprint, str))
+            or (assets_digest is not None and not isinstance(assets_digest, str))
+            or (project_id is not None and not isinstance(project_id, str))
         ):
             return None
         media = value.get('media')

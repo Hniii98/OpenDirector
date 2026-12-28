@@ -4,6 +4,7 @@ Pytest loads this module before importing test modules. Capability markers are
 registered here too, so a gate reads the same everywhere and `pytest -ra` always
 explains why a case was skipped.
 """
+from pathlib import Path
 import pytest
 import socket
 
@@ -47,6 +48,38 @@ def public_cdn(monkeypatch):
 def pytest_configure(config):
     config.addinivalue_line('markers', 'requires_ffmpeg: needs a local FFmpeg and ffprobe')
     config.addinivalue_line('markers', 'requires_posix: needs POSIX filesystem semantics (symlinks, shebang)')
+
+
+@pytest.fixture
+def isolate_host_runtime_env(monkeypatch):
+    from opendirector import installation
+
+    def isolate(base: Path, *, desktop_data: bool = True, models_root: Path | None = None,
+                hub_cache: bool = True) -> None:
+        if desktop_data:
+            monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(base / 'desktop-data'))
+        else:
+            monkeypatch.delenv('OPENDIRECTOR_DESKTOP_DATA', raising=False)
+        monkeypatch.setenv('LOCALAPPDATA', str(base / 'appdata'))
+        monkeypatch.setenv('APPDATA', str(base / 'appdata-roaming'))
+        monkeypatch.setenv('XDG_CONFIG_HOME', str(base / 'xdg-config'))
+        monkeypatch.setenv('XDG_CACHE_HOME', str(base / 'xdg-cache'))
+        monkeypatch.setenv('HF_HOME', str(base / 'hf'))
+        if hub_cache:
+            monkeypatch.setenv('HF_HUB_CACHE', str(base / 'hub'))
+        else:
+            monkeypatch.delenv('HF_HUB_CACHE', raising=False)
+        if models_root is not None:
+            monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(models_root))
+        else:
+            monkeypatch.delenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', raising=False)
+        for key in ('OPENDIRECTOR_ROOT', 'OPENDIRECTOR_PROJECT_HOME', 'OPENDIRECTOR_LOCAL_H3_ROOT'):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setattr(installation, '_host_folders', None)
+        installation.startup_choice.cache_clear()
+
+    yield isolate
+    installation.startup_choice.cache_clear()
 
 
 @pytest.fixture

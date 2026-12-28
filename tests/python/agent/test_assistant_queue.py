@@ -259,6 +259,7 @@ def check_supplementary_message_waits_for_the_running_turn_and_then_runs(assista
         gate['release'].set()
         events = frames(running.result(timeout=10))
 
+    assert [event['chainId'] for event in events if event['type'] == 'start'] == [sent.json()['chainId']] * 2
     ending = [event for event in events if event['type'] == 'end']
     # The message is queued, not merged: it becomes its own turn on the same stream.
     assert [event['turnId'] for event in ending] == [first, second]
@@ -314,6 +315,32 @@ def test_events_endpoint_resumes_from_the_cursor_the_viewer_sent(assistant, monk
     assert seen == [0, 1]
     # The viewer receives exactly the frames that follow the one it already has.
     assert resumed == whole[1:]
+
+
+def test_ended_chain_cursor_cannot_skip_the_next_reply_start(gated):
+    client, path, _, gates = gated
+    cid = client.get(path).json()['conversationId']
+    first, second = str(uuid4()), str(uuid4())
+
+    def start(turn, text):
+        return client.post(path + '/turns', json={
+            'id': turn, 'runtime': 'default', 'conversationId': cid, 'text': text})
+
+    gates['A'] = threading.Event()
+    gates['A'].set()
+    previous = frames(start(first, 'A'))
+    assert previous[-1]['type'] == 'end' and not previous[-1]['nextTurnId']
+    with ThreadPoolExecutor() as pool:
+        running = pool.submit(start, second, 'B')
+        assert wait_until(lambda: 'B' in gates)
+        try:
+            cursor = f'events?conversationId={cid}&after=2'
+            assert client.get(path + f'/turns/{first}/{cursor}').status_code == 404
+            assert client.get(path + f"/turns/{second}/{cursor}&chainId={previous[0]['chainId']}").status_code == 404
+        finally:
+            gates['B'].set()
+        current = frames(running.result(timeout=10))
+    assert current[0]['turnId'] == second and current[0]['chainId'] != previous[0]['chainId']
 
 
 def test_stop_cancels_the_chain_and_leaves_queued_messages_cancelled(tmp_path_factory):
@@ -425,7 +452,8 @@ def check_idle_message_endpoint_starts_a_turn_and_keeps_message_ids_unique(assis
     assert duplicate.status_code == 409
 
 
-def test_a_viewer_that_lost_the_stream_resumes_through_the_turn_it_remembers(gated, monkeypatch):
+@pytest.mark.parametrize('cursor', [0, 2])
+def test_a_viewer_that_lost_the_stream_resumes_through_the_turn_it_remembers(gated, monkeypatch, cursor):
     """Reconnecting between two turns still finds the chain.
 
     The viewer knows the turn it was watching, not the one that started while it
@@ -455,7 +483,7 @@ def test_a_viewer_that_lost_the_stream_resumes_through_the_turn_it_remembers(gat
                 attached.set()
 
         monkeypatch.setattr(agent.RunEvents, 'follow', observe)
-        reconnect = pool.submit(client.get, path + f'/turns/{first}/events')
+        reconnect = pool.submit(client.get, path + f'/turns/{first}/events?after={cursor}')
         try:
             assert attached.wait(3), 'No replay while the second turn was active'
         finally:
@@ -465,7 +493,7 @@ def test_a_viewer_that_lost_the_stream_resumes_through_the_turn_it_remembers(gat
         resumed = frames(response)
         whole = frames(running.result(timeout=10))
 
-    assert resumed == whole
+    assert resumed == whole[cursor:]
     assert [context for context in contexts] == ['先做这个', '再补一句']
 
 
@@ -639,7 +667,17 @@ def test_turn_event_conversations_use_the_initiating_client_draft_partition(gate
     assert end['conversation']['draft'] == ''
 
 
-def test_background_dispatch_uses_the_queued_client_draft_partition(gated):
+def test_background_dispatch_uses_the_queued_client_draft_partition(gated, monkeypatch):
+    attached = threading.Event()
+    follow = agent.RunEvents.follow
+
+    async def observe(self, *args, **kwargs):
+        if kwargs.get('client_id') == 'client-b':
+            attached.set()
+        async for frame in follow(self, *args, **kwargs):
+            yield frame
+
+    monkeypatch.setattr(agent.RunEvents, 'follow', observe)
     client, path, contexts, gates = gated
     cid = client.get(path).json()['conversationId']
     header_a = {'X-OpenDirector-Client-Partition': 'client-a'}
@@ -657,10 +695,16 @@ def test_background_dispatch_uses_the_queued_client_draft_partition(gated):
         assert queued.status_code == 202, queued.text
         gates['a'].set()
         assert wait_until(lambda: 'b' in contexts)
-        gates['b'].set()
+        viewer = pool.submit(client.get, path + f'/turns/{second}/events', headers=header_b)
+        try:
+            assert attached.wait(5)
+        finally:
+            gates['b'].set()
         response = running.result(timeout=10)
     assert response.status_code == 200, response.text
-    events = frames(response)
+    assert 'b draft' not in response.text
+    events = frames(viewer.result(timeout=10))
+    assert events[0]['conversation']['draft'] == ''
     next_end = next(event for event in events if event['type'] == 'end' and event.get('nextTurnId') == second)
     final_end = next(event for event in events if event['type'] == 'end' and event['turnId'] == second)
     assert next_end['conversation']['draft'] == 'b draft'

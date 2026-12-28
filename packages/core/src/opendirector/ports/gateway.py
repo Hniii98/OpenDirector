@@ -63,6 +63,9 @@ class InfrastructurePorts(Protocol):
     def library(self, state_dir: Path):
         """Global library index and blob store."""
 
+    def skill_library(self, state_dir: Path):
+        """Global skill library index and immutable content store."""
+
     def media_kind(self, mime: str, name: str = ''):
         """Library media kind for a MIME type and file name."""
 

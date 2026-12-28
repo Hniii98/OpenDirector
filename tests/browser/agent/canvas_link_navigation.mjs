@@ -1423,6 +1423,10 @@ try {
     await stale.unroute(staleResolve);
     await stale.unroute(staleCanvas);
   } finally {
+    await stale.evaluate(async () => {
+      const { releaseBackendProject } = await import("/src/backend/projects.ts");
+      await releaseBackendProject();
+    });
     await stale.close();
   }
 

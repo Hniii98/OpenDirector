@@ -21,10 +21,12 @@ sample. No model or provider is called.
 import argparse
 import gc
 from hashlib import sha256
+from inspect import signature
 import json
 import math
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,6 +50,7 @@ SOURCE = _source_argument()
 sys.path[:0] = [str(SOURCE / 'packages/core/src'), str(SOURCE / 'apps/api/src')]
 
 from opendirector.agent import memory as agent_memory  # noqa: E402
+from opendirector.domain.creation.assets import AssetRef  # noqa: E402
 from opendirector.domain.memory import MemoryEvidence, MemoryRecord, MemoryScope  # noqa: E402
 from opendirector.infrastructure.memory_store import MemoryStore  # noqa: E402
 
@@ -57,10 +60,37 @@ KINDS = ('constraint', 'preference', 'correction', 'observation', 'fact', 'decis
 ENVELOPE_BUDGET = 4094
 
 
-def make_records(count):
+def make_assets(count=8):
+    assets = {}
+    for index in range(1, count + 1):
+        asset_id = UUID(int=900000 + index)
+        assets[str(asset_id)] = {
+            'id': asset_id,
+            'revision': 1,
+            'fingerprint': 'sha256:' + f'{index:064x}',
+            'kind': 'image',
+            'name': f'asset-{index}.png',
+            'metadata': {'mimeType': 'image/png', 'width': 1024, 'height': 768},
+        }
+    return assets
+
+
+def make_records(count, *, assets=None):
     records = []
+    asset_rows = list(assets.values()) if assets else []
     for index in range(1, count + 1):
         text = f'记录 {index} ' + ('内容' * 20)
+        asset = asset_rows[index % len(asset_rows)] if asset_rows and index % 5 == 0 else None
+        asset_ref = (
+            AssetRef(
+                assetId=asset['id'],
+                revision=asset['revision'],
+                fingerprint=asset['fingerprint'],
+                kind=asset['kind'],
+            )
+            if asset is not None
+            else None
+        )
         records.append(MemoryRecord(
             seq=index,
             id=UUID(int=index),
@@ -76,25 +106,87 @@ def make_records(count):
                 conversationId=UUID(int=2000000 + index),
                 configFingerprint=FINGERPRINT,
                 source='remember',
+                assetRef=asset_ref,
             ),),
             confidence=0.8,
-            source='benchmark',
+            source='deterministic:v1:remember',
             createdAt='2026-01-01T00:00:00Z',
             updatedAt=f'2026-01-{1 + (index % 28):02d}T{index % 24:02d}:{index % 60:02d}:00Z',
         ))
     return records
 
 
-def build_fixture(project_root, count, *, write_snapshot=True):
+def build_fixture(project_root, count, *, write_snapshot=True, assets=None):
     store = MemoryStore(project_root)
-    records = make_records(count)
+    records = make_records(count, assets=assets)
     store.replace_records(records)
     if write_snapshot and hasattr(agent_memory, 'build_context_snapshot'):
         index = agent_memory.fold(records)
         version = agent_memory.memory_version(index)
-        snapshot = agent_memory.build_context_snapshot(index, version=version)
+        params = signature(agent_memory.build_context_snapshot).parameters
+        if 'config_fingerprint' in params:
+            snapshot = agent_memory.build_context_snapshot(
+                index, version=version, config_fingerprint=FINGERPRINT,
+                assets=assets or {}, project_id=PROJECT,
+                require_config=True, require_assets=True)
+        else:
+            snapshot = agent_memory.build_context_snapshot(index, version=version)
         store.write_context_index(snapshot)
     return store
+
+
+def create_fixtures(root, records, typical):
+    assets = make_assets()
+    build_fixture(root / 'project-10k', records)
+    build_fixture(root / 'project-10k-assets', records, assets=assets)
+    build_fixture(root / 'project-10k-no-snapshot', records, write_snapshot=False)
+    build_fixture(root / 'project-100', typical)
+    return {
+        'records10k': records,
+        'typical': typical,
+        'assets10k': len(assets),
+        'records10kBytes': (root / 'project-10k/memory/records.jsonl').stat().st_size,
+        'cache10kBytes': (
+            (root / 'project-10k/memory/context-index.json').stat().st_size
+            if (root / 'project-10k/memory/context-index.json').exists() else None
+        ),
+        'records10kAssetsBytes': (root / 'project-10k-assets/memory/records.jsonl').stat().st_size,
+        'cache10kAssetsBytes': (
+            (root / 'project-10k-assets/memory/context-index.json').stat().st_size
+            if (root / 'project-10k-assets/memory/context-index.json').exists() else None
+        ),
+        'records10kNoSnapshotBytes': (root / 'project-10k-no-snapshot/memory/records.jsonl').stat().st_size,
+        'cache10kNoSnapshotBytes': (
+            (root / 'project-10k-no-snapshot/memory/context-index.json').stat().st_size
+            if (root / 'project-10k-no-snapshot/memory/context-index.json').exists() else None
+        ),
+        'records100Bytes': (root / 'project-100/memory/records.jsonl').stat().st_size,
+        'cache100Bytes': (
+            (root / 'project-100/memory/context-index.json').stat().st_size
+            if (root / 'project-100/memory/context-index.json').exists() else None
+        ),
+    }
+
+
+def prepare_context(store, mode, assets):
+    params = signature(agent_memory.prepare_memory_context).parameters
+    kwargs = {'references': [], 'assets': assets}
+    if 'config_fingerprint' in params:
+        kwargs['config_fingerprint'] = FINGERPRINT
+        kwargs['project_id'] = PROJECT
+    return agent_memory.prepare_memory_context(store, mode, **kwargs)
+
+
+def code_sha(source):
+    try:
+        completed = subprocess.run(
+            ['git', '-C', str(source), 'rev-parse', 'HEAD'],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = completed.stdout.strip()
+    return value if completed.returncode == 0 and value else None
 
 
 def timed_call(operation):
@@ -127,11 +219,31 @@ def _digest(payload) -> str:
     return 'sha256:' + sha256(encoded).hexdigest()
 
 
+def _normalized_memory_text(text):
+    if not text:
+        return text or ''
+    header, separator, rest = text.partition('\n')
+    if header.startswith('<memory version="') and header.endswith('">'):
+        return '<memory version="<version>">' + separator + rest
+    return text
+
+
+def _normalized_version(value):
+    return '<version>' if value else value
+
+
+def _normalized_stats(stats):
+    normalized = dict(stats or {})
+    if 'version' in normalized:
+        normalized['version'] = _normalized_version(normalized['version'])
+    return normalized
+
+
 def _render_digest(rendered) -> str:
+    text = _normalized_memory_text(rendered.text)
     return _digest({
-        'text': rendered.text,
-        'version': rendered.version,
-        'bytes': rendered.bytes,
+        'text': text,
+        'bytes': len(text.encode('utf-8')),
         'sections': list(rendered.sections),
         'dropped': rendered.dropped,
     })
@@ -143,12 +255,15 @@ def _context_digest(context) -> str:
         'type', 'mode', 'conversationId', 'turnId', 'bytes', 'sections',
         'dropped', 'records', 'version', 'injected',
     )
+    event_payload = {key: event.get(key) for key in event_fields} if event else None
+    if event_payload is not None and 'version' in event_payload:
+        event_payload['version'] = _normalized_version(event_payload['version'])
     return _digest({
-        'prefix': context.prefix,
+        'prefix': _normalized_memory_text(context.prefix),
         'reserve': context.reserve,
-        'version': context.version,
-        'stats': context.stats,
-        'event': {key: event.get(key) for key in event_fields} if event else None,
+        'version': _normalized_version(context.version),
+        'stats': _normalized_stats(context.stats),
+        'event': event_payload,
     })
 
 
@@ -183,8 +298,10 @@ def _context_matches(context, expected, *, shadow):
 def worker_main(root):
     root = Path(root)
     root_10k = root / 'project-10k'
+    root_10k_assets = root / 'project-10k-assets'
     root_no_snapshot = root / 'project-10k-no-snapshot'
     root_100 = root / 'project-100'
+    assets_10k = make_assets()
     samples = {}
     digests = {}
     checks = {'errors': 0, 'verified': 0}
@@ -201,10 +318,19 @@ def worker_main(root):
     auto_10k_value = None
     for _ in range(5):
         elapsed, value = timed_call(
-            lambda: agent_memory.prepare_memory_context(MemoryStore(root_10k), 'auto', references=[]))
+            lambda: prepare_context(MemoryStore(root_10k), 'auto', {}))
         auto_10k_values.append(elapsed)
         auto_10k_value = value
     record('prepare_auto_10k', auto_10k_values)
+
+    auto_10k_assets_values = []
+    auto_10k_assets_value = None
+    for _ in range(5):
+        elapsed, value = timed_call(
+            lambda: prepare_context(MemoryStore(root_10k_assets), 'auto', assets_10k))
+        auto_10k_assets_values.append(elapsed)
+        auto_10k_assets_value = value
+    record('prepare_auto_10k_assets', auto_10k_assets_values)
 
     shadow_values = []
     off_values = []
@@ -214,14 +340,14 @@ def worker_main(root):
     for iteration in range(5):
         if iteration % 2:
             shadow_ms, shadow_value = timed_call(
-                lambda: agent_memory.prepare_memory_context(MemoryStore(root_10k), 'shadow', references=[]))
+                lambda: prepare_context(MemoryStore(root_10k), 'shadow', {}))
             off_ms, off_value = timed_call(
-                lambda: agent_memory.prepare_memory_context(MemoryStore(root_10k), 'off', references=[]))
+                lambda: prepare_context(MemoryStore(root_10k), 'off', {}))
         else:
             off_ms, off_value = timed_call(
-                lambda: agent_memory.prepare_memory_context(MemoryStore(root_10k), 'off', references=[]))
+                lambda: prepare_context(MemoryStore(root_10k), 'off', {}))
             shadow_ms, shadow_value = timed_call(
-                lambda: agent_memory.prepare_memory_context(MemoryStore(root_10k), 'shadow', references=[]))
+                lambda: prepare_context(MemoryStore(root_10k), 'shadow', {}))
         shadow_values.append(shadow_ms)
         off_values.append(off_ms)
         delta_values.append(shadow_ms - off_ms)
@@ -246,6 +372,90 @@ def worker_main(root):
             fail('prepare_off_10k', 'off context is not empty')
         else:
             checks['verified'] += 3
+
+        versions_10k_assets, _ = MemoryStore(root_10k_assets).read_versions()
+        expected_10k_assets = agent_memory.render_envelope(
+            versions_10k_assets, [], max_bytes=ENVELOPE_BUDGET, assets=assets_10k)
+        digests['prepare_auto_10k_assets'] = _context_digest(auto_10k_assets_value)
+        if not _context_matches(auto_10k_assets_value, expected_10k_assets, shadow=False):
+            fail('prepare_auto_10k_assets', 'context differs from fallback render')
+        else:
+            checks['verified'] += 1
+        asset_cold_values = []
+        asset_cold_value = None
+        for _ in range(3):
+            elapsed, asset_cold_value = timed_call(
+                lambda: agent_memory.render_envelope(
+                    versions_10k_assets, [], max_bytes=ENVELOPE_BUDGET, assets=assets_10k))
+            asset_cold_values.append(elapsed)
+        record('render_cold_10k_assets', asset_cold_values)
+        digests['render_cold_10k_assets'] = _render_digest(asset_cold_value)
+        if asset_cold_value != expected_10k_assets:
+            fail('render_cold_10k_assets', 'cold asset render differs from expected')
+        else:
+            checks['verified'] += 1
+        churn_id = UUID(int=999001)
+        churn_fingerprint = 'sha256:' + 'f' * 64
+        churn_assets = {
+            **{key: dict(value) for key, value in assets_10k.items()},
+            str(churn_id): {
+                'id': churn_id,
+                'revision': 1,
+                'fingerprint': churn_fingerprint,
+                'kind': 'image',
+                'name': 'churn.png',
+                'metadata': {'mimeType': 'image/png'},
+            },
+        }
+        churn_root = root / f'project-10k-churn-{os.getpid()}'
+        shutil.copytree(root_10k_assets, churn_root)
+        churn_store = MemoryStore(churn_root)
+        churn_index = agent_memory.fold(versions_10k_assets)
+        churn_values = []
+        churn_value = None
+        churn_sources = []
+        snapshot_params = signature(agent_memory.build_context_snapshot).parameters
+        for turn in range(5):
+            churn_assets = {
+                **churn_assets,
+                str(churn_id): {
+                    **churn_assets[str(churn_id)],
+                    'revision': turn + 2,
+                    'fingerprint': 'sha256:' + sha256(f'churn:{turn}'.encode('utf-8')).hexdigest(),
+                },
+            }
+            elapsed, churn_value = timed_call(
+                lambda current=churn_assets: prepare_context(churn_store, 'auto', current))
+            churn_values.append(elapsed)
+            churn_sources.append(getattr(churn_value, 'snapshot_source', None))
+            if 'config_fingerprint' in snapshot_params:
+                churn_snapshot = agent_memory.build_context_snapshot(
+                    churn_index,
+                    version=agent_memory.memory_version(churn_index),
+                    config_fingerprint=FINGERPRINT,
+                    assets=churn_assets,
+                    project_id=PROJECT,
+                    require_config=True,
+                    require_assets=True,
+                )
+            else:
+                churn_snapshot = agent_memory.build_context_snapshot(
+                    churn_index, version=agent_memory.memory_version(churn_index))
+            churn_store.write_context_index(churn_snapshot)
+        record('prepare_auto_10k_asset_churn', churn_values)
+        expected_churn = agent_memory.render_envelope(
+            versions_10k_assets, [], max_bytes=ENVELOPE_BUDGET, assets=churn_assets)
+        digests['prepare_auto_10k_asset_churn'] = _context_digest(churn_value)
+        if not _context_matches(churn_value, expected_churn, shadow=False):
+            fail('prepare_auto_10k_asset_churn', 'changed-asset context differs from fallback render')
+        elif (
+            'config_fingerprint' in snapshot_params
+            and hasattr(churn_value, 'snapshot_source')
+            and any(source != 'full-render' for source in churn_sources)
+        ):
+            fail('prepare_auto_10k_asset_churn', 'changed-asset context did not fall back on every turn')
+        else:
+            checks['verified'] += 1
 
         cold_values = []
         cold_value = None
@@ -283,8 +493,7 @@ def worker_main(root):
     no_snapshot_value = None
     for _ in range(5):
         elapsed, no_snapshot_value = timed_call(
-            lambda: agent_memory.prepare_memory_context(
-                MemoryStore(root_no_snapshot), 'auto', references=[]))
+            lambda: prepare_context(MemoryStore(root_no_snapshot), 'auto', {}))
         no_snapshot_values.append(elapsed)
     record('prepare_auto_10k_no_snapshot', no_snapshot_values)
     try:
@@ -305,7 +514,7 @@ def worker_main(root):
     auto_100_value = None
     for _ in range(21):
         elapsed, value = timed_call(
-            lambda: agent_memory.prepare_memory_context(MemoryStore(root_100), 'auto', references=[]))
+            lambda: prepare_context(MemoryStore(root_100), 'auto', {}))
         auto_100_values.append(elapsed)
         auto_100_value = value
     record('prepare_auto_100', auto_100_values)
@@ -350,6 +559,8 @@ def worker_main(root):
         fail('100_validation', repr(error))
 
     return {
+        'codeSha': code_sha(SOURCE),
+        'rendererVersion': getattr(agent_memory, 'RENDERER_VERSION', None),
         'python': platform.python_version(),
         'loadAverage': list(os.getloadavg()),
         'nproc': os.cpu_count(),
@@ -398,7 +609,21 @@ def merge_results(results):
                 digest_errors.append(f'{name}: worker digest differs within side')
     errors = sum(result['checks']['errors'] for result in results)
     verified = sum(result['checks']['verified'] for result in results)
+    code_shas = sorted({
+        result['codeSha'] for result in results if result.get('codeSha')
+    })
+    renderer_versions = sorted({
+        result['rendererVersion'] for result in results if result.get('rendererVersion')
+    })
     return {
+        'codeSha': (
+            code_shas[0] if len(code_shas) == 1
+            else (code_shas or None)
+        ),
+        'rendererVersion': (
+            renderer_versions[0] if len(renderer_versions) == 1
+            else (renderer_versions or None)
+        ),
         'operations': operations,
         'digests': digests,
         'checks': {'errors': errors, 'verified': verified, 'digestErrors': digest_errors},
@@ -419,13 +644,23 @@ def compare_output_digests(candidate, baseline):
     )
 
 
-def result_errors(candidate, baseline, mismatches):
+def renderer_version_skew(candidate, baseline):
+    if not baseline:
+        return False
+    left = candidate.get('rendererVersion')
+    right = baseline.get('rendererVersion')
+    return bool(left and right and left != right)
+
+
+def result_errors(candidate, baseline, mismatches, expected_mismatches=()):
+    allowed = set(expected_mismatches)
+    cross_side = sum(1 for name in mismatches if name not in allowed)
     return (
         candidate['checks']['errors']
         + (baseline['checks']['errors'] if baseline else 0)
         + len(candidate.get('digestErrors', []))
         + (len(baseline.get('digestErrors', [])) if baseline else 0)
-        + len(mismatches)
+        + cross_side
     )
 
 
@@ -465,7 +700,12 @@ def main():
     parser.add_argument('--typical', type=int, default=100)
     parser.add_argument('--worker-root', help=argparse.SUPPRESS)
     parser.add_argument('--worker-out', help=argparse.SUPPRESS)
+    parser.add_argument('--fixture-root', help=argparse.SUPPRESS)
     args = parser.parse_args()
+
+    if args.fixture_root:
+        print(json.dumps(create_fixtures(Path(args.fixture_root), args.records, args.typical)))
+        return
 
     if args.worker_root:
         result = worker_main(args.worker_root)
@@ -481,46 +721,50 @@ def main():
     runs = max(1, int(args.runs))
     with tempfile.TemporaryDirectory(prefix='opendirector-bench-memory-') as temp:
         root = Path(temp)
-        build_fixture(root / 'project-10k', args.records)
-        build_fixture(root / 'project-10k-no-snapshot', args.records, write_snapshot=False)
-        build_fixture(root / 'project-100', args.typical)
-        fixture = {
-            'records10k': args.records,
-            'typical': args.typical,
-            'records10kBytes': (root / 'project-10k/memory/records.jsonl').stat().st_size,
-            'cache10kBytes': (
-                (root / 'project-10k/memory/context-index.json').stat().st_size
-                if (root / 'project-10k/memory/context-index.json').exists() else None
-            ),
-            'records10kNoSnapshotBytes': (root / 'project-10k-no-snapshot/memory/records.jsonl').stat().st_size,
-            'cache10kNoSnapshotBytes': (
-                (root / 'project-10k-no-snapshot/memory/context-index.json').stat().st_size
-                if (root / 'project-10k-no-snapshot/memory/context-index.json').exists() else None
-            ),
-            'records100Bytes': (root / 'project-100/memory/records.jsonl').stat().st_size,
-            'cache100Bytes': (
-                (root / 'project-100/memory/context-index.json').stat().st_size
-                if (root / 'project-100/memory/context-index.json').exists() else None
-            ),
-        }
+        script = str(Path(__file__).resolve())
+
+        def create_side_fixtures(source, target):
+            completed = subprocess.run(
+                [sys.executable, script, '--source', str(source),
+                 '--fixture-root', str(target),
+                 '--records', str(args.records), '--typical', str(args.typical)],
+                capture_output=True, text=True,
+            )
+            if completed.returncode != 0:
+                raise SystemExit(
+                    f'fixture creation failed for {source}: {completed.returncode}\n{completed.stderr}')
+            return json.loads(completed.stdout)
+
+        candidate_root = root / 'candidate-fixtures'
+        fixture = create_side_fixtures(SOURCE, candidate_root)
+        baseline_root = None
+        baseline_fixture = None
+        if baseline_source is not None:
+            baseline_root = root / 'baseline-fixtures'
+            baseline_fixture = create_side_fixtures(baseline_source, baseline_root)
         worker_results = {'candidate': [], 'baseline': []}
         for run_index in range(runs):
-            order = [('candidate', SOURCE)]
+            order = [('candidate', SOURCE, candidate_root)]
             if baseline_source is not None:
-                order.append(('baseline', baseline_source))
+                order.append(('baseline', baseline_source, baseline_root))
             if run_index % 2:
                 order.reverse()
-            for label, source in order:
+            for label, source, fixture_root in order:
                 out_path = root / f'worker-{label}-{run_index}.json'
-                worker_results[label].append(run_worker(root, source, out_path))
+                worker_results[label].append(run_worker(fixture_root, source, out_path))
         candidate = merge_results(worker_results['candidate'])
         baseline = merge_results(worker_results['baseline']) if baseline_source is not None else None
         mismatches = compare_output_digests(candidate, baseline)
         compared = sorted(
             set(candidate['digests']) & set(baseline['digests'])) if baseline is not None else []
-        cross_side = {'compared': compared, 'mismatches': mismatches}
+        cross_side = {
+            'compared': compared,
+            'mismatches': mismatches,
+            'rendererVersionSkew': renderer_version_skew(candidate, baseline),
+        }
         report = {
             'fixture': fixture,
+            'baselineFixture': baseline_fixture,
             'runs': runs,
             'candidate': candidate,
             'baseline': baseline,
@@ -537,12 +781,17 @@ def main():
             f"fixture: 10k={fixture['records10kBytes']} bytes cache={fixture['cache10kBytes']} "
             f"noSnapshot={fixture['records10kNoSnapshotBytes']} bytes "
             f"cache={fixture['cache10kNoSnapshotBytes']} "
-            f"typical={fixture['records100Bytes']} bytes cache={fixture['cache100Bytes']}")
+            f"typical={fixture['records100Bytes']} bytes cache={fixture['cache100Bytes']} "
+            f"assets10k={fixture['records10kAssetsBytes']} bytes "
+            f"cache={fixture['cache10kAssetsBytes']}")
         print(
             f"runs={runs} nproc={report['nproc']} load={report['loadAverage']} "
+            f"candidateCodeSha={candidate.get('codeSha')} "
+            f"baselineCodeSha={baseline.get('codeSha') if baseline else None} "
             f"candidateErrors={candidate['checks']['errors']} "
             f"baselineErrors={baseline['checks']['errors'] if baseline else 0} "
-            f"crossSideCompared={len(compared)} crossSideMismatches={len(mismatches)}")
+            f"crossSideCompared={len(compared)} crossSideMismatches={len(mismatches)} "
+            f"rendererVersionSkew={cross_side['rendererVersionSkew']}")
         print(render_table(candidate, baseline))
     errors = result_errors(candidate, baseline, cross_side['mismatches'])
     if errors:

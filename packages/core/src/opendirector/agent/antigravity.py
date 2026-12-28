@@ -89,7 +89,14 @@ def note_bridge(event: dict, state: dict) -> None:
     key = event.get('id')
     if event.get('type') == 'tool' and event.get('status') == 'running' and str(key).startswith('cli:'):
         state['bridge'] = state.get('bridge', 0) + 1
+        _mark_tool(key, state)
         state.setdefault('callIds', set()).add(str(event.get('callId') or key).removeprefix('cli:'))
+
+
+def _mark_tool(key, state: dict) -> None:
+    if key not in state.setdefault('tool_ids', set()):
+        state['tool_ids'].add(key)
+        state['starts'] = [len(state.get('shown', ''))]
 
 
 def _exit_code(output: str) -> int | None:
@@ -175,18 +182,26 @@ def events(raw: dict, state: dict) -> list[dict]:
     if kind == 'step_update':
         step = raw.get('step_update') or {}
         if step.get('step_type') == 'tool':
-            return _tool(step, state)
+            rows = _tool(step, state)
+            for row in rows:
+                _mark_tool(row['id'], state)
+            return rows
+        if step.get('step_type') == 'system_message':
+            state.setdefault('starts', [0]).append(len(state.get('shown', '')))
+            return []
         delta = step.get('text_delta')
         if step.get('step_type') != 'agent_response' or not delta:
             return []
-        steps = state.setdefault('steps', {})
+        parts, starts, shown = state.setdefault('parts', []), state.setdefault('starts', [0]), state.get('shown', '')
         index = step.get('step_index')
-        text = delta
-        if index not in steps and state.get('shown'):
-            text = '\n\n' + delta
-        steps[index] = steps.get(index, '') + delta
-        state['last'] = index
-        state['shown'] = state.get('shown', '') + text
+        text = delta if not shown or any(part['step'] == index for part in parts) else '\n\n' + delta
+        if parts and parts[-1]['step'] == index:
+            parts[-1]['text'] += delta
+            if delta.strip():
+                state['starts'] = [starts[0], *(at for at in starts[1:] if at <= parts[-1]['at'])]
+        else:
+            parts.append({'step': index, 'at': len(shown), 'text': delta})
+        state['shown'] = shown + text
         return [{'type': 'delta', 'text': text}]
     if kind != 'result':
         return []
@@ -209,22 +224,55 @@ def events(raw: dict, state: dict) -> list[dict]:
             state['failure'] = ProjectError('Antigravity 本轮没有返回回复，请查看原生轨迹。', 502,
                                             code='antigravity_empty')
         return denied
-    return denied + _reconcile(response, state)
+    return _finish(response, denied, state)
 
 
-def _reconcile(response: str, state: dict) -> list[dict]:
-    shown = state.get('shown', '')
-    last = state.get('steps', {}).get(state.get('last'), '')
-    if not shown:
-        return [{'type': 'delta', 'text': response}]
-    for base in (last, shown):
-        if base and response.startswith(base):
-            rest = response[len(base):]
-            return [{'type': 'delta', 'text': rest}] if rest.strip() else []
-    if response.strip() in (last.strip(), shown.strip()):
-        return []
-    state['shown'] = response
-    return [{'type': 'replace', 'text': response}]
+def _after(parts: list[dict], response: str) -> str | None:
+    for part in parts:
+        response, text = response.lstrip(), part['text'].strip()
+        if not response.startswith(text):
+            return None
+        response = response[len(text):]
+    return response
+
+
+def _new_line(rest: str) -> bool:
+    return '\n' in rest[:len(rest) - len(rest.lstrip())]
+
+
+def _reply(response: str, state: dict) -> str:
+    shown, starts = state.get('shown', ''), state.get('starts', [0])
+    parts = [part for part in state.get('parts', []) if part['text'].strip()]
+    streamed = next((shown[at:] for at in reversed(starts) if shown[at:].strip()), '')
+    for first in range(len(parts)):
+        rest = _after(parts[first:], response)
+        if rest is None:
+            continue
+        if not rest.strip():
+            return streamed
+        if streamed:
+            return streamed.rstrip() + rest.rstrip()
+        return f'\n\n{rest.strip() if _new_line(rest) else response}'
+    for at in reversed(starts):
+        rest = _after([part for part in parts if part['at'] < at], response)
+        if rest is not None and not rest.strip():
+            return streamed
+        if rest is not None and _new_line(rest):
+            return f'\n\n{rest.strip()}'
+    return f'\n\n{response}'
+
+
+def _finish(response: str, denied: list[dict], state: dict) -> list[dict]:
+    shown, reply = state.get('shown', ''), _reply(response, state)
+    kept = shown[:state.get('starts', [0])[0]]
+    final = kept + reply if kept else reply.lstrip()
+    if denied:
+        reset = [{'type': 'replace', 'text': kept}] if shown != kept else []
+        added = [{'type': 'delta', 'text': final[len(kept):]}] if final != kept else []
+        return [*reset, *denied, *added]
+    if final.startswith(shown):
+        return [{'type': 'delta', 'text': final[len(shown):]}] if final != shown else []
+    return [{'type': 'replace', 'text': final}]
 
 
 def parse_models(output: str) -> list[dict]:

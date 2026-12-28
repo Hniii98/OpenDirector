@@ -92,6 +92,11 @@ try {
     ? /已接收至少.*超过 1 MiB 的保存上限；成片总大小未知/
     : /成片大小约.*超过 1 MiB 的保存上限/).first().waitFor();
   if (evidenceDir) await page.screenshot({ path: `${evidenceDir}/${evidenceName}-limit.png` });
+  const notice = page.locator('.cw-generation-issue[data-issue-kind="download"]');
+  await notice.waitFor();
+  assert.match(await notice.innerText(), unknownLength
+    ? /已接收至少.*1 MiB.*成片总大小未知.*通用设置/
+    : /成片大小约.*1 MiB.*通用设置/);
   const failed = (await call(route)).jobs[0];
   assert.equal(failed.status, "failed");
   assert.deepEqual(failed.errorDetails.videoSaveLimit, {
@@ -122,6 +127,20 @@ try {
   assert.equal(submissions, 1);
   assert.equal(downloads, 2);
   assert.equal(settled.assets[0].metadata.size, output.length);
+  await notice.waitFor({ state: "detached" });
+  await page.reload();
+  await page.getByText("已保存到本机", { exact: true }).waitFor();
+  const player = page.locator("video.cw-video-preview");
+  await player.hover();
+  await page.waitForFunction(() => {
+    const video = document.querySelector("video.cw-video-preview");
+    return video?.videoWidth === 320 && video.videoHeight === 180 && video.currentTime > 0.1;
+  });
+  const reopened = await call(route);
+  assert.deepEqual(reopened.jobs, settled.jobs);
+  assert.equal(reopened.assets[0].fingerprint, settled.assets[0].fingerprint);
+  assert.equal(submissions, 1);
+  assert.equal(downloads, 2);
   if (evidenceDir) {
     await page.getByRole("button", { name: "恢复原任务", exact: true }).waitFor({ state: "detached" });
     await page.screenshot({ path: `${evidenceDir}/${evidenceName}-recovered.png` });

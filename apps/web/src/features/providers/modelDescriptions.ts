@@ -26,8 +26,9 @@ export function modelDescription(model: { protocol?: string | null; modelId: str
     return tNow("models.description.openrouterMuseImage");
   if (model.protocol === "openrouter" && model.modelId === "meta/muse-video-2")
     return tNow("models.description.openrouterMuseVideo");
-  if ((model.protocol === "kling_video" && model.modelId === "kling-4.5-preview") ||
-      (model.protocol === "runninghub" && model.modelId === "kling-v4.5-preview") ||
+  if (model.protocol === "kling_video" && model.modelId === "kling-4.5-preview")
+    return tNow("models.service.klingOfficialPreviewSummary");
+  if ((model.protocol === "runninghub" && model.modelId === "kling-v4.5-preview") ||
       (model.protocol === "higgsfield_open" && model.modelId === "kling-video/v4.5-preview"))
     return getActiveLocale() === "en-US"
       ? "Kling 4.5 Preview · Text or frames, 480p drafts and 1080p finals"

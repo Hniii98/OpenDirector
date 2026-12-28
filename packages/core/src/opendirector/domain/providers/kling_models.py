@@ -47,8 +47,8 @@ def kling_parameters(config, intent, has_images):
     capabilities = config.get('videoCapabilities') or kling_capabilities(config['modelId'])
     operation = kling_operation(intent.get('videoMode', 'first_frame'), has_images)
     preview = config['modelId'] == PREVIEW
-    if preview and intent.get('videoMode', 'first_frame') != 'first_frame':
-        raise ProjectError('可灵 4.5 Preview 仅支持文生视频和首尾帧。', 422, code='kling_preview_mode')
+    multi_ref = preview and operation == 'reference'
+    path = 'image-to-video' if multi_ref else KLING_PATHS[operation]
     ratio = intent.get('aspectRatio') or 'adaptive'
     if operation == 'frames' and not preview and ratio != 'adaptive':
         raise ProjectError('可灵首尾帧生成沿用图片画幅，请将比例设为自动。', 422, code='kling_aspect')
@@ -65,5 +65,5 @@ def kling_parameters(config, intent, has_images):
     if isinstance(seconds, bool) or seconds != int(seconds) or not any(
             output['resolution'] == resolution and seconds in output['durations'] for output in capabilities['outputs']):
         raise ProjectError('可灵输出规格无效，请选择所选型号支持的分辨率和整数时长。', 422, code='kling_output')
-    return {'duration': int(seconds), 'resolution': resolution, 'ratio': '16:9' if operation == 'text' and ratio == 'adaptive' else ratio,
-            'generate_audio': True, 'audio': 'native', 'operation': operation, 'route': f"/{KLING_PATHS[operation]}/{config['modelId']}"}
+    return {'duration': int(seconds), 'resolution': resolution, 'ratio': '16:9' if (operation == 'text' or multi_ref) and ratio == 'adaptive' else ratio,
+            'generate_audio': True, 'audio': 'native', 'operation': operation, 'route': f"/{path}/{config['modelId']}"}

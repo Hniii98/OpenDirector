@@ -1,5 +1,5 @@
 import type { AgentRuntime } from "./chat.ts";
-import { installEditingState, parseEditingState } from "./editSession.ts";
+import { type EditingState, type EditHandoffNotice, idleClaimHeaders, installEditingState, parseEditHandoffNotice, parseEditingState } from "./editSession.ts";
 import type {
   Asset,
   AssetRef,
@@ -136,7 +136,8 @@ export class CreationClient {
   private workshopReceipts = new Map<string, CharacterWorkshopDocument>();
   private subscription: AbortController | undefined;
   private textRead?: AbortController;
-  private deferredTexts?: { cursor: number; contents?: Record<string, string> };
+  private deferredTexts?: { cursor: number; contents?: Record<string, string>; failedCursor?: number };
+  private deferredTextsRead?: { cursor: number; controller: AbortController; promise: Promise<void> };
   private referenceCheck: AbortController | undefined;
   private media = new Map<string, Promise<string>>();
   private sourceAssets = new Map<string, string>();
@@ -162,8 +163,10 @@ export class CreationClient {
   private viewState: ViewState | undefined;
   private viewPersisted = false;
   private viewRead: Promise<ViewState> | undefined;
-  private lastEditingState?: { mode: "edit" | "preview" };
-  private editSessionListeners = new Set<(state: { mode: "edit" | "preview" }) => void>();
+  private lastEditingState?: EditingState;
+  private editSessionListeners = new Set<(state: EditingState) => void>();
+  private editHandoffListeners = new Set<(notice: EditHandoffNotice) => void>();
+  private pendingHandoff?: EditHandoffNotice;
   private assistantRunsListeners = new Set<(runs: unknown) => void>();
   private livePhases = new Map<string, string>();
   private jobPhaseListeners = new Set<(jobId: string, phase: string | null) => void>();
@@ -222,11 +225,18 @@ export class CreationClient {
       for (const listener of this.jobActivityListeners) listener(id, activity);
     }
   }
-  listenEditSession(listener: (state: { mode: "edit" | "preview" }) => void) {
+  listenEditSession(listener: (state: EditingState) => void) {
     this.editSessionListeners.add(listener);
     if (this.lastEditingState) listener(this.lastEditingState);
     return () => {
       this.editSessionListeners.delete(listener);
+    };
+  }
+  listenEditHandoff(listener: (notice: EditHandoffNotice) => void) {
+    this.editHandoffListeners.add(listener);
+    if (this.pendingHandoff) listener(this.pendingHandoff);
+    return () => {
+      this.editHandoffListeners.delete(listener);
     };
   }
   listenAssistantRuns(listener: (runs: unknown) => void) {
@@ -322,6 +332,7 @@ export class CreationClient {
     // The view belongs to this project and browser tab across switches.
     this.historyRead = undefined;
     this.textRead?.abort();
+    this.deferredTextsRead = undefined;
     this.referenceCheck?.abort();
     this.referenceStates = new Map();
     let canvas:
@@ -351,6 +362,7 @@ export class CreationClient {
           method: "POST",
           priority: "high",
           headers: {
+            ...idleClaimHeaders,
             "X-OpenDirector-Allow-Preview": "true",
             "X-OpenDirector-Defer-Texts": "true",
             "X-OpenDirector-View-Client": viewClientId,
@@ -380,6 +392,7 @@ export class CreationClient {
         } else {
           void this.view().catch(() => {});
         }
+        this.deferredTextsRead = undefined;
         this.deferredTexts = canvas?.textsDeferred ? { cursor: canvas.snapshot.eventCursor } : undefined;
         this.install(canvas ? canvas.snapshot : (opened as ProjectSnapshot));
         break;
@@ -402,7 +415,7 @@ export class CreationClient {
       }
     }
     if (!canvas) await this.refresh();
-    if (canvas?.textsDeferred) this.readDeferredTexts();
+    if (canvas?.textsDeferred) void this.readDeferredTexts().catch(() => {});
     if (canvas?.referenceChecksDeferred) this.checkReferences(canvas.snapshot);
     this.subscribe();
     return this.snapshot;
@@ -414,7 +427,8 @@ export class CreationClient {
       return;
     const changed = this.snapshot && this.snapshot.eventCursor !== snapshot.eventCursor;
     this.snapshot = snapshot;
-    if (changed && this.deferredTexts && !this.deferredTexts.contents) this.readDeferredTexts();
+    if (changed && this.deferredTexts && (!this.deferredTexts.contents || this.deferredTextsRead))
+      void this.readDeferredTexts().catch(() => {});
     for (const [id, receipt] of this.workshopReceipts) {
       const current = snapshot.editorDocuments.find((doc) => doc.id === id);
       if (current && current.revision >= receipt.revision)
@@ -424,36 +438,82 @@ export class CreationClient {
   }
   projectedText(assetId: string) {
     if (!this.deferredTexts) return;
-    const { contents } = this.deferredTexts;
-    if (!contents) return { state: "loading" as const };
+    const { contents, failedCursor } = this.deferredTexts;
+    if (!contents) {
+      if (failedCursor !== undefined)
+        return failedCursor === this.snapshot.eventCursor ? { state: "missing" as const } : undefined;
+      return { state: "loading" as const };
+    }
     const text = contents[assetId];
     if (text === undefined)
       return this.deferredTexts.cursor === this.snapshot.eventCursor ? { state: "missing" as const } : undefined;
     return { state: "ready" as const, text };
   }
-  private readDeferredTexts() {
+  retryDeferredTexts() {
+    return this.readDeferredTexts();
+  }
+  private readDeferredTexts(): Promise<void> {
     const pending = this.deferredTexts;
-    if (!pending || pending.contents) return;
-    this.textRead?.abort();
+    if (!pending) return Promise.resolve();
+    const target = this.snapshot.eventCursor;
+    if (pending.contents && pending.cursor === target) return Promise.resolve();
+    if (this.deferredTextsRead?.cursor === target) return this.deferredTextsRead.promise;
+    this.deferredTextsRead?.controller.abort();
+    if (pending.failedCursor !== undefined) {
+      pending.failedCursor = undefined;
+      for (const listener of this.mediaListeners) listener();
+    }
     const controller = new AbortController();
     this.textRead = controller;
-    const cursor = this.snapshot.eventCursor;
-    void storageRequest<{ cursor: number; texts: Record<string, string> }>(
-      `${creationPath(this.id)}/canvas-texts?cursor=${cursor}`,
+    const promise = storageRequest<{ cursor: number; texts: Record<string, string> }>(
+      `${creationPath(this.id)}/canvas-texts?cursor=${target}`,
       { signal: controller.signal },
-    ).then((result) => {
+    ).then(async (result) => {
       if (controller.signal.aborted || this.deferredTexts !== pending) return;
-      if (result.cursor !== cursor || this.snapshot.eventCursor !== cursor) return;
-      pending.cursor = cursor;
+      if (result.cursor !== target) {
+        if (result.cursor > this.snapshot.eventCursor) await this.refresh(result.cursor);
+        else throw new Error(tNow("errors.backend.mediaReadFailed"));
+        return;
+      }
+      if (this.snapshot.eventCursor !== target) return;
+      pending.cursor = target;
       pending.contents = result.texts;
+      pending.failedCursor = undefined;
       for (const [id, text] of Object.entries(result.texts))
         this.text.set(id, Promise.resolve(text));
       for (const listener of this.mediaListeners) listener();
-    }).catch(() => {
-      if (controller.signal.aborted || this.deferredTexts !== pending) return;
-      pending.contents = {};
-      for (const listener of this.mediaListeners) listener();
+    }).catch((error) => {
+      if (controller.signal.aborted) return;
+      if (this.deferredTextsRead?.controller === controller) this.deferredTextsRead = undefined;
+      if (this.deferredTexts === pending) {
+        pending.failedCursor = target;
+        for (const listener of this.mediaListeners) listener();
+      }
+      throw error;
+    }).finally(() => {
+      if (this.deferredTextsRead?.controller === controller) this.deferredTextsRead = undefined;
     });
+    this.deferredTextsRead = { cursor: target, controller, promise };
+    return promise;
+  }
+  hasPendingDeferredTexts() {
+    return Boolean(this.deferredTexts &&
+      (!this.deferredTexts.contents || this.deferredTexts.cursor !== this.snapshot.eventCursor));
+  }
+  async whenTextsReady(): Promise<void> {
+    for (;;) {
+      const pending = this.deferredTexts;
+      if (!pending) return;
+      const target = this.snapshot.eventCursor;
+      if (pending.contents && pending.cursor === target) return;
+      await this.readDeferredTexts();
+      const current = this.deferredTexts;
+      if (!current) return;
+      if (current.contents && current.cursor === this.snapshot.eventCursor) return;
+      if (this.snapshot.eventCursor !== target) continue;
+      if (this.deferredTextsRead) continue;
+      throw new Error(tNow("errors.backend.mediaReadFailed"));
+    }
   }
   private checkReferences(snapshot: ProjectSnapshot) {
     this.referenceCheck?.abort();
@@ -675,6 +735,7 @@ export class CreationClient {
   }
   private subscribe() {
     this.lastEditingState = undefined;
+    this.pendingHandoff = undefined;
     this.subscription?.abort();
     this.resetLiveOverlay();
     const controller = new AbortController();
@@ -685,7 +746,7 @@ export class CreationClient {
         try {
           const response = await fetch(
             `/api${creationPath(this.id)}/subscribe?after=${this.snapshot.eventCursor}&protocol=2`,
-            { headers, signal: AbortSignal.any([controller.signal, attempt.signal]) },
+            { headers: { ...headers, ...idleClaimHeaders }, signal: AbortSignal.any([controller.signal, attempt.signal]) },
           );
           if (!response.ok || !response.body)
             throw new Error(tNow("errors.backend.subscribeFailed"));
@@ -760,7 +821,8 @@ export class CreationClient {
       case "bootstrap": {
         const payload = data as {
           eventCursor?: number;
-          editSession?: { mode: "edit" | "preview" } | null;
+          editSession?: EditingState | null;
+          editHandoff?: unknown;
           assistantRuns?: unknown;
           jobPhases?: Record<string, string | null>;
           jobActivity?: Record<string, LiveJobActivity | null>;
@@ -769,6 +831,9 @@ export class CreationClient {
           this.lastEditingState = parseEditingState(payload.editSession);
           for (const listener of this.editSessionListeners) listener(this.lastEditingState);
         }
+        const handoff = parseEditHandoffNotice(payload.editHandoff);
+        this.pendingHandoff = handoff?.status === "pending" ? handoff : undefined;
+        if (handoff) for (const listener of this.editHandoffListeners) listener(handoff);
         if (payload.assistantRuns !== undefined) {
           for (const listener of this.assistantRunsListeners) listener(payload.assistantRuns);
         }
@@ -785,6 +850,12 @@ export class CreationClient {
         this.lastEditingState = parseEditingState(data);
         for (const listener of this.editSessionListeners) listener(this.lastEditingState);
         break;
+      case "edit_handoff": {
+        const notice = parseEditHandoffNotice(data);
+        this.pendingHandoff = notice?.status === "pending" ? notice : undefined;
+        if (notice) for (const listener of this.editHandoffListeners) listener(notice);
+        break;
+      }
       case "assistant_runs":
         for (const listener of this.assistantRunsListeners) listener(data);
         break;
@@ -1188,7 +1259,7 @@ export class CreationClient {
     }
     return pending;
   }
-  async writeText(name: string, text: string, previous?: AssetRef) {
+  async writeText(name: string, text: string, previous?: AssetRef, commandId?: string) {
     const receipt = await this.command(
       "asset.writeText",
       {
@@ -1204,6 +1275,8 @@ export class CreationClient {
             ),
           ]
         : [],
+      undefined,
+      commandId,
     );
     return assetReference(
       this.snapshot.assets.find((a) =>
@@ -1456,6 +1529,7 @@ export class CreationClient {
   pauseDisplayReads() {
     this.referenceCheck?.abort();
     this.textRead?.abort();
+    this.deferredTextsRead = undefined;
     this.stopSubscription();
     for (const read of this.mediaReads.values()) {
       if (!read.retained) read.controller.abort();
@@ -1464,7 +1538,7 @@ export class CreationClient {
   resumeDisplayReads() {
     if (this.snapshot) {
       this.subscribe();
-      this.readDeferredTexts();
+      void this.readDeferredTexts().catch(() => {});
       if ([...this.referenceStates.values()].includes("unknown")) this.checkReferences(this.snapshot);
     }
   }
@@ -1472,6 +1546,7 @@ export class CreationClient {
     this.stopSubscription();
     this.subscription = undefined;
     this.textRead?.abort();
+    this.deferredTextsRead = undefined;
     this.deferredTexts = undefined;
     this.referenceCheck?.abort();
     for (const read of this.mediaReads.values()) read.controller.abort();

@@ -69,9 +69,9 @@ def test_decision_errors_are_localized_by_code():
         ('plan_confirmation_required', '当前计划不能调整。',
          'Check the current plan status and complete any required confirmation before continuing.'),
         ('plan_step_reexecution_required', '修订可能重做已执行的写入。请先确认要沿用或重做的步骤。',
-         'This revision may repeat a write. Confirm which executed steps to keep or run again before revising the plan.'),
+         'The adjusted plan may repeat a change. Confirm which completed steps to keep or run again before adjusting the plan.'),
         ('continuation_status_unknown', '原操作状态待核对，暂不能执行新版计划。',
-         'Verify the status of the previous operation before running a revised plan.'),
+         'The last result is unconfirmed. Check it before running the adjusted plan.'),
     ]:
         assert localized_error(request('zh-CN'), chinese=chinese, status=409, code=code) == chinese
         assert localized_error(request('en-US'), chinese=chinese, status=409, code=code) == english
@@ -84,14 +84,30 @@ def test_execution_errors_are_localized_by_code():
         (409, 'plan_missing', '当前任务尚无可确认的计划版本。',
          'The task has no plan to confirm. Save the plan first.'),
         (422, 'plan_step_kind_mismatch', '只有检查步骤可以登记检查结果。',
-         'Only inspection steps can record an inspection result.'),
+         'Only check steps can record a check result.'),
         (409, 'continuation_resume_failed', '接续启动失败。',
-         'The assistant could not start the continuation. Retry using the saved answer.'),
+         'The assistant could not continue. Retry using the saved answer.'),
         (409, 'continuation_plan_missing', '接续没有保存新版计划。',
          'The assistant did not save an updated plan. Retry using the saved answer.'),
     ]:
         assert localized_error(request('zh-CN'), chinese=chinese, status=status, code=code) == chinese
         assert localized_error(request('en-US'), chinese=chinese, status=status, code=code) == english
+
+
+def test_edit_handoff_errors_have_english_copy():
+    from opendirector_api.localization import ENGLISH_BY_CODE
+
+    for code, chinese, english in [
+        ('edit_handoff_in_progress', '另一个窗口正在申请编辑权，请稍后重试。',
+         'Another window is already waiting to take over editing. Try again shortly.'),
+        ('edit_handoff_missing', '编辑交接请求不存在或已过期。',
+         'This edit handoff request no longer exists or has expired. Try again.'),
+        ('edit_handoff_forbidden', '只有原编辑窗口可以确认交接。',
+         'This edit handoff request belongs to another window.'),
+    ]:
+        assert ENGLISH_BY_CODE[code] == english
+        assert localized_error(request('zh-CN'), chinese=chinese, status=409, code=code) == chinese
+        assert localized_error(request('en-US'), chinese=chinese, status=409, code=code) == english
 
 
 def test_blank_custom_answer_validation_is_localized():
@@ -345,3 +361,17 @@ def test_another_window_is_not_reported_as_busy_storage() -> None:
     assert localized_error(request("zh-CN"), chinese=chinese, status=409, code="project_open_elsewhere") == chinese
     english = localized_error(request("en-US"), chinese=chinese, status=409, code="project_open_elsewhere")
     assert "another window" in english and "busy" not in english
+
+
+@pytest.mark.parametrize('code, chinese, english', [
+    ('library_index_invalid', '库索引格式无效。',
+     'The library index is damaged or incomplete. Original files were kept. Restore the index and try again.'),
+    ('library_index_missing', '库索引缺失，无法确认素材引用。',
+     'The library index is missing. Original files were kept. Restore the index and try again.'),
+])
+def test_library_index_errors_are_localized(code, chinese, english):
+    assert localized_error(request('zh-CN'), chinese=chinese, status=409, code=code) == chinese
+    message = localized_error(request('en-US'), chinese=chinese, status=409, code=code)
+    assert message == english
+    assert message != 'Project storage is busy. Try again shortly.'
+    assert localized_error_for_language('en-US', chinese=chinese, status=409, code=code) == english

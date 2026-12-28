@@ -7,6 +7,7 @@ const fork = "FayeSpica/OpenDirector";
 const testTag = "v0.1.4-desktop-test.23";
 const mac = "mac-arm64-adhoc.dmg";
 const windows = "win-x64-unsigned.exe";
+const windowsArm64 = "win-arm64-unsigned.exe";
 
 function release(tag, packages, repository = official) {
   const base = `https://github.com/${repository}/releases`;
@@ -54,6 +55,19 @@ test("selects the highest published stable version independently for each platfo
   assert.deepEqual(installers, {
     mac: { url: both.assets[0].browser_download_url, notes: both.html_url, version: "v1.9.9", test: false },
     windows: { url: winOnly.assets[0].browser_download_url, notes: winOnly.html_url, version: "v1.10.0", test: false },
+  });
+});
+
+test("collects Windows ARM64 alongside macOS and Windows x64 without querying legacy fallback when mac and x64 exist", async () => {
+  const older = release("v1.9.0", [mac, windowsArm64]);
+  const newer = release("v1.10.0", [mac, windows]);
+  const installers = await resolveInstallers(github(
+    [firstPage, Response.json([newer, older])],
+  ));
+  assert.deepEqual(installers, {
+    mac: { url: newer.assets[0].browser_download_url, notes: newer.html_url, version: "v1.10.0", test: false },
+    windows: { url: newer.assets[1].browser_download_url, notes: newer.html_url, version: "v1.10.0", test: false },
+    windowsArm64: { url: older.assets[1].browser_download_url, notes: older.html_url, version: "v1.9.0", test: false },
   });
 });
 

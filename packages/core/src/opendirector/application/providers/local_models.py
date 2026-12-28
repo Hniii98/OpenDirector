@@ -13,7 +13,7 @@ from .deployment_logs import DeploymentLogs
 from opendirector import local_hardware
 from opendirector.local_download_sources import download_session
 from opendirector.domain.projects import ProjectError, identifier
-from opendirector.domain.providers.local_models import BUSY, CachedWeight, ProgressEvent, local_error
+from opendirector.domain.providers.local_models import BUSY, CachedWeight, ProgressEvent, local_error, recipe_requirement
 from opendirector.workspace_directories import is_reparse_or_link
 
 
@@ -101,16 +101,33 @@ class LocalModels:
         if affects_catalog:
             self.catalog_revision += 1
 
+    def recipe_download(self, item):
+        acceleration = None
+        if 'optionalAdapter' in item and item['id'] in self.recipes:
+            acceleration = self.backend.acceleration(item)
+        adapter_bytes = item['optionalAdapter']['bytes'] if acceleration == 'missing' else 0
+        return item['downloadBytes'] + adapter_bytes, adapter_bytes, acceleration
+
     def status(self):
+        runtime = self.catalog['runtime']
+        fields = ('id', 'name', 'modelId', 'kind', 'operation', 'mergedBytes', 'experimental', 'referenceAudio')
+        recipes = []
+        for item in self.recipes.values():
+            download, adapter, _ = self.recipe_download(item)
+            recipe = {key: item[key] for key in fields if key in item}
+            recipe.update(requirement=recipe_requirement(item), downloadBytes=download)
+            if adapter:
+                recipe['adapterBytes'] = adapter
+            recipes.append(recipe)
         return {'revision': self.revision, 'catalogRevision': self.catalog_revision,
                 'device': {**self.device, **self.backend.disk_space(),
                            'os': local_hardware.os_name(self.device.get('platform'))},
                 'directory': str(self.backend.root), 'modelCacheDirectory': str(self.backend.cache),
-                'runtime': {'id': self.catalog['runtime']['id'], 'state': self.runtime_state, 'shared': True,
+                'runtime': {'id': runtime['id'], 'state': self.runtime_state, 'shared': True,
                             'progress': self.runtime_progress, 'error': self.runtime_error,
-                            'directory': str(self.backend.runtime)},
-                'recipes': [{key: item[key] for key in ('id', 'name', 'modelId', 'kind', 'operation',
-                            'downloadBytes', 'experimental', 'referenceAudio')} for item in self.recipes.values()],
+                            'directory': str(self.backend.runtime),
+                            'python': runtime['python'], 'uvVersion': runtime['uvVersion'], 'versions': runtime['versions']},
+                'recipes': recipes,
                 'deployments': self.deployments()}
 
     def deployments(self) -> list[dict[str, object]]:

@@ -756,6 +756,14 @@ def write_script(client, pid, root, name='script'):
     return written['changed'][0]['id']
 
 
+def rename_script(client, pid, root, asset):
+    assert client.post(root + '/commands', json={
+        'type': 'asset.updateMetadata', 'projectId': pid, 'commandId': str(uuid4()),
+        'payload': {'assetId': asset, 'name': 'renamed.md'},
+        'expectedVersions': [{'objectType': 'asset', 'id': asset, 'revision': 1}],
+    }).json()['status'] == 'applied'
+
+
 def delete_script(client, pid, root, asset_id):
     snapshot = client.get(root).json()
     asset_obj = next(a for a in snapshot['assets'] if a['id'] == asset_id)
@@ -813,19 +821,34 @@ def test_plan_actions_use_latest_selection(configured_agent, monkeypatch, action
     ('read', 'reorder', None),
     ('read', 'expand', None),
     ('write', 'replace', False),
+    ('write', 'followup', True),
+    ('write', 'followup', False),
+    ('write', 'stale-followup', True),
+    ('write', 'interrupted', True),
+    ('write', 'interrupted', False),
+    ('write', 'stale-interrupted', True),
     ('write', 'deleted', True),
     ('write', 'deleted', False),
     ('write', 'reorder', True),
     ('write', 'same', None),
     ('inspection', 'same', None),
+    ('inspection', 'rename', None),
+    ('write', 'rename-before-pause', True),
 ])
 def test_plan_receipts_follow_selected_inputs(configured_agent, monkeypatch, kind, selection, retain):
     processed, failures = [], []
+    interrupted = selection.endswith('interrupted')
+    followup = interrupted or selection.endswith('followup')
 
     async def stream(runtimes, run):
         gateway = ToolGateway(runtimes.business, run)
         try:
-            if run.task_stage == 'planning':
+            if followup and run.task_stage == 'planning' and run.current_plan:
+                yield await ask_event(gateway, 'duration')
+            elif interrupted and run.task_stage == 'resuming':
+                await run.on_dispatched()
+                raise RuntimeError('Interrupted after dispatch')
+            elif run.task_stage in {'planning', 'resuming'}:
                 saved = await gateway.call('plan', 'update_plan', {
                     'summary': 'Process selected files', 'steps': [{'content': 'Process first file', 'kind': kind}],
                 })
@@ -835,6 +858,8 @@ def test_plan_receipts_follow_selected_inputs(configured_agent, monkeypatch, kin
                     yield {'type': 'task', 'task': saved.value['task']}
             else:
                 step, = run.current_plan['steps']
+                if processed and followup:
+                    assert any('12 seconds' in message['content'] for message in run.messages)
                 if step['status'] != 'completed':
                     name = run.turn_references[0].name
                     processed.append(name)
@@ -850,6 +875,8 @@ def test_plan_receipts_follow_selected_inputs(configured_agent, monkeypatch, kin
                         result = await gateway.call(call, 'complete_step', {'stepId': step['id'], 'summary': name})
                     assert result.error is None, result.error
                     if len(processed) == 1:
+                        if selection == 'rename-before-pause':
+                            await asyncio.to_thread(rename_script, client, pid, root, a)
                         yield await ask_event(gateway, 'duration')
             yield {'type': 'delta', 'text': 'Check the selected files.'}
         finally:
@@ -859,8 +886,9 @@ def test_plan_receipts_follow_selected_inputs(configured_agent, monkeypatch, kin
     with TestClient(create_app(configured_agent), headers=session_headers()) as client:
         pid, root = open_project(client, 'Receipt inputs')
         a, b = (write_script(client, pid, root, name) for name in ('a', 'b'))
-        initial = [a] if selection in {'replace', 'deleted', 'expand'} else [a, b]
-        replacement = {'replace': [b], 'deleted': [b], 'reorder': [b, a], 'expand': [a, b], 'same': initial}[selection]
+        replace = followup or selection in {'replace', 'deleted'}
+        initial = [a] if replace or selection == 'expand' else [a, b]
+        replacement = [b] if replace else {'reorder': [b, a], 'expand': [a, b], 'same': initial}.get(selection, [])
         task, = ask_turn(client, root, 'Process the first file', assets=initial)['tasks']
         path = root + f"/assistant/tasks/{task['taskId']}"
         confirm = path + '/confirm-plan'
@@ -868,22 +896,49 @@ def test_plan_receipts_follow_selected_inputs(configured_agent, monkeypatch, kin
         paused, = first['conversation']['tasks']
         assert paused['stage'] == 'waiting_input'
         original, = paused['acceptedReceipts']
+        assert paused['plan']['steps'][0]['operationId'] == original['commandId']
         if selection == 'deleted':
             delete_script(client, pid, root, a)
             if retain:
                 assert client.get(root + '/assistant').json()['decisions'][0]['status'] == 'invalidated'
-        task, = ask_turn(client, root, 'Use this selection instead', assets=replacement)['tasks']
-        if retain is not None:
+        if selection == 'rename':
+            rename_script(client, pid, root, a)
+        revised = ask_turn(client, root, 'Use this selection instead', assets=replacement)
+        task, = revised['tasks']
+        if followup:
+            answer = submit_answer(client, root, revised['decisions'][-1], 'duration', 'custom', customText='12 seconds')
+            resumed = frames(client.post(root + f"/assistant/continuations/{answer['continuationId']}"))[-1]
+            task, = resumed['conversation']['tasks']
+            assert task['stage'] == ('status_unknown' if interrupted else 'answer_saved')
+            assert failures == ([] if interrupted else ['plan_step_reexecution_required'])
+        elif retain is not None:
             task, = ask_turn(client, root, 'Use the same steps')['tasks']
             assert failures == ['plan_step_reexecution_required'] * 2
             assert task['stage'] == 'planning' and task['planRevision'] == paused['planRevision']
+        if retain is not None:
             assert client.post(confirm, json={'planRevision': task['planRevision']}).status_code == 409
-            changed = client.post(path + '/adjust-plan', json={
-                'planRevision': task['planRevision'], 'expectedTurnId': task['latestTurnId'],
+            if selection.startswith('stale-'):
+                rename_script(client, pid, root, b)
+            adjustment = {
+                'planRevision': task['planRevision'],
+                'expectedTurnId': task['pendingContinuationId'] if followup else task['latestTurnId'],
                 'retainStepIds': ['step-1'] if retain else [],
-            })
+            }
+            if interrupted:
+                stale = client.post(path + '/adjust-plan', json={**adjustment, 'expectedTurnId': None})
+                assert stale.status_code == 409
+            changed = client.post(path + '/adjust-plan', json=adjustment)
+            if selection.startswith('stale-'):
+                assert changed.status_code == 409 and changed.json()['code'] == 'decision_version_invalidated'
+                assert client.get(root + '/assistant').json()['tasks'][0]['acceptedReceipts'] == [original]
+                return
             assert changed.status_code == 200, changed.text
             task = changed.json()['task']
+            if followup:
+                assert not task['pendingContinuationId'] and not task['activeDecisionId']
+                assert client.get(root + '/assistant').json()['decisions'][-1]['status'] == 'completed'
+            if replace:
+                assert [v['id'] for v in task['plan']['relatedVersions'] if v['objectType'] == 'asset'] == [b]
         else:
             assert not failures
         reuse = selection == 'same' or retain
@@ -897,10 +952,10 @@ def test_plan_receipts_follow_selected_inputs(configured_agent, monkeypatch, kin
         assert saved['acceptedReceipts'][0] == original
         assert len(saved['acceptedReceipts']) == (1 if reuse else 2)
         assert saved['plan']['steps'][0]['operationId'] == saved['acceptedReceipts'][-1]['commandId']
-        assert processed == (['a.md'] if reuse else ['a.md', 'a.md' if selection == 'expand' else 'b.md'])
+        assert processed == (['a.md'] if reuse else ['a.md', 'a.md' if selection in {'expand', 'rename'} else 'b.md'])
         if kind == 'write':
             names = {asset['name'] for asset in client.get(root).json()['assets']}
-            inputs = {'b.md'} if selection == 'deleted' else {'a.md', 'b.md'}
+            inputs = {'b.md'} if selection == 'deleted' else {'renamed.md' if selection == 'rename-before-pause' else 'a.md', 'b.md'}
             assert names == inputs | {f'out-{name}' for name in processed}
 
 
@@ -1094,14 +1149,6 @@ def test_version_invalidation_when_referenced_asset_changes(fake_default_agent, 
             saved = submit_answer(client, root, decision, 'duration', 'custom', customText=answer)
 
         delete_script(client, pid, root, asset_id)
-        if not next_mode:
-            stale = client.post(root + f'/assistant/decisions/{request_id}/answers', json={
-                'answers': [{'questionId': 'duration', 'source': 'options', 'selectedOptionIds': ['8s']}]
-            })
-            assert stale.status_code == 409
-            assert read_decision(client, root, request_id)['status'] == 'invalidated'
-            return
-
         runs = []
 
         async def stream(self, run):
@@ -1109,12 +1156,23 @@ def test_version_invalidation_when_referenced_asset_changes(fake_default_agent, 
             yield {'type': 'delta', 'text': 'OK'}
 
         monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
-        stale = client.post(root + f"/assistant/continuations/{saved['continuationId']}")
+        hub = client.app.state.event_hub
+        sub = client.portal.call(hub.subscribe, pid)
+        if next_mode:
+            stale = client.post(root + f"/assistant/continuations/{saved['continuationId']}")
+        else:
+            stale = client.post(root + f'/assistant/decisions/{request_id}/answers', json={
+                'answers': [{'questionId': 'duration', 'source': 'options', 'selectedOptionIds': ['8s']}]
+            })
+        hub.unsubscribe(sub)
         assert stale.status_code == 409 and stale.json()['code'] == 'decision_version_invalidated'
+        assert hub.drain(sub)[2] == {'active': [], 'changedConversationIds': [conv['conversationId']]}
         expired = read_decision(client, root, request_id)
         assert expired['status'] == 'invalidated'
-        assert expired['answers'][0]['customText'] == answer
         assert not runs
+        if not next_mode:
+            return
+        assert expired['answers'][0]['customText'] == answer
 
         ask_turn(client, root, '创建另一个独立任务', mode=next_mode)
         assert len(runs) == 1
@@ -1176,7 +1234,7 @@ def test_fault_injections_restart_after_answer_and_restart_after_business_write(
     turn_id = str(uuid4())
 
     with TestClient(create_app(local), headers=headers) as client1:
-        _, root = open_project(client1, 'Fault Recovery')
+        pid, root = open_project(client1, 'Fault Recovery')
         first = ask_turn(client1, root, '制定宣传片计划', turn_id=turn_id)
         original_conversation = first['conversationId']
         interleaved = frames(client1.post(root + '/assistant/turns', json={
@@ -1208,8 +1266,12 @@ def test_fault_injections_restart_after_answer_and_restart_after_business_write(
         continuation_url = root + f'/assistant/continuations/{continuation_id}'
         with monkeypatch.context() as unavailable:
             unavailable.setattr(agent, 'runtime_available', lambda _: False)
+            hub = client2.app.state.event_hub
+            sub = client2.portal.call(hub.subscribe, pid)
             rejected = client2.post(continuation_url, headers={'Accept-Language': 'en-US'})
+            hub.unsubscribe(sub)
             assert rejected.status_code == 503
+            assert hub.drain(sub)[2] == {'active': [], 'changedConversationIds': [original_conversation]}
         en = client2.get(root + '/assistant', headers={'Accept-Language': 'en-US'}).json()
         zh = client2.get(root + '/assistant', headers={'Accept-Language': 'zh-CN'}).json()
         assert en['revision'] == zh['revision']
@@ -1803,7 +1865,7 @@ def test_confirm_plan_rolls_back_claim_if_conversation_switched_before_launch(co
 
 
 @pytest.mark.parametrize('segment', ['continuation', 'execution'])
-@pytest.mark.parametrize('checkpoint', ['preparation', 'dispatch', 'unrelated'])
+@pytest.mark.parametrize('checkpoint', ['preparation', 'dispatch', 'renamed', 'unrelated'])
 def test_segment_rechecks_inputs_before_dispatch(configured_agent, monkeypatch, segment, checkpoint):
     dispatched = []
     continuation = segment == 'continuation'
@@ -1828,7 +1890,9 @@ def test_segment_rechecks_inputs_before_dispatch(configured_agent, monkeypatch, 
             return []
 
         async def stream(runtimes, run):
-            if checkpoint != 'preparation':
+            if checkpoint == 'renamed':
+                await asyncio.to_thread(rename_script, client, pid, root, source)
+            elif checkpoint != 'preparation':
                 await asyncio.to_thread(delete_script, client, pid, root, removed)
             await run.on_dispatched()
             dispatched.append(run.turn_id)
@@ -1851,15 +1915,16 @@ def test_segment_rechecks_inputs_before_dispatch(configured_agent, monkeypatch, 
             assert end['error'] and end['conversation']['messages'][-1]['errorCode'] == code
         assert task['stage'] == ('interrupted' if continuation else 'waiting_confirmation')
         assert task['confirmedPlanRevision'] is None and not task['acceptedReceipts']
-        assert not client.get(root).json()['assets']
+        assert [a['id'] for a in client.get(root).json()['assets']] == ([source] if checkpoint == 'renamed' else [])
         retry = client.post(path, json=body)
         assert retry.status_code == 409 and retry.json()['code'] == code
         assert not dispatched
 
 
+@pytest.mark.parametrize('partitioned', [False, True])
 @pytest.mark.parametrize('automatic_image_selection', [True, False])
 def test_confirm_plan_merges_updated_draft_models_and_falls_back_when_original_agent_removed(
-    tmp_path, monkeypatch, automatic_image_selection
+    tmp_path, monkeypatch, partitioned, automatic_image_selection
 ):
     local = LocalProjects(tmp_path)
     old_agent = dict(id=str(uuid4()), modelId='gpt-old', kind='agent', url='http://models.test/v1',
@@ -1909,6 +1974,8 @@ def test_confirm_plan_merges_updated_draft_models_and_falls_back_when_original_a
 
     monkeypatch.setattr(agent.AgentRuntimes, 'stream', capture_stream)
     with TestClient(create_app(local), headers=session_headers()) as client:
+        if partitioned:
+            client.headers['X-OpenDirector-Client-Partition'] = str(uuid4())
         _, root = open_project(client, 'Draft Model Merge')
         tid = str(uuid4())
         conv = frames(client.post(root + '/assistant/turns', json={
@@ -1926,19 +1993,25 @@ def test_confirm_plan_merges_updated_draft_models_and_falls_back_when_original_a
             'automaticImageSelection': automatic_image_selection,
         }).status_code == 200
 
-        done = frames(client.post(root + f'/assistant/tasks/{tid}/confirm-plan', json={'planRevision': task['planRevision']}))
+        path = root + f'/assistant/tasks/{tid}/confirm-plan'
+        body = {'planRevision': task['planRevision']}
+        done = frames(client.post(path, json=body))
         assert done[-1]['error'] is None
         assert done[-1]['conversation']['tasks'][0]['stage'] == 'completed'
-        assert seen_runs[-1] == (
-            new_agent['id'],
-            {'agent': new_agent['id'], 'video': video_cfg['id'], 'image': image_cfg['id']},
-            automatic_image_selection,
-        )
+        expected = {'agent': new_agent['id'], 'video': video_cfg['id'], 'image': image_cfg['id']}
+        assert seen_runs[-1] == (new_agent['id'], expected, automatic_image_selection)
+        assert done[-1]['conversation']['modelSelections'] == expected
+        assert done[-1]['conversation']['automaticImageSelection'] is automatic_image_selection
+        replay = frames(client.post(path, json=body))
+        assert replay[-1]['conversation']['modelSelections'] == expected
+        assert replay[-1]['conversation']['automaticImageSelection'] is automatic_image_selection
+        assert len(seen_runs) == 2
 
 
 @pytest.mark.parametrize('segment', ['continuation', 'execution'])
 @pytest.mark.parametrize('runtime', ['codex', 'default'])
-def test_harness_task_segment_uses_requesting_clients_image_selection(configured_agent, monkeypatch, segment, runtime):
+@pytest.mark.parametrize('same_client', [True, False])
+def test_task_segment_uses_requesting_clients_image_selection(configured_agent, monkeypatch, segment, runtime, same_client):
     seen = []
 
     async def stream(runtimes, run):
@@ -1980,6 +2053,8 @@ def test_harness_task_segment_uses_requesting_clients_image_selection(configured
         assert client.put(root + '/assistant/draft', json=draft).status_code == 200
         assert client.get(root + '/assistant', headers={'X-OpenDirector-Client-Partition': ''}).json()['modelSelections'] == {}
 
+        if not same_client:
+            client.headers['X-OpenDirector-Client-Partition'] = 'other-browser'
         if segment == 'continuation':
             answered = submit_answer(client, root, planned['decisions'][0], 'duration', 'options', selectedOptionIds=['8s'])
             response = client.post(root + f"/assistant/continuations/{answered['continuationId']}")
@@ -1990,7 +2065,7 @@ def test_harness_task_segment_uses_requesting_clients_image_selection(configured
         assert response.status_code == 200, response.text
         completed = frames(response)[-1]
         assert completed['error'] is None
-        if runtime == 'codex':
+        if same_client:
             assert seen == [(selected, False)]
             assert completed['conversation']['modelSelections']['image'] == selected
             assert completed['conversation']['automaticImageSelection'] is False
@@ -2039,6 +2114,7 @@ def test_answers_and_segments_reject_other_conversations_and_preview_windows(fak
 @pytest.mark.parametrize('segment', ['continuation', 'execution'])
 def test_codex_default_model_allows_retry_after_launch_failure(configured_agent, monkeypatch, segment):
     attempts = []
+    retry_started, release = threading.Event(), threading.Event()
 
     async def choices(runtime):
         assert runtime == 'codex'
@@ -2054,6 +2130,8 @@ def test_codex_default_model_allows_retry_after_launch_failure(configured_agent,
             if len(attempts) == 1:
                 raise FileNotFoundError('Codex failed to start')
             await run.on_dispatched()
+            retry_started.set()
+            assert await asyncio.to_thread(release.wait, 5)
         if run.task_stage == 'executing':
             step = run.current_plan['steps'][0]
             result = await gateway.call(f"cli:{step['operationId']}", 'complete_step', {
@@ -2082,7 +2160,8 @@ def test_codex_default_model_allows_retry_after_launch_failure(configured_agent,
             path = root + f"/assistant/tasks/{task['taskId']}/confirm-plan"
             body = {'planRevision': task['planRevision']}
 
-        failure = frames(client.post(path, json=body, headers={'Accept-Language': 'en-US'}))[-1]
+        initial = frames(client.post(path, json=body, headers={'Accept-Language': 'en-US'}))
+        failure = initial[-1]
         assert failure['error']
         failed = failure['conversation']['tasks'][0]
         code = 'continuation_resume_failed' if segment == 'continuation' else 'plan_execution_start_failed'
@@ -2090,7 +2169,16 @@ def test_codex_default_model_allows_retry_after_launch_failure(configured_agent,
         zh = client.get(root + '/assistant', headers={'Accept-Language': 'zh-CN'}).json()['tasks'][0]
         assert zh['errorCode'] == code and '重试' in zh['error']
         assert len(attempts) == 1
-        retry = client.post(path, json=body)
+        events = root + f"/assistant/turns/{initial[0]['turnId']}/events?after=1"
+        with ThreadPoolExecutor() as pool:
+            pending = pool.submit(client.post, path, json=body)
+            try:
+                assert retry_started.wait(5)
+                assert client.get(events + f"&chainId={initial[0]['chainId']}").status_code == 404
+                assert client.get(events).status_code == 404
+            finally:
+                release.set()
+            retry = pending.result(timeout=10)
         assert retry.status_code == 200, retry.text
         end = frames(retry)[-1]
         assert end['error'] is None
@@ -2280,7 +2368,7 @@ def test_unknown_continuation_dispatch_is_never_resubmitted(fake_default_agent, 
     with TestClient(create_app(fake_default_agent), headers=headers) as client:
         rejected = client.post(root + f'/assistant/continuations/{continuation_id}', headers={'Accept-Language': 'en-US'})
         assert rejected.status_code == 409 and rejected.json()['code'] == 'continuation_status_unknown'
-        assert rejected.json()['detail'] == 'Verify the status of the previous operation before running a revised plan.'
+        assert rejected.json()['detail'] == 'The last result is unconfirmed. Check it before running the adjusted plan.'
         assert read_decision(client, root, asked['decisions'][0]['requestId'])['status'] == 'status_unknown'
 
 
@@ -2344,7 +2432,7 @@ def test_reads_during_launch_and_concurrent_replays_preserve_one_segment(tmp_pat
     async def observe_follow(self, *args, **kwargs):
         nonlocal follow_count
         follow_count += 1
-        if follow_count == 2:
+        if follow_count == 3:
             replay_attached.set()
         async for event in follow(self, *args, **kwargs):
             yield event
@@ -2413,6 +2501,8 @@ def test_reads_during_launch_and_concurrent_replays_preserve_one_segment(tmp_pat
                 assert current['activeTurnId'] == str(segment_id)
                 assert current['tasks'][0]['stage'] == stage
                 replay = pool.submit(client.post, url, json=body)
+                viewer = pool.submit(client.get, root + f'/assistant/turns/{segment_id}/events',
+                                     headers={'X-OpenDirector-Client-Partition': str(uuid4())})
                 assert replay_attached.wait(5)
                 assert segment_runs == [segment_id]
                 other_task = client.post(root + f'/assistant/tasks/{uuid4()}/confirm-plan', json={'planRevision': 1})
@@ -2425,6 +2515,13 @@ def test_reads_during_launch_and_concurrent_replays_preserve_one_segment(tmp_pat
             replay_events = frames(replay.result(timeout=10))
         assert read_threads and loop_thread not in read_threads
         assert first_events == replay_events
+        observed = frames(viewer.result(timeout=10))
+        assert [event['type'] for event in observed] == [event['type'] for event in first_events]
+        for event in observed:
+            if event.get('conversation'):
+                assert event['conversation']['draft'] == ''
+                assert event['conversation']['thinking'] == 'auto'
+        assert observed[-1]['conversation']['messages'] == first_events[-1]['conversation']['messages']
         assert first_events[-1]['error'] is None
         assert first_events[-1]['conversation']['draft'] == 'Keep this draft'
         completed = frames(client.post(url, json=body))
@@ -2683,19 +2780,51 @@ async def note_stream(runtimes, run, *, partial=False):
 
 
 @pytest.mark.parametrize('action', ['confirm-plan', 'adjust-plan'])
-@pytest.mark.parametrize('reason', ['deleted', 'messages', 'turns'])
+@pytest.mark.parametrize('reason', ['deleted', 'renamed', 'auto-renamed', 'messages', 'turns'])
 def test_stale_plan_rejects_mutations(configured_agent, monkeypatch, reason, action):
     def timeout(*args, **kwargs):
         raise Timeout('publication.lock')
+
+    async def auto_followup(runtimes, run):
+        gateway = ToolGateway(runtimes.business, run)
+        plan = {'summary': 'Storyboard', 'steps': ['Write notes', 'Review']}
+        try:
+            saved = await gateway.call('plan', 'update_plan', plan)
+            assert saved.error is None, saved.error
+            task = saved.value['task']
+            if run.task_stage == 'running':
+                operation = task['plan']['steps'][0]['operationId']
+                written = await gateway.call(f'cli:{operation}', 'execute_command', {
+                    'type': 'asset.writeText', 'payload': {'name': 'notes.md', 'text': 'Storyboard'},
+                })
+                assert written.error is None
+                yield await ask_event(gateway, 'ask', plan=plan)
+            else:
+                yield {'type': 'task', 'task': task}
+        finally:
+            await gateway.close()
 
     monkeypatch.setattr(agent.AgentRuntimes, 'stream', note_stream)
     with TestClient(create_app(configured_agent), headers=session_headers()) as client:
         pid, root = open_project(client, 'Stale plan')
         api = root + '/assistant'
-        if reason == 'deleted':
+        if reason in {'deleted', 'renamed', 'auto-renamed'}:
             asset = write_script(client, pid, root)
-            task, = ask_turn(client, root, 'Plan', assets=[asset])['tasks']
-            delete_script(client, pid, root, asset)
+            if reason == 'auto-renamed':
+                monkeypatch.setattr(agent.AgentRuntimes, 'stream', auto_followup)
+                asked = ask_turn(client, root, 'Plan', mode='auto', assets=[asset])
+                saved = submit_answer(client, root, asked['decisions'][0], 'duration', 'custom', customText='12s')
+                result = client.post(api + f"/continuations/{saved['continuationId']}")
+                task, = frames(result)[-1]['conversation']['tasks']
+                assert task['stage'] == 'waiting_confirmation'
+                assert task['acceptedReceipts'] == asked['tasks'][0]['acceptedReceipts']
+                assert task['plan']['steps'][0]['status'] == 'completed'
+            else:
+                task, = ask_turn(client, root, 'Plan', assets=[asset])['tasks']
+            if reason == 'deleted':
+                delete_script(client, pid, root, asset)
+            else:
+                rename_script(client, pid, root, asset)
         else:
             with monkeypatch.context() as patch:
                 patch.setattr(DecisionStore, 'finalize_segment', timeout)
@@ -2708,9 +2837,10 @@ def test_stale_plan_rejects_mutations(configured_agent, monkeypatch, reason, act
                 'expectedRevision': current['revision'],
             })
             assert frames(revised)[-1]['error'] is None
-        result = client.post(api + f"/tasks/{task['taskId']}/{action}", json={'planRevision': 1})
+        before = client.get(root).json()['assets']
+        result = client.post(api + f"/tasks/{task['taskId']}/{action}", json={'planRevision': task['planRevision']})
         assert result.status_code == 409 and result.json()['code'] == 'plan_revision_stale'
-        assert not client.get(root).json()['assets']
+        assert client.get(root).json()['assets'] == before
 
 
 def test_completed_plan_replays_after_reference_deletion(configured_agent, monkeypatch):

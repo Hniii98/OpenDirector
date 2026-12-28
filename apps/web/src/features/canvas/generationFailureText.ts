@@ -1,5 +1,5 @@
 /** Localize persisted generation failures from their stable category and text. */
-import type { GenerationFailure } from "../../contracts/generated.ts";
+import type { GenerationFailure, Job } from "../../contracts/generated.ts";
 import type { Translate } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/types.ts";
 import { defaultTranslate } from "../assistant/assistantTranslate.ts";
@@ -39,12 +39,15 @@ const BY_MESSAGE: Record<string, MessageKey> = {
   "供应商任务已过期。": "errors.generationFailure.expired",
   "供应商未找到该任务。": "errors.generationFailure.notFoundTask",
   "生成接口或模型不存在。": "errors.generationFailure.notFoundEndpoint",
+  "下载生成结果时，等待超过允许时长。": "generation.videoIssue.downloadTimeout",
   "生成结果下载失败。": "errors.generationFailure.download",
   "生成结果地址解析为非公网地址，下载已停止。": "errors.generationFailure.downloadAddress",
   "生成结果地址无效或指向非公网地址，下载已停止。": "errors.generationFailure.downloadAddress",
   "生成服务任务已失败。": "errors.generationFailure.failed",
   "生成请求的提交结果不明。": "errors.generationFailure.submissionUnknown",
   "生成服务连接超时或中断。": "errors.generationFailure.temporary",
+  "等待超过允许时长，本地已停止查询；已提交的云端任务未自动取消，请恢复原任务继续查询，或取消云端任务。":
+    "generation.videoIssue.timeout",
   "生成服务返回了无法识别或不完整的结果。":
     "errors.generationFailure.protocol",
   "字幕文件需使用 UTF-8 编码。":
@@ -132,6 +135,14 @@ export function generatedVideoLimitFailure(failure?: GenerationFailure | null) {
   };
 }
 
+function downloadReason(failure: GenerationFailure): MessageKey | undefined {
+  const exact = BY_MESSAGE[failure.message];
+  if (exact === "errors.generationFailure.downloadAddress" ||
+      exact === "errors.generationFailure.higgsfieldAccount") return exact;
+  if (failure.category === "authentication" || failure.category === "permission")
+    return BY_CATEGORY[failure.category];
+}
+
 export function generationFailureMessage(
   failure: GenerationFailure,
   t: Translate = defaultTranslate,
@@ -165,6 +176,8 @@ export function generationFailureMessage(
     return t("models.harness.dispatchReverify");
   if (failure.providerCode === "harness_catalog_timeout")
     return t("models.harness.catalogTimeout");
+  const access = failure.stage === "download" && downloadReason(failure);
+  if (access) return t(access);
   const exact = BY_MESSAGE[failure.message];
   if (exact) return t(exact);
   if (failure.stage === "download")
@@ -182,4 +195,82 @@ export function generationFailureMessage(
   return t(
     BY_CATEGORY[failure.category] ?? "errors.generationFailure.provider",
   );
+}
+
+export interface VideoGenerationIssue {
+  kind: "failed" | "download" | "waiting" | "unknown" | "interrupted";
+  title: string;
+  detail: string;
+}
+
+const VIDEO_HINT: Partial<Record<GenerationFailure["category"], MessageKey>> = {
+  input: "generation.videoIssue.checkInput",
+  reference: "generation.videoIssue.checkReferences",
+  quota: "generation.videoIssue.checkQuota",
+  provider: "generation.videoIssue.checkProvider",
+  protocol: "generation.videoIssue.checkProvider",
+  temporary: "generation.videoIssue.checkProvider",
+  local: "generation.videoIssue.checkProvider",
+};
+
+export function videoGenerationIssue(
+  job: Job,
+  t: Translate = defaultTranslate,
+): VideoGenerationIssue | undefined {
+  if (job.inputSnapshot.spec.kind !== "video" ||
+      (job.status !== "failed" && job.status !== "interrupted")) return;
+  const error = job.errorDetails;
+  const stage = error?.stage ?? job.phase;
+  if (error?.category === "submission_unknown" ||
+      (job.recovery === "review" && stage === "submit" && !job.externalTaskId && !error)) {
+    return {
+      kind: "unknown",
+      title: t("generation.videoIssue.unknown"),
+      detail: t("generation.videoIssue.checkSubmission"),
+    };
+  }
+  if (stage === "download" || job.recovery === "download" ||
+      (job.runningHubSucceededAt && stage === "poll" && !error?.providerStatus)) {
+    return {
+      kind: "download",
+      title: t(error && BY_MESSAGE[error.message] === "generation.videoIssue.downloadTimeout"
+        ? "generation.videoIssue.downloadTimeout" : "generation.videoIssue.download"),
+      detail: error && generatedVideoLimitFailure(error)
+        ? generationFailureMessage(error, t)
+        : t((error && downloadReason(error)) ?? "generation.videoIssue.checkDownload"),
+    };
+  }
+  if (stage === "save" || stage === "adopt" || job.recovery === "local") {
+    return {
+      kind: "interrupted",
+      title: t("generation.videoIssue.save"),
+      detail: t("generation.videoIssue.checkStorage"),
+    };
+  }
+  if (!error?.providerStatus && job.recovery !== "retry" &&
+      (job.recovery === "remote" || (stage === "poll" && !!job.externalTaskId))) {
+    const timedOut = error && (error.httpStatus === 504 ||
+      BY_MESSAGE[error.message] === "generation.videoIssue.timeout");
+    return {
+      kind: "waiting",
+      title: t(timedOut ? "generation.videoIssue.timeout" : "generation.videoIssue.waiting"),
+      detail: error && (error.category === "authentication" || error.category === "permission")
+        ? generationFailureMessage(error, t)
+        : t("generation.videoIssue.checkOriginal"),
+    };
+  }
+  if (job.status === "interrupted" && job.recovery !== "retry" && !error?.providerStatus) {
+    return {
+      kind: "interrupted",
+      title: t("generation.videoIssue.interrupted"),
+      detail: t("generation.videoIssue.checkService"),
+    };
+  }
+  const reason = error ? generationFailureMessage(error, t) : t("errors.generationFailure.provider");
+  const hint = VIDEO_HINT[error?.category ?? "provider"];
+  return {
+    kind: "failed",
+    title: t("generation.videoIssue.failed"),
+    detail: hint ? t(hint, { reason }) : reason,
+  };
 }

@@ -1,7 +1,10 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import "./styles/base.css";
 import { useT } from "./i18n/I18nProvider";
 
+import type { HomeEntry } from "./features/home/Home";
+
+const Home = lazy(() => import("./features/home/Home"));
 const CanvasWorkspace = lazy(() => import("./features/canvas/CanvasWorkspace"));
 
 function LoadingScreen() {
@@ -13,10 +16,11 @@ function LoadingScreen() {
   );
 }
 
-export default function App() {
+export default function App({ home = false }: { home?: boolean }) {
+  const [entry, setEntry] = useState<HomeEntry>();
   return (
     <Suspense fallback={<LoadingScreen />}>
-      <CanvasWorkspace />
+      {home && !entry ? <Home onEnter={setEntry} /> : <CanvasWorkspace entry={entry} />}
     </Suspense>
   );
 }

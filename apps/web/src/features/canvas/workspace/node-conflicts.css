@@ -38,15 +38,26 @@
 .cw-conflicts label:has(:checked) { background: #243e42; border-color: #75daca; }
 .cw-conflicts input { margin-right: 7px; accent-color: #75daca; }
 .cw-conflicts span { display: block; margin-top: 6px; overflow-wrap: anywhere; max-height: 8em; overflow: auto; }
+.cw-conflict-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
 .cw-conflicts button {
   display: block;
   border: none;
   border-radius: 8px;
   background: #a3efde;
   color: #172c26;
-  margin: 4px 0 0 auto;
+  margin: 4px 0 0;
   padding: 9px 16px;
   font-weight: 600;
   cursor: pointer;
 }
 .cw-conflicts button:disabled { opacity: .45; cursor: default; }
+.cw-conflict-actions .cw-backup-discard {
+  background: transparent;
+  color: #f3a3a3;
+  border: 1px solid #f3a3a355;
+}
+.cw-conflict-actions .cw-backup-discard:hover { background: #f3a3a31a; }
+.cw-conflict-actions button:focus-visible {
+  outline: 2px solid #75daca;
+  outline-offset: 2px;
+}

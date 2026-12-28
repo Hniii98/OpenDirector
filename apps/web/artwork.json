@@ -8,5 +8,9 @@
   "src/assets/welcome/canvas-en-US.webp": "47176ee44c0819d77fb8b6fc4363881e3e3cc59d533833f05d9bea66e17c80b3",
   "src/assets/welcome/canvas-zh-CN.webp": "78acfee5f68b63ee2a4bff002fe2de9820b073d8285ea79e8b92a3433ab5cbf9",
   "src/assets/harness-logos/jiuwenswarm.svg": "2fe205389ee2410bf3971f4b5baec73b4a29dbf8e7120fe994359b2dc329203b",
-  "src/assets/harness-logos/pi.svg": "40f49d5c2a53c1cc498463d5bba00d87ba5aa393f680c61d71f533bc32327e9e"
+  "src/assets/harness-logos/pi.svg": "40f49d5c2a53c1cc498463d5bba00d87ba5aa393f680c61d71f533bc32327e9e",
+  "src/features/home/coast.webp": "a956d3a947eedfaa3801d1ee7fec61ca3476522c25d4b7c40037d6c4784690b4",
+  "src/features/home/coffee.webp": "8732dd94c8d8c8d93d3380e5f0ab2a81ac3306cff62dae738e165725d985d368",
+  "src/features/home/story.webp": "93adaaf7ca8a0f008b57b455bc9341a1ec69a9e7282064b716b807cabe16ce41",
+  "src/features/home/travel.webp": "48b1ab0ca489adc3f8fede46bebdbe3882fd1fd606ecdd071c28622a8750437b"
 }

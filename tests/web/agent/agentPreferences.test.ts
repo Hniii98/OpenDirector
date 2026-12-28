@@ -15,6 +15,7 @@ import {
   type Conversation,
   chatRuntimeInventory,
   chatRuntimeStatus,
+  streamPlanConfirmation,
   type RuntimeInfo,
 } from "../../../apps/web/src/backend/chat.ts";
 import {
@@ -40,7 +41,7 @@ import { doubleShiftDetector } from "../../../apps/web/src/features/assistant/do
 import { getEditingState } from "../../../apps/web/src/backend/editSession.ts";
 import { creationClient } from "../../../apps/web/src/backend/creationClient.ts";
 import type { ProjectSnapshot } from "../../../apps/web/src/contracts/generated.ts";
-import { request } from "../../../apps/web/src/backend/api.ts";
+import { request, rotateSession } from "../../../apps/web/src/backend/api.ts";
 import {
   openBackendProject,
   openBackendProjectCanvas,
@@ -878,6 +879,24 @@ import {
       f.calls.some((call) => call.method === "PUT" && call.value.projectId === id),
       false,
     );
+  });
+
+  test("an expired confirmation cannot demote a replacement editing session", async (t) => {
+    const f = fixture(t), id = crypto.randomUUID();
+    await openBackendProject(id, "A");
+    f.intercept(async (path) => {
+      if (!path.endsWith("/confirm-plan")) return;
+      return new Response(new ReadableStream({
+        async pull(controller) {
+          await rotateSession();
+          controller.enqueue(new Uint8Array(await expired().arrayBuffer()));
+          controller.close();
+        },
+      }, { highWaterMark: 0 }), { status: 409 });
+    });
+    await assert.rejects(streamPlanConfirmation(id, "task", 1, new AbortController().signal, () => {}),
+      { code: "session_expired" });
+    assert.equal(getEditingState(id)?.mode, "edit");
   });
 
   test("rejected writes cannot renew a lost browser editing session", async (t) => {

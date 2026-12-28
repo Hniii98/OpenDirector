@@ -13,7 +13,7 @@ For a desktop app, check the OS and native hardware architecture.
 | Platform | Check | Installation method |
 | --- | --- | --- |
 | macOS | Check `sw_vers` and `uname -m`. If the shell reports `x86_64`, check `sysctl -n hw.optional.arm64` (`1` means Apple silicon under Rosetta) or About This Mac for the native chip. | Apple silicon: `OpenDirector-<tag>-mac-arm64-adhoc.dmg` |
-| Native Windows | In PowerShell use `Get-CimInstance Win32_OperatingSystem` for the OS version and bitness and `Get-CimInstance Win32_Processor` for native `Architecture` (`9` is x64, `12` is ARM64). | 64-bit Windows on x64: `OpenDirector-<tag>-win-x64-unsigned.exe` |
+| Native Windows | In PowerShell use `Get-CimInstance Win32_OperatingSystem` for the OS version and bitness and `Get-CimInstance Win32_Processor` for native `Architecture` (`9` is x64, `12` is ARM64). | 64-bit Windows on x64 (`9`): `OpenDirector-<tag>-win-x64-unsigned.exe`; Windows on ARM64 (`12`): `OpenDirector-<tag>-win-arm64-unsigned.exe` |
 | Linux or WSL | Use `uname -sm` and check `/proc/sys/kernel/osrelease` for Microsoft or WSL. For an explicitly requested Windows host installation from WSL, check the host from native PowerShell. | No desktop installer is currently published. Offer the Python service if suitable. |
 
 ## Python CLI or server

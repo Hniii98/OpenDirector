@@ -275,6 +275,9 @@ class CreationTimelinePackages:
     def receipt(self, project_id, operation_id):
         return self.imports.receipt(project_id, operation_id)
 
+    def sweep(self, project_id=None, *, ttl_days=None, now=None):
+        return self.imports.sweep(project_id, ttl_days=ttl_days, now=now)
+
     @staticmethod
     def _execution_import_request(request):
         return TimelinePackageImportRequest(

@@ -1,17 +1,44 @@
 # 本地 H3 运行时
 
-Windows 新部署的 MiniMax H3 Lite、MOSS-Image-SFT 与 MiniMax-H3-Image 共享官方 ComfyUI 0.49.0 NVIDIA 便携包。包内含 Python 3.13 和 PyTorch 2.14.1+cu130，无需系统 Git、Python 或 pip。
+Windows 上的 MiniMax H3 Lite 与三个图片模型按宿主机架构共享官方 ComfyUI 0.49.0 NVIDIA 便携包：
+x64 使用 `ComfyUI_windows_portable_nvidia.7z`（内含 Python 3.13 和 PyTorch 2.14.1+cu130），
+ARM64 使用 `ComfyUI_windows_portable_nvidia_arm64.7z`（内含 Python 3.14 和 PyTorch 2.16.0.dev20261026+cu134），
+桌面应用均无需系统 Git、Python 或 pip。
 
-引擎目录按版本和便携包摘要区分。跨进程文件锁保护安装和校验，下载模型权重时释放锁。各模型保留独立的进程、端口、输入输出、用户配置和日志。已有独立运行时继续使用原目录。
+共享引擎位于本地推理根目录下的 `engines/comfyui-nvidia-{version}-{sha}`，
+其中 `sha` 为便携包 SHA-256 摘要的前 12 位。跨进程文件锁
+`engines/.comfyui-portable-{version}.lock` 保护安装和校验，下载权重前释放。
+x64 既有独立运行时继续使用原目录；Windows ARM64 保留既有独立 x64 目录文件不动，
+统一选用架构对应的共享引擎并复用可用权重。
+
+每个配方都有独立的进程、端口、`state.json`、`runtime.json`、输入输出、用户配置和日志。
+
+| 模型 | 配方 ID | 默认端口 | 默认目录 |
+| --- | --- | ---: | --- |
+| MiniMax H3 Lite | `comfyui-h3-lite` | 18188 | `local-h3` |
+| MOSS-Image-SFT | `moss-image-sft-comfyui` | 18288 | `local-moss-sft` |
+| MiniMax-H3-Image | `comfyui-h3-image` | 18388 | `local-minimax-image` |
+| Qwen-Image-2.1-Turbo | `comfyui-qwen-image-21-turbo` | 18488 | `local-qwen-image-21-turbo` |
 
 [#856](https://github.com/ThinkFlowLab/OpenDirector/issues/856) · [#933](https://github.com/ThinkFlowLab/OpenDirector/issues/933) · [#714](https://github.com/ThinkFlowLab/OpenDirector/issues/714)
+
+## 接入 ComfyUI 模型
+
+在 `packages/core/src/opendirector/local_comfyui/models/` 中定义配方 ID、模型 ID、
+权重版本、工作流和采样参数。H3 Lite 的视频工作流单独放在 `h3_workflow.py`。
+图片模型在 `image_runtime.py` 中组装配方、安装器与管理器。
+`image_base.py` 里的图片公共类只依赖共享服务。
+
+在 `application/providers/local_engines.py` 中接入部署管理，在
+`integrations/comfyui.py` 中处理生成请求和结果转换。为新模型分配独立的状态目录
+和端口。运行 `lint-imports` 检查共享服务是否引入了对模型实现的依赖。
 
 ## 安装内容
 
 | 组件 | 来源 | 大小 |
 | --- | --- | --- |
-| ComfyUI NVIDIA 便携包 | GitHub Releases 或 gh-proxy.com | 下载约 2.06 GB，解压后约 4.6 GB |
-| 本地 C++ 运行库 | PyPI 上固定的 `msvc-runtime 14.51.36231`，校验大小和 SHA-256，仅提取三个 DLL 到内嵌 Python 目录 | 下载约 2 MB |
+| ComfyUI NVIDIA 便携包 | GitHub Releases 或 gh-proxy.com | 下载约 2.06 GB、解压约 4.6 GB（x64），或下载约 1.90 GB、解压约 4.1 GB（ARM64） |
+| 本地 C++ 运行库 | PyPI 上固定的 `msvc-runtime 14.51.36231`（x64 用 `cp313-win_amd64`，ARM64 用 `cp314-win_arm64`），校验大小和 SHA-256，x64 提取三个 DLL 到内嵌 Python 目录，ARM64 额外提取 PyTorch 所需的 OpenMP 运行库 `vcomp140.dll` | 下载约 2 MB（x64）或约 3.6 MB（ARM64） |
 | 扩散模型 `minimax_h3_fl2va_pruned_w6a8` | ModelScope `Comfy-Org/minimax-H3` | 15.98 GB |
 | 文本编码器 `qwen3vl_32b_minimax_h3_nvfp4_awq` | ModelScope | 15.69 GB |
 | 视频 VAE `minimax_h3_video_vae_int8_convrot` | ModelScope | 2.81 GB |
@@ -30,100 +57,98 @@ ModelScope 的真实 Range 下载速度，选择更快的可用来源。传输�
 下一个来源继续使用同一个 `.part` 文件。ModelScope 提供校验值相同的
 `Comfy-Org/MOSS-Image` 权重和归档的 lvladikov LoRA 文件。
 
-## 推理框架
+## 推理引擎
 
-**本地模型 → 推理引擎**页把每个推理框架独立于模型权重管理。本机支持的
-框架可以不部署模型就直接下载或删除。删除只移除运行时目录，模型权重、模型
-记录和私有数据都会保留。模型正在使用该框架、正在部署或有任务运行时禁止删除
-框架，运行时下载期间也不能并发删除。
+**本地模型 → 推理引擎** 页可以单独管理运行环境。部署时会复用已就绪的引擎，
+缺少时自动下载。删除引擎会保留模型记录、权重和私有数据。删除前需先停止使用该引擎的
+所有模型，等待部署、生成任务和下载结束。
 
-部署模型时会先检查对应的推理框架：已就绪就直接复用，不会重新下载；
-缺少或已删除的框架会在下载模型权重前自动下载。`GET /api/local-models` 返回
-`frameworks`，下载和删除动作分别是
-`POST /api/local-models/frameworks/{id}/install` 和
-`POST /api/local-models/frameworks/{id}/remove`。
+通过 `GET /api/local-models/frameworks` 查询引擎，或使用
+`GET /api/local-models?library=true` 同时获取模型库、部署和引擎列表。
+下载与删除分别调用 `POST /api/local-models/frameworks/{id}/install` 和
+`POST /api/local-models/frameworks/{id}/remove`。Windows ComfyUI 的引擎 ID 为
+`comfyui-cuda`。
 
-## 环境要求
+## H3 Lite 环境要求
 
-- Windows x64 + NVIDIA 显卡。8 GB 显存可通过 ComfyUI 动态加载运行轻量档，
-  16 GB 以上更宽裕。
-- 仅安装文生视频/图生视频/首尾帧需约 46.5 GiB 可用磁盘（去重后 34.5 GiB
-  权重 + 12 GiB 环境预留）；四项能力全选约需 63.2 GiB（去重后 51.2 GiB 权重）。
-- 支持 CUDA 13 的 NVIDIA 驱动。CUDA 运行库随 PyTorch wheel 提供，不需要安装
-  CUDA Toolkit。
-- 首次安装需要访问 ModelScope、PyPI 以及 GitHub Releases 或其代理；之后生成完全本地。
+- Windows x64 或 Windows ARM64 和 NVIDIA 显卡。硬件检查要求至少 8 GiB 显存、30 GiB 内存和
+  580 或更高版本的 NVIDIA 驱动，推荐 16 GiB 显存与 64 GiB 内存。
+  CUDA 运行库随 PyTorch 提供。
+- 全新安装 `t2v`、`i2v` 和 `flf2v` 需约 46.5 GiB 可用空间（权重 34.5 GiB，
+  环境预留 12 GiB）。四项能力全选约需 63.2 GiB，其中权重占 51.2 GiB。
+- 首次下载需要访问 ModelScope、PyPI 以及 GitHub Releases 或已配置的代理。
+  之后生成完全在本地进行。
 
 ## 安装与运行
 
-界面路径：**设置 → 模型 → 本地 H3 运行时**，勾选许可、安装、启动，然后点
-**使用本地模型**。该操作会创建一条 `video` 模型连接：`protocol: comfyui`、
-`modelId: minimax-h3-lite`、`connectionType: self_hosted`、`authMode: none`。
+1. 进入**设置 → 模型接入 → 本地模型 → 模型库**，找到 **MiniMax H3 Lite**，
+   点击**部署模型**。
+2. 选择所需能力，检查磁盘空间并阅读许可。同意后勾选许可框，点击**下载所选能力**。
+3. 安装完成后，在模型卡片点击**启动模型**。在视频节点选择 MiniMax H3 Lite
+   即可生成视频。用完后点击**停止模型**。API 关闭时也会停止托管服务。
 
-命令行：
+部署完成后自动注册本地视频连接，其中 `protocol` 为 `comfyui`，
+`modelId` 为 `minimax-h3-lite`，`connectionType` 为 `self_hosted`，
+`authMode` 为 `none`。服务停止时，模型选择器会禁用该连接。
 
-```powershell
-python -m opendirector.local_h3.cli status
-python -m opendirector.local_h3.cli install --accept-license
-python -m opendirector.local_h3.cli start
-python -m opendirector.local_h3.cli generate --prompt "雪地里的狐狸" --seconds 5 --out fox.mp4
+### 配方接口
+
+H3 专属命令行和 HTTP 路由已移除。请使用 OpenDirector API，以下路径均以
+`/api/local-models/recipes/comfyui-h3-lite` 为前缀。请求需携带
+`X-OpenDirector-Request: 1` 请求头，请求体使用 JSON。
+
+| 方法与前缀后的路径 | 用途 |
+| --- | --- |
+| `GET /setup` | 查询 `catalog` 和 `status`，其中 `status.install` 提供安装进度。 |
+| `GET /hardware?capabilities=t2v,r2v` | 检查硬件并返回按字节计的分盘 `space` 计划。省略参数时按 `t2v`、`i2v` 和 `flf2v` 计算。显式传入 `capabilities=` 时新增下载为零，仍显示已装能力占用。 |
+| `POST /pick-folder` | 在 API 所在机器打开 Windows 原生文件夹选择窗口。 |
+| `PUT /root` | 传入绝对路径 `path` 和布尔值 `move`，更改 H3 目录。 |
+| `POST /actions` | 部署、启动、重启、停止或移除该模型。 |
+| 直接向前缀发送 `GET` | 读取当前 `deployment`，包括部署 ID 和状态。 |
+
+接受许可后，向 `POST /actions` 发送以下请求体可安装文生视频和全能参考能力。
+
+```json
+{"action":"deploy","acceptLicense":true,"capabilities":["t2v","r2v"]}
 ```
 
-界面使用的接口：
+部署在后台进行。等到 `deployment.installed` 为 `true` 并确认没有错误后再启动。
+后续操作使用返回的部署 ID。H3 Lite 的启动请求体如下。
 
-- `GET /api/local-h3/status`
-- `GET /api/local-h3/hardware?capabilities=t2v,r2v` 返回硬件检查与按字节计的分盘
-  `space` 计划；显式传入空 `capabilities=` 时计划各项为 0，省略参数时保留默认帧能力语义
-- `GET /api/local-models/recipes/moss-image-sft-comfyui/space?accelerated=true` 为 MOSS
-  返回同样结构的 `space` 计划（运行包 `ready`/`partial`/`missing`、逐盘新增下载、长期占用、
-  安装峰值、已缓存字节与缺口、汇总、`ok` 和已验证产物），由安装准入共用的权重、运行包缓存
-  与分盘检查计算
-- `POST /api/local-h3/install` `{acceptLicense, reference}`
-- `POST /api/local-h3/start`、`POST /api/local-h3/stop`
-- `POST /api/local-h3/connection`
+```json
+{"action":"start","deploymentId":"comfyui-h3-lite"}
+```
 
-服务只监听 `127.0.0.1:18188`（可用 `OPENDIRECTOR_LOCAL_H3_PORT` 修改），按需启动，
-API 关闭时一并停止。
+停止与重启分别使用 `stop`、`restart` 和同一个部署 ID。如需单独卸载全能参考，
+发送 `{"action":"remove","deploymentId":"comfyui-h3-lite","capabilities":["r2v"]}`。
+图片模型通过 `GET /api/local-models/recipes/{recipe_id}/space` 查询空间计划。
+MOSS 支持用 `?accelerated=true` 将加速适配器计入计划。
 
-ComfyUI API 只绑定回环地址，并要求每次启动生成的令牌头（`X-OpenDirector-Token`，写入 `runtime.json`，由托管客户端自动携带）；缺少令牌的请求返回 401。健康检查端点保持可读，便于就绪探测。
+托管的 ComfyUI 服务只监听回环地址。客户端调用受保护的接口时会自动携带每次启动时
+写入 `runtime.json` 的 `X-OpenDirector-Token`。当 `runtime.json` 由共享该目录的
+另一部署持有时，启动认证令牌写入当前引擎目录下的 `.runtime-<hash>.json` 记录文件。
+健康检查无需该令牌。
 
 ## 设置界面与能力
 
-**设置 → 模型接入** 有两页：**接口服务** 与 **本地模型**。本地模型页展示 MiniMax H3
-（轻量版）的安装/运行状态，以及部署模型、停止模型、查看详情、移除操作。点部署会
-打开能力选择弹窗：
+在模型卡片点击**查看详情**即可调整已安装的能力。
 
 - **文生视频**、**图生视频**、**首尾帧** 共用 `fl2va` 扩散模型与 8 步 Turbo LoRA。
 - **全能参考**（`r2v`）额外下载 `ref2va` 扩散模型与 4 步 LoRA，解锁视频节点的参考模式。
 
-弹窗内是推荐配置表（系统、显卡、显存、内存、磁盘、驱动），按本机实测结果打 ✓/✕，
-并按能力显示下载进度（数据来自 `/api/local-h3/status`）。公共权重单独列出一次，
-各能力只显示其额外增加的权重。空间计划以 GiB 分别显示所选能力的实际新增下载量、
-长期占用、安装峰值、可用缓存和分盘缺口；权重体积不等于首次总流量，新增下载只计
-所选权重中尚未通过校验的缓存部分与剩余运行包归档字节，环境预留只计入长期占用和安装
-峰值而不计入流量；Windows MOSS 部署页使用同一结构、口径和文案，覆盖冷安装、运行包
-完整或部分缓存、环境已就绪、权重缓存与分盘缺口；计算会按能力去重共享权重，扣除通过校验的完整
-权重缓存与 `.part` 已完成分块，标明运行包已就绪、部分缓存或未缓存，并在安装目录与权重缓存位于
-不同磁盘时分别计算各盘峰值与缺口。只有通过 SHA-256 校验的当前离线固定运行包完整文件和 `.part` 已完成
-分块会扣减运行包预留；旧或不完整的解压目录不算可复用缓存，修复或重装时旧目录仍在
-磁盘上，安装准入仍需为新解压预留空间。完整权重文件在抵扣前会做 SHA-256 校验，通过与失败的
-校验结果以解析后的路径、大小、修改时间和预期哈希记录在应用数据目录
-（`%LOCALAPPDATA%/OpenDirector/verified-weights.json` 或
-`~/.local/share/OpenDirector/verified-weights.json`），文件变化后自动失效。UI 硬件探测复用
-有效凭证，开始安装前则会重新对所选缓存权重做强 SHA-256 校验并刷新凭证结果。长期占用在
-替换后按新运行包估算，就绪后按实际
-环境占用统计。安装峰值只计入仍需新增的空间，不重复计算已有缓存，因此可能低于长期占用。弹窗会说明长期占用与安装峰值中包含的推理环境
-预留，在仍有缺口时禁用下载按钮，并提供「重新检查空间」入口。弹窗只负责安装能力；
-服务的启动与停止在模型卡片上完成（**一键拉起环境 / 停止模型**）。能力安装完成后
-连接会自动创建，即使服务尚未启动也会出现在列表里；此时条目置灰并提示本地服务未
-启动，在本地模型卡片点启动后即可选中。只提供首尾帧能力的模型会把单张参考图当作
-首帧。
+弹窗显示硬件检查结果和各项能力的安装进度，共享权重只计一次。空间计划按磁盘列出
+新增下载量、长期占用、安装峰值还需的空间、已缓存大小和缺口。Windows 图片模型使用相同口径。
 
-命令行等价操作：
+- 通过校验的文件和 `.part` 已完成分块可抵扣下载量。只有当前版本通过校验的归档文件和
+  可续传的分块能抵扣运行包预留。解压不完整时，仍需为重新解压预留空间。
+- 已就绪的运行时按实际占用计入长期用量，无需额外安装空间。
+  引擎与权重缓存位于不同磁盘时，安装器会分别检查可用空间。
+- H3 硬件检查可复用 `%LOCALAPPDATA%/OpenDirector/verified-weights.json`
+  或 `~/.local/share/OpenDirector/verified-weights.json` 中的权重校验记录。
+  缓存键包括解析后的路径、大小、修改时间和预期 SHA-256。开始安装前会重新校验
+  所选权重，再计算磁盘需求。
 
-```powershell
-python -m opendirector.local_h3.cli install --accept-license --capabilities t2v,i2v,flf2v
-python -m opendirector.local_h3.cli install --accept-license --capabilities t2v,r2v
-```
+若磁盘空间不足，先释放空间，再点击**重新检查空间**，满足需求后即可下载。
 
 ## 生成契约
 
@@ -132,54 +157,64 @@ python -m opendirector.local_h3.cli install --accept-license --capabilities t2v,
 `KSamplerSelect`、`RandomNoise`、`SamplerCustomAdvanced`、`VAEDecode`、
 `VAEDecodeAudio`、`CreateVideo`、`SaveVideo`。
 
-轻量档支持文生视频与首尾帧，480P/768P、4–15 秒、24 fps。参考生视频需要 `ref2va`
-扩散模型（`install --reference`），默认不下载。适配器在存在 `externalTaskId` 时
-按 `prompt_id` 续查进度，不会重复提交；ComfyUI 历史已丢失时明确报错，而不是静默重投。
+轻量档支持文生视频与首尾帧，480P/768P、4–15 秒、24 fps。部署时选择 `r2v`
+即可安装 `ref2va` 模型。界面默认勾选所有未安装的能力。任务已有 `externalTaskId`
+时，适配器按该提示 ID 续查进度。如果历史记录已丢失，会明确报错，不会重复提交。
 
-显存策略：内存低于 48 GB 时关闭 pinned memory、异步卸载和中间缓存；显存低于
-10 GB 时再关闭 DynamicVRAM，改用 ComfyUI 基于估算的低显存加载。8 GB RTX 5060 上
-DynamicVRAM 流式加载会在 H3 采样阶段崩溃，估算路径可以完成同一任务；阈值可用
-`OPENDIRECTOR_LOCAL_H3_ARGS` 覆盖。
+内存低于 48 GiB 时，进程管理器会关闭 pinned memory、异步卸载和中间缓存。
+显存低于 10 GiB 时，H3 配方还会关闭 DynamicVRAM，以避免此前在 8 GB RTX 5060
+上观察到的采样崩溃。`OPENDIRECTOR_LOCAL_H3_ARGS` 只向 H3 Lite 追加启动参数。
 
 ## 安装位置
 
 安装弹窗里可以修改托管目录。「浏览」按钮会在 API 所在机器上打开 Windows 原生文件夹
-选择窗口。更改路径时会先停止运行时，然后把安装目录（独立缓存中的权重不随目录移动）
+选择窗口。更改路径时会先停止运行时，然后把模型目录（共享引擎和独立权重缓存不随目录移动）
 迁移到所选的绝对路径，并记录到
 `%LOCALAPPDATA%\OpenDirector\local-h3-root.json`，之后启动会继续使用该位置。
-目标目录必须为空。
+请选择空目录或新目录。目标不能与其他模型的目录、共享引擎目录或权重缓存重叠，
+即使其他模型还未安装，也要避开其预留目录。请等生成任务结束后再迁移 H3。
+迁移过程中提交的新 H3 请求会被拒绝，完成后可以重新提交。跨盘迁移时，
+OpenDirector 会在复制完成并保存新路径后再移除原目录。安装目录内含 Windows
+目录联接时无法跨盘迁移。
 
 ## 卸载
 
-能力弹窗里勾选已安装的能力即可卸载。共享权重只有在没有其他已启用能力需要时才会
-删除（文生视频/图生视频/首尾帧共用 fl2va 扩散模型），最后一个使用它的能力被卸载时
-才删除；文本编码器与 VAE 等公共权重会保留，供以后重新安装使用。
+在能力弹窗里勾选已安装的能力即可卸载。其他已启用能力仍在使用的共享权重会保留。
+例如，只有卸载文生视频、图生视频、首尾帧中的最后一项能力后，才会删除 `fl2va`
+扩散模型。文本编码器与 VAE 等公共权重会保留，供以后重新安装使用。
 
 移除部署会停止该服务并清除其能力绑定，保留共享引擎。旧版独立运行时会随部署移除。删除模型权重是独立选项。
 
 ## 端口冲突
 
-默认端口是 `18188`。启动时如果该端口上已经有一个 argv 指向本机 local-h3 根目录的
-ComfyUI，会直接接管它（即使 `runtime.json` 因崩溃或应用重启丢失）。如果端口被其他
-程序占用，则自动改用下一个可用端口（18189–18218），并把已保存的模型连接地址改成
-新端口。可用 `OPENDIRECTOR_LOCAL_H3_PORT` 指定其他起始端口。手动排查占用：
-
-```powershell
-Get-NetTCPConnection -LocalPort 18188 -State Listen
-taskkill /PID <pid> /T /F
-```
+H3 Lite 优先使用 `127.0.0.1:18188`。复用共享引擎进程前会核对模型缓存和用户目录
+是否匹配当前部署。若其他程序占用了起始端口，会在之后的 30 个端口中选择空闲端口，
+并更新连接地址。可用 `OPENDIRECTOR_LOCAL_H3_PORT` 修改 H3 的起始端口。
 
 ## 验证
 
+从仓库根目录运行 H3 配方和共享引擎的 CPU 测试。这些测试用模拟环境检查 GPU 与进程行为。
+
 ```powershell
-python -m pytest -q tests/test_local_h3.py
-$env:OPENDIRECTOR_LOCAL_H3_E2E='1'
-OPENDIRECTOR_LOCAL_H3_E2E=1 python -m pytest -q tests/test_local_h3_gpu.py
-node scripts/check-i18n.mjs
+python -m pytest -q tests/python/canvas/test_local_h3.py tests/python/providers/test_comfy_shared.py
+lint-imports
+npm run check:i18n
 node node_modules/typescript/bin/tsc --noEmit
 ```
 
-GPU 测试需要已安装的运行时和权重，因此默认关闭；它通过 Job 管线使用的同一个 provider
-适配器完成一次真实生成。
+在 Windows 上验证真实 GPU 生成时，先安装 H3 Lite 的文生视频能力，然后在相同账户、
+运行时和权重路径下运行以下可选测试。
 
-真实生成用上面的 CLI 验证，保留产物 MP4 与 `ffprobe` 结果作为证据。
+```powershell
+$env:OPENDIRECTOR_LOCAL_H3_E2E = '1'
+python -m pytest -q -rs tests/python/canvas/test_local_h3_gpu.py
+```
+
+该测试通过提供方适配器请求 640×384、2 秒、1 步的无参考图视频。请确认结果为通过且未跳过。
+验证应用流程时，在工程内生成视频，保存 MP4 并用 `ffprobe` 检查。
+[历史产物](local-h3/evidence/README.md) 记录的是此前的独立运行。
+
+验证已装四个模型的 Windows 环境升级时，先记录引擎和权重路径、部署 ID 和文件哈希。
+升级后分别启动四个模型，确认没有重新下载引擎或已有权重。用视频模型生成并检查一段视频，
+再用每个图片模型各生成并检查一张图片。逐个停止模型并核对其余模型的状态。
+在可丢弃的副本中逐个移除部署，确认共享引擎和其余部署仍可使用。

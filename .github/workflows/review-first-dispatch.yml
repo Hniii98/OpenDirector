@@ -11,38 +11,36 @@ jobs:
   identity:
     if: startsWith(github.event.workflow_run.head_branch, 'ci-review-first/') && (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_review')
     runs-on: ubuntu-22.04
-    timeout-minutes: 2
-    permissions: {}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
-      key: ${{ steps.key.outputs.key }}
+      ready: ${{ steps.key.outputs.ready }}
+      matrix: ${{ steps.key.outputs.matrix }}
     steps:
-      - name: Derive an exact source identity for the concurrency group
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Resolve exact live PR identities for concurrency
         id: key
-        shell: python
-        run: |
-          import hashlib
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          run = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))['workflow_run']
-          source = (run.get('head_repository') or {}).get('id')
-          branch, sha = run.get('head_branch'), run.get('head_sha')
-          if type(source) is int and source > 0 and isinstance(branch, str) and branch and isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{40}', sha):
-              key = hashlib.sha256(json.dumps([source, branch, sha]).encode('utf-8')).hexdigest()
-              with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
-                  output.write(f'key={key}\n')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/ci/review_first.py identify
 
   dispatch:
     needs: identity
-    if: needs.identity.outputs.key != ''
+    if: needs.identity.outputs.ready == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.identity.outputs.matrix) }}
     permissions:
       contents: read
       actions: write
       pull-requests: read
     concurrency:
-      group: review-first-dispatch-${{ needs.identity.outputs.key }}
+      group: review-first-dispatch-${{ matrix.key }}
       cancel-in-progress: false
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -51,7 +49,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Revalidate precheck and retry the original Release checks
+      - name: Revalidate precheck and start the remaining Release checks
         env:
           GH_TOKEN: ${{ github.token }}
+          REVIEW_FIRST_PR: ${{ matrix.number }}
+          REVIEW_FIRST_KEY: ${{ matrix.key }}
         run: python scripts/ci/review_first.py dispatch

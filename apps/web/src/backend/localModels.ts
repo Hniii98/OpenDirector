@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage, json, request } from "./api.ts";
-import type { LocalH3SpacePlan } from "./localH3.ts";
+
+export function localRecipePath(id: string) {
+  return `/local-models/recipes/${encodeURIComponent(id)}`;
+}
 
 export type LocalAction = "deploy" | "start" | "stop" | "restart" | "remove";
 export type DeploymentState =
@@ -243,10 +246,11 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       action: LocalAction,
       deploymentId?: string,
       accelerated?: boolean,
+      acceptLicense?: boolean,
     ) =>
       act(
-        "/local-models/recipes/" + encodeURIComponent(recipe) + "/actions",
-        json("POST", { action, deploymentId, accelerated }),
+        `${localRecipePath(recipe)}/actions`,
+        json("POST", { action, deploymentId, accelerated, acceptLicense }),
       ),
     error,
     refresh,
@@ -286,9 +290,44 @@ export function deleteWeights({ modelId, revision }: CachedWeight) {
   );
 }
 
+export interface InstallationSpaceVolume {
+  volume: string;
+  freeBytes: number;
+  newDownloadBytes: number;
+  longTermBytes: number;
+  installPeakBytes: number;
+  cachedBytes: number;
+  deficitBytes: number;
+}
+
+export interface InstallationSpaceRuntime {
+  ready: boolean;
+  state: "ready" | "partial" | "missing";
+  cachedBytes: number;
+  remainingDownloadBytes: number;
+  reserveBytes: number;
+  longTermBytes: number;
+}
+
+export interface InstallationSpace {
+  capabilities: string[];
+  installedCapabilities: string[];
+  verifiedArtifacts: string[];
+  runtime: InstallationSpaceRuntime;
+  volumes: InstallationSpaceVolume[];
+  totals: {
+    newDownloadBytes: number;
+    longTermBytes: number;
+    installPeakBytes: number;
+    cachedBytes: number;
+    deficitBytes: number;
+  };
+  ok: boolean;
+}
+
 export function useInstallationSpace(id: string | undefined, accelerated: boolean) {
   const [revision, setRevision] = useState(0);
-  const [result, setResult] = useState<{ key: string; plan: LocalH3SpacePlan | null }>();
+  const [result, setResult] = useState<{ key: string; plan: InstallationSpace | null }>();
   const key = id ? [id, accelerated, revision].join(":") : "";
   useEffect(() => {
     if (!id) {
@@ -297,7 +336,7 @@ export function useInstallationSpace(id: string | undefined, accelerated: boolea
     }
     const controller = new AbortController();
     const { signal } = controller;
-    void request<LocalH3SpacePlan>(`/local-models/recipes/${encodeURIComponent(id)}/space?accelerated=${accelerated}`, {
+    void request<InstallationSpace>(`${localRecipePath(id)}/space?accelerated=${accelerated}`, {
       signal, cache: "no-store",
     }).catch(() => null).then(plan => {
       if (!signal.aborted) setResult({ key, plan });

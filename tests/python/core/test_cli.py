@@ -203,7 +203,17 @@ def test_asset_read_uses_turn_gateway(monkeypatch):
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == client.call.return_value
     client.call.assert_called_once_with('read', {'path': f'asset:{asset_id}'})
+    result = CliRunner().invoke(cli.app, ['asset', 'read', '--id', asset_id, '--csv-page', 'first'])
+    assert result.exit_code == 0, result.output
+    client.call.assert_called_with('read', {'path': f'asset:{asset_id}', 'csvPage': 'first'})
     client.request.assert_not_called()
+
+    client.live = False
+    client.path.side_effect = str
+    client.request.return_value = {'nextCursor': None}
+    result = CliRunner().invoke(cli.app, ['asset', 'read', '--id', asset_id, '--csv-page', '100.cursor'])
+    assert result.exit_code == 0 and json.loads(result.output) == client.request.return_value
+    client.request.assert_called_once_with('GET', f'/assets/{asset_id}/text', params={'csvPage': '100.cursor'})
 
 
 def test_cli_project_write_replay_and_lock(tmp_path_factory):
@@ -446,6 +456,8 @@ def check_cli_can_collaborate_or_explicitly_take_over_a_project_another_window_e
     assert api.get(path + "/edit-session", headers=window).json() == {"mode": "preview"}
     again = runner.invoke(cli.app, ["--project", project, "asset", "write-text", "--name", "notes.txt", "--text", "Notes"])
     assert again.exit_code == 0, again.output
+    window.update({"X-OpenDirector-Handoff": "1", "X-OpenDirector-Page": "editor",
+                   "X-OpenDirector-Client-Partition": "profile"})
     assert api.post(path + "/edit-session", headers=window).json() == {"mode": "edit"}
 
     monkeypatch.setenv("OPENDIRECTOR_LANGUAGE", "zh-CN")
@@ -457,6 +469,8 @@ def check_cli_can_collaborate_or_explicitly_take_over_a_project_another_window_e
     kept = str(uuid4())
     held = runner.invoke(cli.app, ["--project", project, "--session", kept, "--take-over", *write])
     assert held.exit_code == 0, held.output
+    assert json.loads(held.output)["status"] == "applied"
+    assert api.get(path + "/edit-session", headers=window).json() == {"mode": "preview"}
     assert api.get(path + "/edit-session", headers={"X-OpenDirector-Session": kept}).json() == {"mode": "edit"}
 
 
@@ -1843,6 +1857,13 @@ def test_observation_record_forwards_payload_and_operation_id(tmp_path, monkeypa
         },
         identity=operation,
     )
+
+
+def test_observation_confirm_is_not_a_cli_command(monkeypatch):
+    client = _mock_live_client(monkeypatch)
+    result = CliRunner().invoke(cli.app, ['observation', 'confirm', '--id', str(uuid4())])
+    assert result.exit_code != 0
+    client.call.assert_not_called()
 
 
 def test_observation_record_errors_localize_by_code(tmp_path, monkeypatch, capsys):

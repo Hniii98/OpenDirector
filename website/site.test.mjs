@@ -275,7 +275,7 @@ try {
     assert.equal(await prompt.locator("code").innerText(), messages[locale.lang].installPrompt);
     await prompt.locator("summary").click();
     assert.equal(await staticPage.locator(".install details").count(), 4);
-    assert.equal(await staticPage.locator('.hero .download-panel li > * > svg[aria-hidden="true"]').count(), 2);
+    assert.equal(await staticPage.locator('.hero .download-panel li > * > svg[aria-hidden="true"]').count(), 3);
     assert.equal(await staticPage.locator('.install summary > svg').count(), 3);
     await staticPage.locator('.method-plugin summary img[alt=""]').evaluate(image => image.decode());
     const hasDesktop = await staticPage.locator(".hero .actions a[data-system]").count() > 0;
@@ -634,8 +634,17 @@ try {
       url: "https://github.com/example/official/releases/download/v1.3.0/installer.exe",
       notes: "https://github.com/example/official/releases/tag/v1.3.0",
     },
+    windowsArm64: {
+      version: "v1.3.1", test: false,
+      url: "https://github.com/example/official/releases/download/v1.3.1/installer-arm64.exe",
+      notes: "https://github.com/example/official/releases/tag/v1.3.1",
+    },
   };
-  for (const [system, platform, architecture] of [["mac", "macOS", "arm"], ["windows", "Windows", "x86"]]) {
+  for (const [system, platform, architecture, notesKey] of [
+    ["mac", "macOS", "arm", "macNotes"],
+    ["windows", "Windows", "x86", "windowsNotes"],
+    ["windowsArm64", "Windows", "arm", "windowsArm64Notes"],
+  ]) {
     const release = releases[system];
     const client = await browser.newPage({ locale: "zh-CN", reducedMotion: "reduce" });
     await client.addInitScript(({ platform, architecture }) => {
@@ -659,11 +668,11 @@ try {
       assert.equal(await recommended.locator("span").first().evaluate(el => el.firstChild.textContent), messages[locale.lang][`${system}Download`]);
       const menu = client.locator(".hero .actions summary");
       await menu.click();
-      assert.equal(await client.locator(".hero .actions a[data-system]:visible").count(), 2);
+      assert.equal(await client.locator(".hero .actions a[data-system]:visible").count(), 3);
       await menu.press("Escape");
       const badge = client.locator(".hero .eyebrow");
-      assert.equal(await badge.getAttribute("href"), releases.windows.notes);
-      assert.ok((await badge.innerText()).includes(releases.windows.version));
+      assert.equal(await badge.getAttribute("href"), releases.windowsArm64.notes);
+      assert.ok((await badge.innerText()).includes(releases.windowsArm64.version));
       const summary = await client.locator(".scroll-actions summary").evaluate(element => getComputedStyle(element));
       assert.equal(summary.backgroundImage, "none");
       assert.equal(summary.backgroundColor, "rgb(255, 90, 77)");
@@ -676,12 +685,25 @@ try {
       const detail = await client.locator(`.scroll-actions details [data-system="${system}"] small`).innerText();
       assert.ok(detail.includes(release.version));
       assert.equal(detail.includes(locale.testLabel), release.test);
-      const note = client.getByRole("link", { name: `${platform} ${locale.notesLabel}`, exact: true });
+      const note = client.getByRole("link", { name: messages[locale.lang][notesKey], exact: true });
       assert.equal(await note.getAttribute("href"), release.notes);
       await client.locator(".scroll-actions summary").press("Escape");
     }
     await client.close();
   }
+  const unknownWin = await browser.newPage({ locale: "en-US", reducedMotion: "reduce" });
+  await unknownWin.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "Win32" });
+    Object.defineProperty(navigator, "userAgentData", { value: undefined });
+  });
+  await unknownWin.route(english.url, route => route.fulfill({
+    contentType: "text/html",
+    body: renderDownloadPage(template, releases, "en-US"),
+  }));
+  await unknownWin.goto(english.url);
+  assert.equal(await unknownWin.locator(".hero .actions > a.primary").isVisible(), false);
+  assert.equal(await unknownWin.locator(".hero .actions summary").getAttribute("aria-label"), english.downloadLabel);
+  await unknownWin.close();
 
   const testBuild = {
     version: "v1.4.0-test.1", test: true,

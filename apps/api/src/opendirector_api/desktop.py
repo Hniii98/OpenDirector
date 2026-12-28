@@ -236,10 +236,13 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
         try:
             while True:
                 line = await commands.get()
-                if not line:
+                message = CONTROL.validate_json(line) if line else None
+                if message is None or message.type == 'shutdown':
                     server.should_exit = True
+                    begin_shutdown = getattr(app.state, 'begin_comfy_shutdown', None)
+                    if begin_shutdown is not None:
+                        begin_shutdown()
                     return
-                message = CONTROL.validate_json(line)
                 if message.type in {'update-result', 'media-result', 'media-selection'}:
                     future = pending.get(message.requestId)
                     if future and not future.done():
@@ -251,9 +254,6 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
                 if message.type == 'session':
                     sessions.add(str(message.sessionId))
                     continue
-                if message.type == 'shutdown':
-                    server.should_exit = True
-                    return
                 emit({'type': 'inspection', 'requestId': message.requestId, **app.state.desktop_activity()})
         finally:
             for future in list(pending.values()):
@@ -280,6 +280,8 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
         if store:
             for session_id in sessions:
                 await asyncio.to_thread(app.state.project_store.release, session_id)
+    if server.lifespan.shutdown_failed or server.lifespan.error_occurred:
+        raise SystemExit(1)
     emit({'type': 'shutdown-complete'})
 
 

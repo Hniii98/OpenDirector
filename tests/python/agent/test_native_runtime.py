@@ -254,6 +254,54 @@ print(json.dumps({'type':'assistant','session_id':'fixture-session',
     asyncio.run(exercise())
 
 
+def test_claude_resume_is_reset_when_memory_fingerprint_changes(tmp_path, monkeypatch):
+    log = tmp_path / 'calls.jsonl'
+    script = python_cli(tmp_path / 'claude memory fixture', f'''import json,sys
+from pathlib import Path
+prompt = sys.stdin.read()
+with Path({str(log)!r}).open('a', encoding='utf-8') as stream:
+ stream.write(json.dumps({{'argv': sys.argv[1:], 'prompt': prompt}}) + '\\n')
+print(json.dumps({{'type':'assistant','session_id':'fixture-session',
+ 'message':{{'content':[{{'type':'text','text':'completed'}}]}}}}),flush=True)
+''')
+    monkeypatch.setattr(native, 'executable', lambda _: str(script))
+    directory = tmp_path / 'project'
+    directory.mkdir()
+    common = dict(runtime='claude', project_id=uuid4(), session=str(uuid4()),
+        conversation_id=uuid4(), directory=directory, config=None, selected_skills=[],
+        skills=[])
+    async def closed():
+        pass
+    async def exercise():
+        messages = []
+        fingerprints = ['sha256:first', 'sha256:second', 'sha256:second', None]
+        for index, fingerprint in enumerate(fingerprints):
+            messages.append({'role': 'user', 'content': f'turn {index} {fingerprint}'})
+            run = RunContext(**common, turn_id=uuid4(), messages=list(messages),
+                memory_fingerprint=fingerprint)
+            gateway = SimpleNamespace(close=closed)
+            events = [event async for event in native.NativeRuntime().stream(run, gateway)]
+            assert events == [{'type': 'delta', 'text': 'completed'}]
+            saved = json.loads((run.native_session_path() / 'session.json').read_text())
+            assert saved['memoryFingerprint'] == fingerprint
+            messages.append({'role': 'assistant', 'content': 'completed'})
+    asyncio.run(exercise())
+    calls = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+    assert len(calls) == 4
+    assert all('--resume' not in call['argv'] for call in calls[:2])
+    assert '--resume' in calls[2]['argv'] and 'fixture-session' in calls[2]['argv']
+    assert 'turn 0 sha256:first' not in calls[2]['prompt']
+    assert 'turn 2 sha256:second' in calls[2]['prompt']
+    assert '--resume' not in calls[3]['argv']
+    for call in (calls[0], calls[1], calls[3]):
+        for index in range(calls.index(call)):
+            assert f'turn {index} ' in call['prompt']
+    assert 'turn 0 sha256:first' in calls[1]['prompt']
+    assert 'turn 2 sha256:second' in calls[3]['prompt']
+    workspaces = list(directory.glob('agent-runs/*/work'))
+    assert len(workspaces) == 3
+
+
 def test_claude_skill_alias_refuses_to_replace_a_real_directory(tmp_path, monkeypatch):
     monkeypatch.setattr(native, 'executable', lambda _: sys.executable)
     occupied = tmp_path / 'plugin/skills'; occupied.mkdir(parents=True)
@@ -475,7 +523,7 @@ def test_opencode_resume_rejects_unexpected_or_changing_session_ids(tmp_path, mo
     engine_directory = tmp_path / 'agent-runs' / str(uuid4()) / 'work'
     engine_directory.mkdir(parents=True)
     previous = dict(sessionId='original', messages=2, directory=str(engine_directory),
-                    selection=dict(model='test-model', thinking='auto'))
+                    selection=dict(model='test-model', thinking='auto'), memoryFingerprint=None)
     saved.write_text(json.dumps(previous))
     source = 'import json; ' + '; '.join('print(' + repr(json.dumps(dict(
         type='text', sessionID=identity, part=dict(text='output')))) + ')' for identity in identities)

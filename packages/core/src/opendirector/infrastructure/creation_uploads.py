@@ -132,7 +132,7 @@ class CreationUploads:
     def lock(self, project_id, handle):
         project_id, handle = UUID(str(project_id)), UUID(str(handle))
         path = child(directory(self.projects.state_dir), f'creation-upload-{project_id}-{handle}.lock')
-        return FileLock(path, timeout=0, thread_local=False)
+        return FileLock(path, timeout=0, thread_local=False, preserve_lock_file=True)
 
     def _scope(self, project_id, session, trusted=False):
         if trusted:
@@ -160,7 +160,7 @@ class CreationUploads:
             self._scope(project_id, session, trusted)
             folder = upload_directory(self.projects.state_dir, project_id, handle)
             for parent in [folder.parent.parent, folder.parent, folder]:
-                directory(parent).mkdir(mode=0o700, exist_ok=True)
+                directory(parent).mkdir(mode=0o700, parents=True, exist_ok=True)
                 sync_directory(parent.parent)
             owner_path = child(folder, 'owner.json')
             if owner_path.exists():

@@ -39,6 +39,7 @@ import { audioTaskParameters } from "../features/media-tools/audioTask.ts";
 import { assemblyResource, staleAssembly } from "../features/media-tools/editorAssembly.ts";
 import { RULE_FACTS } from "../contracts/ruleFacts.generated.ts";
 import { ApiError, sessionId } from "./api.ts";
+import { hasCanvasDraft } from "./workspaceDrafts.ts";
 import { canvasReferenceFrameTime, canvasReferenceRole, MUSIC_SECONDS } from "./rules.ts";
 import {
   assetReference,
@@ -765,9 +766,10 @@ export class CreationProjection {
     const update = (nodes: CanvasNode[]) => {
       let changed = false;
       const next = nodes.map((node) => {
-        if (node.type === "text" && node.data.assetState === "loading" && node.data.backendAssetId) {
+        if (node.type === "text" && node.data.backendAssetId &&
+            (node.data.assetState === "loading" || node.data.assetState === "missing")) {
           const body = this.client.projectedText(node.data.backendAssetId);
-          if (!body || body.state === "loading") return node;
+          if (!body || body.state === "loading" || body.state === node.data.assetState) return node;
           changed = true;
           return { ...node, data: { ...node.data, text: body.text, assetState: body.state } };
         }
@@ -1233,8 +1235,32 @@ export class CreationProjection {
   }
   async open() {
     await this.client.open();
-    this.baseline = await this.read();
-    this.basis = this.client.snapshot;
+    if (hasCanvasDraft(this.client.id)) {
+      while (this.client.hasPendingDeferredTexts()) await this.client.whenTextsReady();
+    }
+    return this.readBaseline();
+  }
+
+  async startWithText(entry: { id: string; title: string; writeId: string }, text: string) {
+    if (!this.client.snapshot.canvasItems.length) {
+      const node = createNode("text");
+      const asset = await this.client.writeText(entry.title, text, undefined, entry.writeId);
+      if (await this.client.textContent(asset.assetId) !== text)
+        throw new Error(tNow("home.canvasConflict"));
+      await this.client.command("canvas.show", { item: {
+        id: entry.id, projectId: this.client.id, kind: "text", title: entry.title,
+        position: node.position, width: node.width, height: node.height,
+        binding: { role: "material", objectRef: asset },
+      } }, [], undefined, entry.id);
+    }
+    await this.client.whenTextsReady();
+    return this.readBaseline();
+  }
+
+  private async readBaseline() {
+    const snapshot = this.client.snapshot;
+    this.baseline = await this.read(snapshot);
+    this.basis = snapshot;
     return this.baseline;
   }
 

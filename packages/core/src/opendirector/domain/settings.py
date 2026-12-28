@@ -7,6 +7,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 VideoLimit = Annotated[int, Field(strict=True, ge=1, le=1024)]
 DEFAULT_VIDEO_LIMIT_MIB = 256
+DEFAULT_CREATION_UPLOAD_RETENTION_DAYS = 7
+MAX_CREATION_UPLOAD_RETENTION_DAYS = 3650
+DEFAULT_TIMELINE_PACKAGE_IMPORT_TTL_DAYS = 7
 
 
 class GeneralSettings(BaseModel):

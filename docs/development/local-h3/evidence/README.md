@@ -1,8 +1,8 @@
 # Local H3 output evidence
 
-These are the actual outputs of the local MiniMax H3 runs described in PR #743,
-not fixtures. Screenshots of the settings and lifecycle UI live in
-`../screenshots/`; the poster frames here are extracted from these two files.
+These files document the historical MiniMax H3 runs in PR #743. They predate
+the shared ComfyUI runtime. The original settings and lifecycle screenshots
+are in `../screenshots/`. The poster frames come from these two videos.
 
 | File | Run | Duration | Streams | SHA-256 |
 | --- | --- | ---: | --- | --- |
@@ -22,21 +22,30 @@ not fixtures. Screenshots of the settings and lifecycle UI live in
 - Both runs used the managed `minimax-h3-lite` runtime (8 GB RTX 5060 Laptop,
   32 GB RAM) and the W6A8 weights from ModelScope.
 
-## Reproduce the probes
+## Check the current version
+
+Follow the [local H3 setup guide](../../local-h3-runtime.md) to install and
+start MiniMax H3 Lite. In a project, select this model on a video node and
+generate a five-second clip at 480P, 16∶9. To exercise full reference,
+install `r2v`, select reference mode and add a reference image. Save the new
+job IDs and output files separately from the historical examples.
+
+For an independent provider check, install `t2v` and run this test from the
+repository root. It requests a 640×384, two-second, one-step clip without
+reference images, so it does not exercise the historical reference case.
 
 ```powershell
-# App pipeline / manual generation
-python -m opendirector.local_h3.cli start
-python -m opendirector.local_h3.cli generate --prompt "a cat running on grass" --width 864 --height 480 --seconds 5 --out app-pipeline.mp4
-
-# Universal reference (provider adapter)
 $env:OPENDIRECTOR_LOCAL_H3_E2E = '1'
-python -m pytest -q tests/test_local_h3_gpu.py
+python -m pytest -q -rs tests/python/canvas/test_local_h3_gpu.py
 ```
 
-Verify the committed files:
+## Verify the historical files
+
+Run these commands from this evidence directory.
 
 ```powershell
-ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height -of json app-pipeline-864x480-5s.mp4
-Get-FileHash app-pipeline-864x480-5s.mp4, reference-640x384-2s.mp4 -Algorithm SHA256
+Get-ChildItem -Filter *.mp4 | ForEach-Object {
+    ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of json $_.FullName
+    Get-FileHash $_.FullName -Algorithm SHA256
+}
 ```

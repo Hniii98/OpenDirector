@@ -1,12 +1,22 @@
 """MOSS-Image-SFT text-to-image recipes for the managed ComfyUI runtime."""
 
 from enum import StrEnum
+from functools import cached_property
 
-from opendirector.local_download_sources import ORIGINS
-from opendirector.local_h3.catalog import Artifact
+from opendirector.domain.providers.local_models import local_error
+from opendirector.local_download_sources import (
+    ORIGINS, ArtifactRoute, ArtifactSource, config_root, hf_override, hub_offline, load_policy,
+)
+from opendirector.local_comfyui import hardware
+from opendirector.local_comfyui.image_base import ComfyImageInstaller
+from opendirector.local_comfyui.installer import _read_json
+from opendirector.local_comfyui.catalog import Artifact, Capability
 
 MODEL_ID = 'OpenMOSS-Team/MOSS-Image-SFT'
 RECIPE_ID = 'moss-image-sft-comfyui'
+FOLDER = 'local-moss-sft'
+PORT = 18288
+EXTRA_ARGS_ENV = 'OPENDIRECTOR_LOCAL_MOSS_ARGS'
 
 REVISION = '2929efe3cdd506c0a430bcfca70a9a8d805cc095'
 MODELSCOPE_REVISION = 'master'
@@ -126,3 +136,85 @@ def workflow(prompt: str, width: int, height: int, seed: int, accelerated: bool,
                        'inputs': {'model': ['20', 0], 'scheduler': params['scheduler'],
                                   'steps': params['num_inference_steps'], 'denoise': 1.0}}
     return nodes
+
+
+class MossInstaller(ComfyImageInstaller):
+    artifact_url = staticmethod(url)
+
+    @cached_property
+    def profile(self) -> MemoryProfile:
+        saved = _read_json(self.layout.state).get('memoryProfile')
+        if saved in PROFILES:
+            return MemoryProfile(saved)
+        device = self._device()
+        return MemoryProfile.for_device(device.vram_mb) if device else MemoryProfile.BF16
+
+    @property
+    def all_files(self):
+        return (*ARTIFACTS, INT8)
+
+    @property
+    def capabilities(self):
+        return (Capability('t2i', self.profile.artifacts[:-1]),)
+
+    def model_files(self, capabilities=None):
+        if capabilities and set(capabilities) == {'accelerated'}:
+            return [LORA]
+        files = self.profile.artifacts
+        return list(files if capabilities and 'accelerated' in capabilities else files[:-1])
+
+    def installed_space_capabilities(self) -> list[str]:
+        enabled = self._enabled_capabilities()
+        stored = _read_json(self.layout.state).get('enabledCapabilities')
+        installed = []
+        if ('t2i' in enabled
+                and all(self.layout.has_weight(item) for item in self.model_files(['t2i']))):
+            installed.append('t2i')
+        if (isinstance(stored, list) and 'accelerated' in stored
+                and all(self.layout.has_weight(item)
+                        for item in self.model_files(['t2i', 'accelerated']))):
+            installed.append('accelerated')
+        return installed
+
+    def space_plan(self, files: list[Artifact], *,
+                   capabilities: list[str] | tuple[str, ...] | None = None) -> dict[str, object]:
+        selected = tuple(files)
+        if capabilities is None:
+            capabilities = ('t2i', 'accelerated') if any(
+                item.path == LORA.path for item in selected) else ('t2i',)
+        installed = self.installed_space_capabilities()
+        retained = list(selected)
+        if 't2i' in installed:
+            retained.extend(self.model_files(['t2i']))
+        if 'accelerated' in installed:
+            retained.append(LORA)
+        return hardware.artifact_space_plan(
+            self.layout.root, self.layout.models, selected, retained=retained,
+            runtime_ready=self.runtime_ready(), runtime_dir=self.layout.shared, verify=self.verify_space_cache,
+            capabilities=capabilities, installed_capabilities=installed)
+
+    def artifact_route(self, artifact):
+        if hf_override() is not None:
+            return None
+        root = config_root()
+        policy = load_policy(root)
+        paths = source_paths(artifact)
+        sources = ('modelscope',) if hub_offline() else ('modelscope', 'huggingface')
+        candidates = []
+        seen = set()
+        for name in sources:
+            for index, endpoint in enumerate((ORIGINS[name], *policy.mirrors.get(name, ()))):
+                url = endpoint.rstrip('/') + paths[name]
+                if url in seen:
+                    continue
+                seen.add(url)
+                candidates.append(ArtifactSource(name, url, mirror=index > 0))
+        return ArtifactRoute(root, candidates, artifact.size, policy=policy, error_path=artifact.path)
+
+    def select_profile(self) -> None:
+        self.profile = MemoryProfile.for_device(self.check_device().vram_mb)
+
+    def launch_args(self, gpu):
+        if MemoryProfile.for_device(gpu.vram_mb) != self.profile:
+            raise local_error('local_model_runtime')
+        return self.profile.vram_args

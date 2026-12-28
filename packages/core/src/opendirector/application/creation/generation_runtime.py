@@ -424,8 +424,12 @@ class GenerationRuntime(ABC):
                     videoSaveLimit=failure.video_save_limit,
                     suggestion='请在通用设置里调高上限，再恢复原任务。 / Raise the limit in General settings and resume the original job.')
             elif isinstance(failure, TimeoutError) and stage not in {'save', 'adopt'}:
-                details = transport_failure('poll' if task.get('externalTaskId') else stage, timeout=True).details
-                if task.get('externalTaskId'):
+                timed_out = 'poll' if stage == 'submit' and task.get('externalTaskId') else stage
+                details = transport_failure(timed_out, timeout=True).details
+                if timed_out == 'download':
+                    task['error'] = '下载生成结果时，等待超过允许时长。'
+                    details = details.model_copy(update={'message': task['error']})
+                elif task.get('externalTaskId'):
                     details = details.model_copy(update={'message': task['error']})
             else:
                 refused_input = stage not in {'save', 'adopt'} and getattr(failure, 'status', None) == 422

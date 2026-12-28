@@ -2,7 +2,6 @@ import { returnToSetup } from "../folderSwitch";
 /** Panels, assistant shortcut, menus, and welcome. */
 import { doubleShiftDetector } from "../../assistant/doubleShift.ts";
 import { useEffect, useRef } from "react";
-import { isLanWorkspace } from "./workspaceHost.ts";
 import { shouldShowModelSetup } from "../../providers/ModelSetup";
 
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
@@ -26,26 +25,30 @@ export function useWorkspaceChrome(rt: WorkspaceRuntime) {
     setPanel,
     setSettingsOpen,
     setWelcomeOpen,
-    setupChecked,
+    settingsOpen,
     switching,
     workspaceMode,
   } = rt;
 
+  const setup = useRef<"initial" | "settings" | "done">("initial");
   useEffect(() => {
-    if (setupChecked.current || !ready) return;
-    const checkHost = isLanWorkspace() || rt.doc.nodes.length > 0;
-    if (checkHost && backendCatalog.loading) return;
-    setupChecked.current = true;
+    if (!ready || setup.current === "done") return;
     const preview = new URLSearchParams(window.location.search).get("setup");
-    if (preview === "models") {
+    if (setup.current === "initial" && preview === "models") {
+      setup.current = returnToSetup ? "done" : "settings";
       setSettingsOpen(true);
-      if (returnToSetup) return;
+      return;
     }
+    if (settingsOpen) return;
+    const autoSetup = preview !== "welcome" && shouldShowModelSetup();
+    const checkHost = !window.opendirectorDesktop || rt.doc.nodes.length > 0;
+    if (autoSetup && checkHost && backendCatalog.loading) return;
+    setup.current = "done";
     const configuredHost = checkHost && backendCatalog.connected && backendCatalog.models.length > 0;
-    if (preview === "welcome" || (!configuredHost && shouldShowModelSetup())) {
+    if (preview === "welcome" || (autoSetup && !configuredHost)) {
       setWelcomeOpen(true);
     }
-  }, [backendCatalog.loading, backendCatalog.connected, backendCatalog.models.length, ready, rt.doc.nodes.length, setupChecked, setSettingsOpen, setWelcomeOpen]);
+  }, [backendCatalog.loading, backendCatalog.connected, backendCatalog.models.length, ready, rt.doc.nodes.length, settingsOpen, setSettingsOpen, setWelcomeOpen]);
   const showAssistant = () => {
     setAssistantOpen(true);
     setAssistantOpenRequest((value) => value + 1);

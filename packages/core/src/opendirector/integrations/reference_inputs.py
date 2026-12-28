@@ -20,6 +20,13 @@ from opendirector.media import heif_type
 from opendirector.media.image_normalize import normalize_reference_image
 
 
+IMAGE_LABELS = {
+    'vllm-omni-minimax-h3-image': '第{}张参考图',
+    'comfyui-h3-image': '<Picture {}>',
+    'comfyui-qwen-image': '<image{}>',
+}
+
+
 def reference_text(data):
     if len(data) > TEXT_REFERENCE_BYTES:
         raise ProjectError('文本参考文件应不超过 64 KB，请缩短文件后重新添加。')
@@ -259,9 +266,9 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
     kind = task['kind']
     rules = input_rules({**config, 'kind': 'agent' if kind == 'text' else kind})
     mode = task.get('videoMode', 'first_frame')
-    h3_image = rules['profile'] in {'vllm-omni-minimax-h3-image', 'comfyui-h3-image'}
+    image_label = IMAGE_LABELS.get(rules['profile'])
     content = task.get('promptContent')
-    prompt = project_content(content, speech=kind == 'audio')[0] if content is not None and not h3_image else task['prompt']
+    prompt = project_content(content, speech=kind == 'audio')[0] if content is not None and not image_label else task['prompt']
     result = {'prompt': prompt, 'images': [], 'imageRoles': [], 'audios': [], 'videos': [], 'videoUrls': [], 'manifest': [], 'subtitle': None, 'rules': rules, 'adjustments': [], 'uploads': [], 'continueFrom': None, 'continueSize': None, 'control': None, 'guides': [], 'videoDurationMs': None}
     media_seconds = rules.get('referenceMediaSeconds') or REFERENCE_MEDIA_SECONDS
     ark_video = kind == 'video' and rules['profile'] in {'seedance-2.0', 'seedance-2.5', 'seedance-2.6'}
@@ -438,9 +445,8 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
                 result['images'].append(uri)
                 result['imageRoles'].append(role)
                 number = len(result['images'])
-                if h3_image:
-                    image_labels[str(meta['id'])] = (f'<Picture {number}>' if rules['profile'] == 'comfyui-h3-image'
-                                                     else f'第{number}张参考图')
+                if image_label:
+                    image_labels[str(meta['id'])] = image_label.format(number)
                 elif not dual_frames:
                     result['prompt'] += f'\n参考{index}：{meta["name"]}，对应第{number}张参考图片（图片{number}，<Picture {number}>）。'
                 result['manifest'].append({**entry, 'role': role, 'number': number})
@@ -525,7 +531,7 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
     if rules['profile'] == 'fasth3-omni' and not dual_frames:
         from opendirector.integrations.fasth3 import native_prompt
         result['prompt'] = native_prompt(task, source_metadata) + ''.join(text_context)
-    if h3_image and content is not None:
+    if image_label and content is not None:
         prompt = project_content(content, reference_labels=image_labels)[0]
         result['prompt'] = prompt + ''.join(text_context)
     if not prompt.strip():

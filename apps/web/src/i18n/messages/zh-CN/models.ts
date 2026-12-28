@@ -42,7 +42,7 @@ export const models = {
 
   "models.localH3.title": "本地 H3 运行时",
   "models.localH3.hint": "在本机运行 MiniMax H3：ComfyUI 引擎、ModelScope 权重，安装后离线生成音视频。",
-  "models.localH3.gpu": "需要 Windows x64 与 NVIDIA 显卡，8 GB 显存可运行轻量档",
+  "models.localH3.gpu": "需要 Windows（x64 / ARM64）与 NVIDIA 显卡，8 GB 显存可运行轻量档",
   "models.localH3.size": "权重约 {size}",
   "models.localH3.license": "我已了解并接受 ComfyUI（GPL-3.0）与 MiniMax H3 社区许可",
   "models.localH3.blockerInstalling": "正在安装，安装完成后可继续下载。",
@@ -353,7 +353,8 @@ export const models = {
   "models.service.museSummary": "Muse Video 2.0 · 文生视频、参考生成、编辑与续写",
   "models.service.museReferences": "提示词必填，最多 32,000 字。输出 720p，时长 4–30 秒。参考生成支持最多 20 张图片、5 段视频和 5 段音频。编辑和续写各需一个源视频，编辑仅可附加图片，续写可附加各类参考。",
   "models.service.higgsfieldNote": "填写 Higgsfield Open 的 KEY_ID:KEY_SECRET。",
-  "models.service.klingOfficialPreviewReferences": "支持文生视频或首帧加可选尾帧。480p 样片可在 14 天内转为正片，转正另行计费。",
+  "models.service.klingOfficialPreviewSummary": "可灵 4.5 Preview · 文生视频、首尾帧或 1–9 张参考图",
+  "models.service.klingOfficialPreviewReferences": "素材参考模式下，用 @ 指定每张图的用途，不能同时指定首尾帧。480p 样片可在 14 天内转为正片，转正另行计费。",
   "models.service.klingPreviewSummary": "Kling 4.5 Preview · 文生视频或首尾帧",
   "models.service.klingPreviewReferences": "480p 样片和 1080p 正片分别计费。图生视频的画幅跟随首帧，尾帧和提示词可选。不支持切换音频。",
   "models.service.higgsfieldSummary": "文生视频 / 首尾帧 / 图片、视频和音频参考",

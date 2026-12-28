@@ -1,6 +1,6 @@
-# Docker 部署（Linux x86-64）
+# Docker 部署（Linux amd64 与 arm64）
 
-在可信单用户主机安装 Docker Engine 28+ 和 Compose v2+。从已完成 Docker 发布的 GitHub Release 下载 `docker-compose.yml` 到空目录，在该目录运行以下命令。首次启动需要连接 GHCR，无需登录、克隆源码、手动建卷或填写 .env。
+在可信单用户 Linux 主机（`amd64` 或 `arm64`）上安装 Docker Engine 28+ 和 Compose v2+。从已完成 Docker 发布的 GitHub Release 下载 `docker-compose.yml` 到空目录，在该目录运行以下命令。首次启动需要连接 GHCR，无需登录、克隆源码、手动建卷或填写 .env。从源码本地执行 `docker build` 现已支持 `linux/amd64` 与 `linux/arm64`；GHCR 多架构清单（`linux/amd64` 与 `linux/arm64`）自 `v0.1.10` 之后的下一正式版本起提供（更早的历史标签仅提供 `linux/amd64`）。
 
 ```sh
 docker compose up -d

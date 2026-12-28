@@ -1,12 +1,14 @@
 from contextlib import contextmanager
 import json
 import shutil
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from filelock import FileLock
 from opendirector.agent import memory as agent_memory
 from opendirector.agent.memory import fold, record_counts
 from opendirector.domain.creation.assets import AssetRef
@@ -15,6 +17,7 @@ from opendirector.domain.memory import (
     MemoryEvidence,
     MemoryJournalEntry,
     MemoryRecord,
+    ObservationRecordInput,
     MemoryScope,
     MemoryState,
 )
@@ -58,7 +61,7 @@ def build_record(project_id, seq, *, kind='fact', status='active', text='note', 
             source=source,
         ),),
         confidence=0.5,
-        source='test',
+        source='deterministic:v1:remember',
         createdAt='2026-01-01T00:00:00Z',
         updatedAt='2026-01-01T00:00:00Z',
     )
@@ -502,6 +505,241 @@ def check_transition_does_not_recreate_a_trashed_project(api, monkeypatch):
     assert not project_dir.exists()
 
 
+@pytest.mark.parametrize('action', ['delete', 'suppress'])
+def test_transition_lock_race_with_retired_directory_does_not_recreate_memory(
+    tmp_path_factory, action,
+):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_transition_lock_race_with_retired_directory(api, monkeypatch, tmp_path, action)
+
+
+def check_transition_lock_race_with_retired_directory(api, monkeypatch, tmp_path, action):
+    client, app, project, pid, project_dir, session = api
+    store = MemoryStore(project_dir)
+    record = build_record(pid, 1, kind='fact', text='pending transition')
+    store.append_record(record)
+    records_before = store.records_path.read_bytes()
+    state_before = store.state_path.read_bytes() if store.state_path.exists() else None
+    archive = tmp_path / 'archived-project'
+    monkeypatch.setattr(recycle, 'remove', lambda path, *, recoverable: path.rename(archive))
+    lock_path = store.lock_path
+    entered = threading.Event()
+    resume = threading.Event()
+    after_lock = threading.Event()
+    paused_before_final = threading.Event()
+    allow_final = threading.Event()
+    trash_done = threading.Event()
+    transition_thread = {}
+    original_acquire = FileLock.acquire
+
+    def acquire(self, *args, **kwargs):
+        if str(self.lock_file) == str(lock_path) and not entered.is_set():
+            transition_thread['thread'] = threading.current_thread()
+            entered.set()
+            assert resume.wait(5)
+            result = original_acquire(self, *args, **kwargs)
+            after_lock.set()
+            return result
+        return original_acquire(self, *args, **kwargs)
+
+    monkeypatch.setattr(FileLock, 'acquire', acquire)
+    original_transaction = LocalProjects.transaction
+
+    def controlled_transaction(self):
+        if (
+            transition_thread.get('thread') is threading.current_thread()
+            and after_lock.is_set()
+            and not allow_final.is_set()
+        ):
+            paused_before_final.set()
+            assert allow_final.wait(5)
+        return original_transaction(self)
+
+    monkeypatch.setattr(LocalProjects, 'transaction', controlled_transaction)
+    pool = ThreadPoolExecutor()
+    trash_result = {}
+    try:
+        if action == 'delete':
+            pending = pool.submit(client.delete, project + f'/memory/{record.id}')
+        else:
+            pending = pool.submit(client.post, project + f'/memory/{record.id}/suppress')
+        assert entered.wait(5)
+        with TestClient(app, headers={
+            'X-OpenDirector-Request': '1',
+            'X-OpenDirector-Session': session,
+        }) as second:
+            def retire():
+                try:
+                    released = second.delete('/api/creation/sessions/' + session)
+                    trash_result['released'] = released
+                    revision = second.get(project).json()['project']['revision']
+                    header = {
+                        'X-OpenDirector-Request': '1',
+                        'X-OpenDirector-Session': session,
+                    }
+                    trash_result['response'] = second.post(project + '/commands', headers=header, json={
+                        'type': 'project.trash',
+                        'commandId': str(uuid4()),
+                        'projectId': str(pid),
+                        'payload': {},
+                        'expectedVersions': [{
+                            'objectType': 'project',
+                            'id': str(pid),
+                            'revision': revision,
+                        }],
+                    })
+                except Exception as error:
+                    trash_result['error'] = error
+                finally:
+                    trash_done.set()
+
+            pool.submit(retire)
+            time.sleep(0.2)
+            resume.set()
+            assert paused_before_final.wait(5)
+            assert trash_done.wait(5)
+            assert 'error' not in trash_result, trash_result
+            assert trash_result['released'].status_code == 200, trash_result['released'].text
+            trashed = trash_result['response']
+            assert trashed.status_code == 200, trashed.text
+            assert trashed.json()['status'] != 'rejected', trashed.text
+            allow_final.set()
+            result = pending.result(timeout=10)
+    finally:
+        resume.set()
+        allow_final.set()
+        pool.shutdown()
+    assert result.status_code in {404, 409}
+    assert not project_dir.exists()
+    assert archive.is_dir()
+    archived_store = MemoryStore(archive)
+    assert archived_store.records_path.read_bytes() == records_before
+    if state_before is not None:
+        assert archived_store.state_path.read_bytes() == state_before
+
+
+def test_confirm_guard_prevents_retired_directory_recreation(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_confirm_guard_prevents_retired_directory_recreation(api, monkeypatch, tmp_path)
+
+
+def check_confirm_guard_prevents_retired_directory_recreation(api, monkeypatch, tmp_path):
+    client, app, project, pid, project_dir, session = api
+    original_lease = LocalProjects.lease_db_write
+    holder = {'thread': None}
+    holder_lock = threading.Lock()
+    retire_blocked = threading.Event()
+    retire_observed = threading.Event()
+
+    @contextmanager
+    def observed_lease(self, *, timeout=20.0):
+        with holder_lock:
+            contended = holder['thread'] is not None and holder['thread'] != threading.get_ident()
+        if contended:
+            retire_blocked.set()
+            retire_observed.set()
+        with original_lease(self, timeout=20.0) as db:
+            with holder_lock:
+                previous = holder['thread']
+                holder['thread'] = threading.get_ident()
+            try:
+                yield db
+            finally:
+                with holder_lock:
+                    holder['thread'] = previous
+
+    monkeypatch.setattr(LocalProjects, 'lease_db_write', observed_lease)
+    command = {'type': 'asset.writeText', 'commandId': str(uuid4()), 'projectId': str(pid),
+               'payload': {'name': 'shot.md', 'text': 'wide'}}
+    assert client.post(project + '/commands', json=command).json()['status'] == 'applied'
+    asset = client.get(project).json()['assets'][0]
+    ref = AssetRef(assetId=UUID(asset['id']), revision=asset['revision'],
+                   fingerprint=asset['fingerprint'], kind=asset['kind'])
+    store = MemoryStore(project_dir)
+    observation_id = _api_observation(store, pid, CONVERSATION_A, ref, summary='confirm race')
+    archive = tmp_path / 'archived-confirm-project'
+    monkeypatch.setattr(recycle, 'remove', lambda path, *, recoverable: path.rename(archive))
+    paused = threading.Event()
+    allow_write = threading.Event()
+    original_append = MemoryStore.append_record
+    original_replace = MemoryStore.replace_records
+
+    def pause_write():
+        if not paused.is_set():
+            paused.set()
+            assert allow_write.wait(10)
+
+    def paused_append(self, record):
+        pause_write()
+        return original_append(self, record)
+
+    def paused_replace(self, versions):
+        pause_write()
+        return original_replace(self, versions)
+
+    monkeypatch.setattr(MemoryStore, 'append_record', paused_append)
+    monkeypatch.setattr(MemoryStore, 'replace_records', paused_replace)
+    pool = ThreadPoolExecutor()
+    trash_done = threading.Event()
+    trash_result = {}
+    try:
+        pending = pool.submit(
+            client.post,
+            project + f'/memory/observations/{observation_id}/confirm',
+            params={'conversationId': str(CONVERSATION_A)},
+        )
+        assert paused.wait(5)
+
+        def retire():
+            try:
+                with TestClient(app, headers={
+                    'X-OpenDirector-Request': '1',
+                    'X-OpenDirector-Session': session,
+                }) as second:
+                    trash_result['released'] = second.delete('/api/creation/sessions/' + session)
+                    revision = second.get(project).json()['project']['revision']
+                    trash_result['response'] = second.post(project + '/commands', json={
+                        'type': 'project.trash',
+                        'commandId': str(uuid4()),
+                        'projectId': str(pid),
+                        'payload': {},
+                        'expectedVersions': [{
+                            'objectType': 'project',
+                            'id': str(pid),
+                            'revision': revision,
+                        }],
+                    })
+            except Exception as error:
+                trash_result['error'] = error
+            finally:
+                trash_done.set()
+                retire_observed.set()
+
+        pool.submit(retire)
+        assert retire_observed.wait(5)
+        assert retire_blocked.is_set()
+        assert not trash_done.is_set()
+        allow_write.set()
+        result = pending.result(timeout=10)
+        assert trash_done.wait(10)
+        assert 'error' not in trash_result, trash_result
+        assert trash_result['released'].status_code == 200, trash_result['released'].text
+        trashed = trash_result['response']
+        assert trashed.status_code == 200, trashed.text
+        assert trashed.json()['status'] != 'rejected', trashed.text
+        assert result.status_code == 200, result.text
+        assert not project_dir.exists()
+        assert archive.is_dir()
+        assert len(MemoryStore(archive).read_versions()[0]) == 1
+    finally:
+        allow_write.set()
+        pool.shutdown()
+
+
 def test_records_do_not_leak_between_projects(api):
     client, _, project, pid, project_dir, _ = api
     store = MemoryStore(project_dir)
@@ -570,6 +808,173 @@ def check_off_mode_hides_existing_memory_without_reading_or_writing(api, monkeyp
     assert store.records_path.read_bytes() == before
 
 
+def _api_observation(store, pid, conversation, ref, *, summary, config=FINGERPRINT):
+    turn_id = uuid4()
+    recorded = agent_memory.record_observation(
+        store,
+        project_id=pid,
+        conversation_id=conversation,
+        turn_id=turn_id,
+        observation=ObservationRecordInput(
+            assetRef=ref,
+            purpose='composition',
+            structured={'summary': summary},
+            confidence=0.8,
+            method='vision-model',
+        ),
+        asset_name='shot.md',
+        config_fingerprint=config,
+    )
+    entries, _ = store.read_journal(conversation)
+    seq = max((item.seq for item in entries), default=0) + 1
+    store.append_journal_entry(conversation, MemoryJournalEntry(
+        id=uuid4(), seq=seq, at='2026-01-01T00:00:00Z',
+        conversationId=conversation, turnId=turn_id, status='complete',
+    ))
+    return recorded['observationId']
+
+
+def test_confirm_observation_requires_browser_confirmation_and_is_idempotent(api):
+    client, _, project, pid, project_dir, _ = api
+    command = {'type': 'asset.writeText', 'commandId': str(uuid4()), 'projectId': str(pid),
+               'payload': {'name': 'shot.md', 'text': 'wide'}}
+    assert client.post(project + '/commands', json=command).json()['status'] == 'applied'
+    asset = client.get(project).json()['assets'][0]
+    ref = AssetRef(assetId=UUID(asset['id']), revision=asset['revision'],
+                   fingerprint=asset['fingerprint'], kind=asset['kind'])
+    store = MemoryStore(project_dir)
+    observation_id = _api_observation(
+        store, pid, CONVERSATION_A, ref, summary='green frame',
+    )
+    url = project + f'/memory/observations/{observation_id}/confirm'
+    params = {'conversationId': str(CONVERSATION_A)}
+    assert client.get(project + '/memory').json()['records'] == []
+    missing_header = client.request('POST', url, params=params,
+                                    headers={'X-OpenDirector-Session': ''})
+    assert missing_header.status_code == 422
+    wrong_session = client.post(url, params=params,
+                                headers={'X-OpenDirector-Session': str(uuid4())})
+    assert wrong_session.status_code == 409
+    assert wrong_session.json()['code'] == 'session_expired'
+    cli_session = str(uuid4())
+    opened = client.post(project + '/open', headers={
+        'X-OpenDirector-Session': cli_session,
+        'X-OpenDirector-Client-Kind': 'cli',
+    })
+    assert opened.status_code == 200
+    cli_denied = client.post(url, params=params,
+                             headers={'X-OpenDirector-Session': cli_session})
+    assert cli_denied.status_code == 409
+    assert cli_denied.json()['code'] == 'session_expired'
+    assert store.read_versions()[0] == []
+    confirmed = client.post(url, params=params)
+    assert confirmed.status_code == 200, confirmed.text
+    body = confirmed.json()
+    assert body['status'] == 'confirmed' and body['confirmed'] is True
+    assert body['idempotent'] is False and body['recordStatus'] == 'active'
+    assert body['source'] == 'deterministic:v1:observation-confirm'
+    assert body['observationId'] == observation_id
+    assert body['record']['evidence'][0]['observationId'] == observation_id
+    assert body['record']['evidence'][1]['source'] == 'observation-confirm'
+    assert body['record']['evidence'][1]['observationId'] == observation_id
+    versions, corrupt = store.read_versions()
+    assert not corrupt and len(versions) == 1
+    assert versions[0].status == 'active' and versions[0].kind == 'observation'
+    events = [json.loads(line) for line in store.events_path.read_text(encoding='utf-8').splitlines()]
+    assert [item['type'] for item in events] == ['observation', 'confirm']
+    raw_before = store.records_path.read_bytes()
+    replay = client.post(url, params=params)
+    assert replay.status_code == 200, replay.text
+    replayed = replay.json()
+    assert replayed['idempotent'] is True
+    assert replayed['recordId'] == body['recordId']
+    assert replayed['version'] == body['version']
+    assert store.records_path.read_bytes() == raw_before
+    events = [json.loads(line) for line in store.events_path.read_text(encoding='utf-8').splitlines()]
+    assert [item['type'] for item in events] == ['observation', 'confirm']
+    listed = client.get(project + '/memory').json()['records']
+    assert [item['id'] for item in listed] == [body['recordId']]
+    unknown = client.post(project + f'/memory/observations/{uuid4()}/confirm', params=params)
+    assert unknown.status_code == 409
+    assert unknown.json()['code'] == 'observation_unknown'
+
+    second_id = _api_observation(
+        store, pid, CONVERSATION_A, ref, summary='green frame',
+    )
+    second_url = project + f'/memory/observations/{second_id}/confirm'
+    second = client.post(second_url, params=params)
+    assert second.status_code == 200, second.text
+    second_body = second.json()
+    assert second_body['idempotent'] is False
+    assert second_body['observationId'] == second_id
+    assert second_body['recordId'] == body['recordId']
+    latest = fold(store.read_versions()[0]).records[body['recordId']]
+    assert {str(item.observationId) for item in latest.evidence} == {observation_id, second_id}
+    assert len(store.read_versions()[0]) == 2
+
+    wrong_config_id = _api_observation(
+        store, pid, CONVERSATION_A, ref, summary='other config', config=OTHER_FINGERPRINT,
+    )
+    wrong_config = client.post(
+        project + f'/memory/observations/{wrong_config_id}/confirm', params=params,
+    )
+    assert wrong_config.status_code == 409
+    assert wrong_config.json()['code'] == 'observation_stale'
+    stale_id = _api_observation(
+        store, pid, CONVERSATION_A, ref, summary='stale frame',
+    )
+    delete_payload = {'assetIds': [asset['id']], 'clearHistory': True}
+    preview = client.post(project + '/asset-delete-preview', json=delete_payload).json()
+    assert preview['canDelete']
+    deleted = client.post(project + '/commands', json={
+        'type': 'asset.delete', 'commandId': str(uuid4()), 'projectId': str(pid),
+        'payload': {**delete_payload, 'clearHistory': preview['clearsAllUndoRedo']},
+        'expectedVersions': [{'objectType': 'asset', 'id': asset['id'], 'revision': asset['revision']}],
+        'expectedPreview': preview['fingerprint'],
+    })
+    assert deleted.status_code == 200 and deleted.json()['status'] == 'applied'
+    stale = client.post(project + f'/memory/observations/{stale_id}/confirm', params=params)
+    assert stale.status_code == 409 and stale.json()['code'] == 'observation_stale'
+    record_url = project + f"/memory/{body['recordId']}/suppress"
+    assert client.post(record_url).status_code == 200
+    suppressed = client.post(url, params=params)
+    assert suppressed.status_code == 409 and suppressed.json()['code'] == 'observation_suppressed'
+    assert fold(store.read_versions()[0]).records[body['recordId']].status == 'suppressed'
+
+
+def test_off_mode_confirm_does_not_touch_sidecar(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            client, _, project, _, project_dir, _ = api
+            monkeypatch.delenv('OPENDIRECTOR_MEMORY', raising=False)
+            before = {path.relative_to(project_dir).as_posix(): path.read_bytes()
+                      for path in project_dir.rglob('*') if path.is_file()}
+            original = memory_api.MemoryStore
+
+            def forbidden(*args, **kwargs):
+                raise AssertionError('off mode must not construct a memory store')
+
+            memory_api.MemoryStore = forbidden
+            try:
+                response = client.post(
+                    project + f'/memory/observations/{uuid4()}/confirm',
+                    params={'conversationId': str(CONVERSATION_A)},
+                )
+            finally:
+                memory_api.MemoryStore = original
+            assert response.status_code == 200, response.text
+            assert response.json() == {
+                'status': 'confirmed', 'confirmed': False, 'idempotent': True, 'mode': 'off',
+                'observationId': response.json()['observationId'], 'recordId': None,
+                'recordStatus': None, 'source': None, 'version': None, 'record': None,
+            }
+            after = {path.relative_to(project_dir).as_posix(): path.read_bytes()
+                     for path in project_dir.rglob('*') if path.is_file()}
+            assert after == before
+            assert not (project_dir / 'memory').exists()
+
+
 # Memory store
 
 def record(seq, record_uuid, status='active', kind='fact', text='note'):
@@ -590,7 +995,7 @@ def record(seq, record_uuid, status='active', kind='fact', text='note'):
             source='remember',
         ),),
         confidence=0.5,
-        source='test',
+        source='deterministic:v1:remember',
         createdAt='2026-01-01T00:00:00Z',
         updatedAt='2026-01-01T00:00:00Z',
     )

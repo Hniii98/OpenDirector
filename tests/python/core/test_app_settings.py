@@ -33,12 +33,20 @@ from test_tool_tasks import png
 pytestmark = pytest.mark.cpu
 
 
+@pytest.fixture(autouse=True)
+def _isolate_localappdata(tmp_path_factory, isolate_host_runtime_env):
+    isolate_host_runtime_env(tmp_path_factory.mktemp('appdata'), hub_cache=False)
+
+
 # App settings
 
 def test_default_and_saved_settings_survive_application_restart(tmp_path):
     headers = {'X-OpenDirector-Request': '1'}
     store = LocalProjects(tmp_path)
     with TestClient(create_app(store), headers=headers) as client:
+        for engine in client.app.state.local_engines.engines:
+            if hasattr(engine, 'manager'):
+                assert tmp_path.resolve() in engine.manager.layout.root.resolve().parents
         assert client.get('/api/settings').json() == {'removeWatermark': True, 'generatedVideoMaxMiB': 256}
         assert not (store.state_dir / 'settings.json').exists()
         for value in (False, True, False):
@@ -49,6 +57,339 @@ def test_default_and_saved_settings_survive_application_restart(tmp_path):
         assert client.get('/api/settings').json() == {'removeWatermark': False, 'generatedVideoMaxMiB': 256}
     assert read_json(store.state_dir / 'settings.json') == {'version': 1, 'removeWatermark': False}
     assert not store.root.exists()
+
+
+def test_isolated_app_shutdown_preserves_other_workspace_comfyui(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    from opendirector import local_hardware
+    from opendirector.local_comfyui import supervisor
+    from opendirector.local_comfyui.models import h3_lite
+
+    other_workspace = tmp_path / 'other-workspace'
+    test_workspace = tmp_path / 'isolated-workspace'
+    shared_h3_root = tmp_path / 'shared-h3-root'
+    other_workspace.mkdir()
+    test_workspace.mkdir()
+    shared_h3_root.mkdir()
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path / 'desktop'))
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(other_workspace))
+    monkeypatch.setattr(local_hardware, 'host', lambda: local_hardware.Host(
+        system='Windows', arch='ARM64', memory_bytes=64 << 30,
+    ))
+    h3_lite.save_root(shared_h3_root)
+    other_h3 = h3_lite.H3LiteManager()
+    other_h3.layout.ensure()
+    other_entry = (other_h3.layout.source / 'main.py').resolve()
+    other_argv = [
+        str(other_entry),
+        '--models-directory', str(other_h3.layout.models),
+        '--user-directory', str(other_h3.layout.user),
+    ]
+
+    class _Response:
+        status_code = 200
+
+        def json(self):
+            return {'system': {'argv': other_argv}}
+
+    def fake_get(url, timeout=2):
+        if url == 'http://127.0.0.1:18188/system_stats':
+            return _Response()
+        raise supervisor.httpx.ConnectError('closed')
+
+    monkeypatch.setattr(supervisor.httpx, 'get', fake_get)
+    python_exe = Path(sys.base_prefix) / ('python.exe' if os.name == 'nt' else 'bin/python3')
+    if not python_exe.is_file():
+        python_exe = Path(sys.executable)
+    proc = subprocess.Popen(
+        [str(python_exe), '-c', 'import time; time.sleep(60)', '-s', *other_argv],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        monkeypatch.setattr(supervisor, '_pid_on_port', lambda port: proc.pid if port == 18188 else 0)
+        entry_payload = json.dumps({
+            'pid': proc.pid,
+            'port': 18188,
+            'startedAt': 1,
+            'token': 'other-token',
+            'models': str(other_h3.layout.models),
+            'entry': str(other_entry),
+        })
+        other_h3.layout.runtime_state.write_text(entry_payload, encoding='utf-8')
+        with TestClient(create_app(LocalProjects(test_workspace)), headers={'X-OpenDirector-Request': '1'}) as client:
+            for engine in client.app.state.local_engines.engines:
+                if hasattr(engine, 'manager') and engine.manager.layout.root != shared_h3_root:
+                    assert test_workspace.resolve() in engine.manager.layout.root.resolve().parents
+        assert proc.poll() is None
+        assert other_h3.layout.runtime_state.read_text(encoding='utf-8') == entry_payload
+
+        legacy_payload = json.dumps({
+            'pid': proc.pid,
+            'port': 18188,
+            'startedAt': 1,
+            'token': 'legacy-token',
+            'models': str(other_h3.layout.models),
+        })
+        other_h3.layout.runtime_state.write_text(legacy_payload, encoding='utf-8')
+        with TestClient(create_app(LocalProjects(test_workspace)), headers={'X-OpenDirector-Request': '1'}):
+            pass
+        assert proc.poll() is None
+        assert other_h3.layout.runtime_state.read_text(encoding='utf-8') == legacy_payload
+
+        for payload in (entry_payload, legacy_payload):
+            other_h3.layout.runtime_state.write_text(payload, encoding='utf-8')
+            with TestClient(create_app(LocalProjects(test_workspace)), headers={'X-OpenDirector-Request': '1'}) as client:
+                response = client.post(
+                    '/api/local-models/recipes/comfyui-h3-lite/actions',
+                    json={'deploymentId': 'comfyui-h3-lite', 'action': 'remove', 'framework': True},
+                )
+                assert response.status_code == 200, response.text
+            assert proc.poll() is None
+            assert other_h3.layout.runtime_state.read_text(encoding='utf-8') == payload
+
+        def timeout_get(url, timeout=2):
+            raise supervisor.httpx.TimeoutException('slow probe')
+
+        monkeypatch.setattr(supervisor.httpx, 'get', timeout_get)
+        other_h3.layout.runtime_state.write_text(legacy_payload, encoding='utf-8')
+        with TestClient(create_app(LocalProjects(test_workspace)), headers={'X-OpenDirector-Request': '1'}) as client:
+            response = client.post(
+                '/api/local-models/recipes/comfyui-h3-lite/actions',
+                json={'deploymentId': 'comfyui-h3-lite', 'action': 'remove', 'framework': True},
+            )
+            assert response.status_code == 200, response.text
+        assert proc.poll() is None
+        assert other_h3.layout.runtime_state.read_text(encoding='utf-8') == legacy_payload
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10)
+
+
+def test_shared_root_fallback_port_registers_with_token_and_reports_ownership(tmp_path, monkeypatch):
+    from opendirector import installation, local_hardware
+    from opendirector.local_comfyui import supervisor
+    from opendirector.local_comfyui.installer import InstallStatus
+    from opendirector.local_comfyui.models import h3_lite
+
+    other_workspace = tmp_path / 'other-workspace'
+    test_workspace = tmp_path / 'isolated-workspace'
+    shared_h3_root = tmp_path / 'shared-h3-root'
+    other_workspace.mkdir()
+    test_workspace.mkdir()
+    shared_h3_root.mkdir()
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(other_workspace))
+    monkeypatch.setattr(local_hardware, 'host', lambda: local_hardware.Host(
+        system='Windows', arch='ARM64', memory_bytes=64 << 30,
+    ))
+    monkeypatch.setattr(local_hardware, 'nvidia_gpus', lambda: ())
+    h3_lite.save_root(shared_h3_root)
+    other_h3 = h3_lite.H3LiteManager()
+    other_h3.layout.ensure()
+    other_entry = (other_h3.layout.source / 'main.py').resolve()
+    other_argv = [
+        str(other_entry),
+        '--models-directory', str(other_h3.layout.models),
+        '--user-directory', str(other_h3.layout.user),
+    ]
+    foreign_payload = json.dumps({
+        'pid': 77,
+        'port': 18188,
+        'startedAt': 1,
+        'token': 'foreign-token',
+        'models': str(other_h3.layout.models),
+        'entry': str(other_entry),
+    })
+    other_h3.layout.runtime_state.write_text(foreign_payload, encoding='utf-8')
+
+    headers = {'X-OpenDirector-Request': '1'}
+    app = create_app(LocalProjects(test_workspace))
+    engine, _ = app.state.local_engines.resolve(h3_lite.RECIPE_ID)
+    manager = engine.manager
+    manager.layout.runtime.mkdir(parents=True, exist_ok=True)
+    manager.layout.source.mkdir(parents=True, exist_ok=True)
+    (manager.layout.source / 'main.py').touch()
+    manager.layout.python.parent.mkdir(parents=True, exist_ok=True)
+    manager.layout.python.touch()
+    our_argv = [
+        str((manager.layout.source / 'main.py').resolve()),
+        '--models-directory', str(manager.layout.models),
+        '--user-directory', str(manager.layout.user),
+    ]
+    started_18189 = {'alive': False, 'terminated': []}
+
+    class _FakeProcess:
+        pid = 8888
+
+        def poll(self):
+            return None if started_18189['alive'] else 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    class _Response:
+        status_code = 200
+
+        def __init__(self, argv):
+            self._argv = argv
+
+        def json(self):
+            return {'system': {'argv': self._argv}}
+
+    def fake_get(url, timeout=2):
+        if url == 'http://127.0.0.1:18188/system_stats':
+            return _Response(other_argv)
+        if url == 'http://127.0.0.1:18189/system_stats' and started_18189['alive']:
+            return _Response(our_argv)
+        raise supervisor.httpx.ConnectError('closed')
+
+    def fake_popen(args, **kwargs):
+        started_18189['alive'] = True
+        return _FakeProcess()
+
+    def fake_terminate(pid):
+        started_18189['terminated'].append(pid)
+        if pid == 8888:
+            started_18189['alive'] = False
+
+    monkeypatch.setattr(supervisor.httpx, 'get', fake_get)
+    monkeypatch.setattr(supervisor, '_port_available', lambda port: port != 18188)
+    monkeypatch.setattr(supervisor, '_pid_on_port', lambda port: 77 if port == 18188 else (8888 if port == 18189 and started_18189['alive'] else 0))
+    monkeypatch.setattr(supervisor, '_guard_child', lambda _proc: None)
+    monkeypatch.setattr(supervisor.subprocess, 'Popen', fake_popen)
+    monkeypatch.setattr(supervisor, '_terminate', fake_terminate)
+    monkeypatch.setattr(manager.supervisor, '_watch_exit', lambda _proc: None)
+    monkeypatch.setattr(manager.supervisor, 'runtime_pids', lambda: [8888] if started_18189['alive'] else [])
+    monkeypatch.setattr(manager.installer, 'status', lambda *a, **kw: InstallStatus(
+        installed=True, root=str(manager.layout.root), platform_ok=True,
+        source_version='0.49.0', env_ready=True, weights_ready=True, weights_bytes=1,
+        capabilities={'t2v': True}, running=kw.get('running', False),
+        port=kw.get('port'), pid=kw.get('pid'),
+    ))
+
+    with TestClient(app, headers=headers) as client:
+        saved = app.state.local_models.configs.save(
+            'video', 'http://127.0.0.1:18188', h3_lite.MODEL_ID, '',
+            protocol='comfyui', connection_type='self_hosted', local_capabilities=['t2v'],
+        )
+        setup_before = client.get(f'/api/local-models/recipes/{h3_lite.RECIPE_ID}/setup').json()
+        assert setup_before['status']['running'] is False
+        configs_before = client.get('/api/model-configs').json()
+        assert next(item for item in configs_before if item['id'] == saved['id'])['localRuntimeRunning'] is False
+
+        direct_started = manager.start()
+        assert direct_started.port == 18189
+        configs_direct = client.get('/api/model-configs').json()
+        direct_row = next(item for item in configs_direct if item['id'] == saved['id'])
+        assert direct_row['localRuntimeRunning'] is True and direct_row['url'] == 'http://127.0.0.1:18189'
+        assert manager.stop() is True
+        started_18189['terminated'].clear()
+        manager.supervisor.port = 18188
+
+        start_response = client.post(
+            f'/api/local-models/recipes/{h3_lite.RECIPE_ID}/actions',
+            json={'deploymentId': h3_lite.RECIPE_ID, 'action': 'start'},
+        )
+        assert start_response.status_code == 200, start_response.text
+        setup_after = client.get(f'/api/local-models/recipes/{h3_lite.RECIPE_ID}/setup').json()
+        assert setup_after['status']['running'] is True and setup_after['status']['port'] == 18189
+        configs_after = client.get('/api/model-configs').json()
+        comfy_row = next(item for item in configs_after if item.get('url') == 'http://127.0.0.1:18189')
+        assert comfy_row['localRuntimeRunning'] is True
+        client_obj = manager.client()
+        assert client_obj.base_url == 'http://127.0.0.1:18189' and client_obj.token
+        assert other_h3.layout.runtime_state.read_text(encoding='utf-8') == foreign_payload
+        assert manager.supervisor._owned_state_path().is_file()
+
+        monkeypatch.setenv('OPENDIRECTOR_ROOT', str(test_workspace))
+        installation._host_folders = None
+        installation.startup_choice.cache_clear()
+        reopened = h3_lite.H3LiteManager()
+        reopened_running = reopened.supervisor.running()
+        assert reopened_running is not None and reopened_running.port == 18189 and reopened_running.token == client_obj.token
+
+        stop_response = client.post(
+            f'/api/local-models/recipes/{h3_lite.RECIPE_ID}/actions',
+            json={'deploymentId': h3_lite.RECIPE_ID, 'action': 'stop'},
+        )
+        assert stop_response.status_code == 200, stop_response.text
+        assert started_18189['terminated'] == [8888]
+        assert not manager.supervisor._owned_state_path().exists()
+        assert other_h3.layout.runtime_state.read_text(encoding='utf-8') == foreign_payload
+
+
+def test_relocate_rejects_shared_root_with_active_foreign_comfyui(tmp_path, monkeypatch):
+    from opendirector import local_hardware
+    from opendirector.local_comfyui import supervisor
+    from opendirector.local_comfyui.models import h3_lite
+
+    other_workspace = tmp_path / 'other-workspace'
+    test_workspace = tmp_path / 'isolated-workspace'
+    shared_h3_root = tmp_path / 'shared-h3-root'
+    target_dir = tmp_path / 'relocated-h3'
+    other_workspace.mkdir()
+    test_workspace.mkdir()
+    shared_h3_root.mkdir()
+    target_dir.mkdir()
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(other_workspace))
+    monkeypatch.setattr(local_hardware, 'host', lambda: local_hardware.Host(
+        system='Windows', arch='ARM64', memory_bytes=64 << 30,
+    ))
+    monkeypatch.setattr(local_hardware, 'nvidia_gpus', lambda: ())
+    h3_lite.save_root(shared_h3_root)
+    other_h3 = h3_lite.H3LiteManager()
+    other_h3.layout.ensure()
+    sentinel = shared_h3_root / 'sentinel.txt'
+    sentinel.write_text('keep-me', encoding='utf-8')
+    other_entry = (other_h3.layout.source / 'main.py').resolve()
+    other_argv = [
+        str(other_entry),
+        '--models-directory', str(other_h3.layout.models),
+        '--user-directory', str(other_h3.layout.user),
+    ]
+    foreign_payload = json.dumps({
+        'pid': 77,
+        'port': 18188,
+        'startedAt': 1,
+        'token': 'foreign-token',
+        'models': str(other_h3.layout.models),
+        'entry': str(other_entry),
+    })
+    other_h3.layout.runtime_state.write_text(foreign_payload, encoding='utf-8')
+
+    class _Response:
+        status_code = 200
+
+        def json(self):
+            return {'system': {'argv': other_argv}}
+
+    def fake_get(url, timeout=2):
+        if url == 'http://127.0.0.1:18188/system_stats':
+            return _Response()
+        raise supervisor.httpx.ConnectError('closed')
+
+    monkeypatch.setattr(supervisor.httpx, 'get', fake_get)
+    monkeypatch.setattr(supervisor, '_pid_on_port', lambda port: 77 if port == 18188 else 0)
+    monkeypatch.setattr(supervisor.Supervisor, 'pids_in', staticmethod(lambda root: []))
+    monkeypatch.setattr(supervisor.Supervisor, 'runtime_pids', lambda self: [])
+
+    with TestClient(create_app(LocalProjects(test_workspace)), headers={'X-OpenDirector-Request': '1'}) as client:
+        response = client.put(
+            f'/api/local-models/recipes/{h3_lite.RECIPE_ID}/root',
+            json={'path': str(target_dir), 'move': True},
+        )
+        assert response.status_code == 409, response.text
+        assert response.json()['code'] == 'local_model_busy'
+
+    assert sentinel.read_text(encoding='utf-8') == 'keep-me'
+    assert other_h3.layout.runtime_state.read_text(encoding='utf-8') == foreign_payload
+    assert h3_lite.saved_root() == shared_h3_root
+    assert list(target_dir.iterdir()) == []
 
 
 def test_invalid_requests_do_not_change_saved_settings(tmp_path_factory):
@@ -72,7 +413,7 @@ def test_folders_switch_live_and_clear_to_environment(tmp_path, monkeypatch):
     monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path / 'current'))
     monkeypatch.setenv('HF_HOME', str(tmp_path / 'home'))
     monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'weights'))
-    from opendirector.local_h3.moss_runtime import MossManager
+    from opendirector.local_comfyui.image_runtime import MossManager
     from opendirector.local_download_sources import config_root
     monkeypatch.delenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', raising=False)
     monkeypatch.setenv('OPENDIRECTOR_DESKTOP_USER_DATA', str(tmp_path / 'desktop'))
@@ -380,6 +721,14 @@ def test_invalid_video_limits_leave_saved_settings_unchanged(tmp_path_factory):
             assert client.patch('/api/settings', json={'generatedVideoMaxMiB': 512}).status_code == 200
             assert client.patch('/api/settings', json={'generatedVideoMaxMiB': invalid}).status_code == 422
             assert client.get('/api/settings').json()['generatedVideoMaxMiB'] == 512
+
+
+def test_timeline_package_import_ttl_defaults_and_environment_override(tmp_path, monkeypatch):
+    monkeypatch.delenv('OPENDIRECTOR_TIMELINE_PACKAGE_IMPORT_TTL_DAYS', raising=False)
+    assert AppSettings(tmp_path).timeline_package_import_ttl_days() == 7
+    for value, expected in [('3', 3), ('3650', 3650), ('0', 7), ('3651', 7), ('-1', 7), (' 2 ', 7), ('abc', 7)]:
+        monkeypatch.setenv('OPENDIRECTOR_TIMELINE_PACKAGE_IMPORT_TTL_DAYS', value)
+        assert AppSettings(tmp_path).timeline_package_import_ttl_days() == expected
 
 
 def test_video_limit_patch_preserves_watermark_and_overrides_deployment_default(tmp_path, monkeypatch):

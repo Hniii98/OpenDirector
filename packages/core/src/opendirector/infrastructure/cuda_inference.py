@@ -85,8 +85,13 @@ class CudaInferenceBackend(LocalInferenceBackend):
         gpu = self.gpu
         if gpu:
             facts.update(gpuName=gpu.name, vramBytes=gpu.vram_mb << 20, driver=gpu.driver)
-        facts['supported'] = bool(facts['platform'] == 'Linux' and facts['arch'] == 'x86_64'
-                                  and gpu and gpu.vram_mb >= 24 * 1024)
+        if facts['platform'] != 'Linux' or facts['arch'] != 'x86_64':
+            facts['unsupportedReason'] = 'platform'
+        elif not gpu:
+            facts['unsupportedReason'] = 'no_visible_gpu'
+        elif gpu.vram_mb < 24 * 1024:
+            facts['unsupportedReason'] = 'insufficient_vram'
+        facts['supported'] = 'unsupportedReason' not in facts
         return facts
 
     def environment(self):

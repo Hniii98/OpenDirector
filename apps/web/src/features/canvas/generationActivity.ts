@@ -3,6 +3,17 @@ import type { GenerationJob } from "./generationHistory.ts";
 import type { CanvasNode } from "../providers/model.ts";
 import { expectedDuration } from "./generationDurations.ts";
 
+export function videoIssuesByNode(jobs: readonly GenerationJob[]) {
+  const seen = new Set<string>();
+  const issues = new Map<string, GenerationJob>();
+  for (const job of jobs) {
+    if (job.tool || job.outputKind !== "video" || seen.has(job.nodeId)) continue;
+    seen.add(job.nodeId);
+    if (job.videoIssue) issues.set(job.nodeId, job);
+  }
+  return issues;
+}
+
 /** Display ownership may differ from the source retained by task/history APIs. */
 export function jobActivities(
   jobs: readonly GenerationJob[],

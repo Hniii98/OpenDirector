@@ -11,6 +11,7 @@ WORKFLOW = ".github/workflows/desktop-release.yml"
 STAGED_JOBS = {
     "installers / macos",
     "installers / windows",
+    "installers / windows-arm64",
     "wheels / release-ref",
     "wheels / testpypi",
 }

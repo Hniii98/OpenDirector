@@ -28,6 +28,18 @@
         "state": "uploaded",
         "size": 107,
         "browser_download_url": "https://github.com/ThinkFlowLab/OpenDirector/releases/download/v0.1.8/OpenDirector-v0.1.8-win-x64-unsigned.exe.sha256"
+      },
+      {
+        "name": "OpenDirector-v0.1.8-win-arm64-unsigned.exe",
+        "state": "uploaded",
+        "size": 318442112,
+        "browser_download_url": "https://github.com/ThinkFlowLab/OpenDirector/releases/download/v0.1.8/OpenDirector-v0.1.8-win-arm64-unsigned.exe"
+      },
+      {
+        "name": "OpenDirector-v0.1.8-win-arm64-unsigned.exe.sha256",
+        "state": "uploaded",
+        "size": 109,
+        "browser_download_url": "https://github.com/ThinkFlowLab/OpenDirector/releases/download/v0.1.8/OpenDirector-v0.1.8-win-arm64-unsigned.exe.sha256"
       }
     ]
   },
@@ -60,6 +72,18 @@
         "state": "uploaded",
         "size": 107,
         "browser_download_url": "https://github.com/ThinkFlowLab/OpenDirector/releases/download/v0.1.7/OpenDirector-v0.1.7-win-x64-unsigned.exe.sha256"
+      },
+      {
+        "name": "OpenDirector-v0.1.7-win-arm64-unsigned.exe",
+        "state": "uploaded",
+        "size": 310112256,
+        "browser_download_url": "https://github.com/ThinkFlowLab/OpenDirector/releases/download/v0.1.7/OpenDirector-v0.1.7-win-arm64-unsigned.exe"
+      },
+      {
+        "name": "OpenDirector-v0.1.7-win-arm64-unsigned.exe.sha256",
+        "state": "uploaded",
+        "size": 109,
+        "browser_download_url": "https://github.com/ThinkFlowLab/OpenDirector/releases/download/v0.1.7/OpenDirector-v0.1.7-win-arm64-unsigned.exe.sha256"
       }
     ]
   }

@@ -17,21 +17,23 @@ The supported model list and output specifications are built-in declarations. Lo
 - For text-to-video, enter a prompt without image inputs.
 - For first-frame generation, select the first/last-frame mode and fill the first-frame slot.
 - For first-and-last-frame generation, choose `kling-4.5-preview` or `kling-4.0` and fill both slots. Flash supports only a first frame. Frame inputs determine the output aspect ratio.
-- For image references on 4.0 and Flash, select reference mode and attach images. These images guide content or style; they are not first-frame declarations.
+- For image references on all three models, select reference mode and attach images. These images guide content or style; they are not first-frame declarations.
 
-Use JPEG or PNG images up to 30 MB each. Both dimensions must be at least 300 pixels, with an aspect ratio between 2:5 and 5:2. Image reference mode accepts up to ten images, subject to the encoded request-size limit. Frame mode accepts one first frame. Preview and 4.0 also accept one optional last frame.
+Use JPEG or PNG images up to 30 MB each. Both dimensions must be at least 300 pixels, with an aspect ratio between 2:5 and 5:2. Image reference mode accepts up to nine images on Preview and ten on 4.0 and Flash, subject to the encoded request-size limit. Frame mode accepts one first frame. Preview and 4.0 also accept one optional last frame.
 
 Select output specifications supported by the model:
 
 | Model | Resolution | Integer duration | Frame inputs |
 | --- | --- | --- | --- |
-| `kling-4.5-preview` | 480P draft or 1080P | 3–45 seconds | First frame, optional last frame |
+| `kling-4.5-preview` | 480P draft or 1080P | 3–45 seconds | First frame with optional last frame, or 1–9 reference images |
 | `kling-4.0` | 720P or 1080P | 3–30 seconds | First frame, optional last frame |
 | `kling-4.0-flash` | 720P | 3–20 seconds | First frame only |
 
 OpenDirector defaults to five seconds for all three models and uses native audio. Video references, middle frames, remote Elements, voice references, and preserving an input video's audio are outside this integration's supported inputs.
 
 ## Kling 4.5 Preview
+
+For [Multi-Ref](https://klingai.com/document-api/api/video/4-5-preview/image-to-video), check that your account and region support `refer_image`. Attach 1–9 images in reference mode and use @ to assign roles, for example “Use @image_1 for the character and @image_2 for the background.” Leave frame slots empty. Auto defaults to 16:9. Check the opening and trim any remaining reference frames on the timeline.
 
 Enter a prompt for [text](https://klingai.com/document-api/api/video/4-5-preview/text-to-video) or [frame generation](https://klingai.com/document-api/api/video/4-5-preview/image-to-video). The limit is 52,000 English characters or 22,000 non-English characters. Mixed text shares the limit proportionally.
 

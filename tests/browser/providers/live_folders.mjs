@@ -83,7 +83,10 @@ try {
       status: 409, json: { code: "folder_busy", detail: "Busy" },
     }), { times: 1 });
     await assert.rejects(choose("OPENDIRECTOR_ROOT"), /folder_busy/);
+    const picker = settings.locator(".cw-folder-picker");
+    await picker.getByRole("alert").filter({hasText:"Busy"}).waitFor();
     await page.keyboard.press("Escape");
+    await picker.waitFor({state:"detached"});
     await settings.locator(".cw-settings-close").click();
     assert.equal(page.url(), url);
     assert.equal((await editor.innerText()).replace(/\u200b/g, ""), draft);
@@ -93,7 +96,7 @@ try {
     await inline.fill(text + " edited");
     await general();
     const model = await choose("HF_HOME");
-    await settings.locator(".cw-folder-picker").waitFor({state:"detached"});
+    await picker.waitFor({state:"detached"});
     const project = await choose("OPENDIRECTOR_ROOT");
     assert.deepEqual([model.restartRequired, project.restartRequired], [false, false]);
     assert.equal(model.cache, path.join(initial.HF_HOME.current, "New disk", "hub"));

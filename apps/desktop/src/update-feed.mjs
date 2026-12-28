@@ -33,7 +33,11 @@ export function selectRelease(cache, current, platform, arch) {
     throw failure('invalid');
   }
 
-  const system = { 'darwin-arm64': 'mac', 'win32-x64': 'windows' }[`${platform}-${arch}`];
+  const system = {
+    'darwin-arm64': 'mac',
+    'win32-x64': 'windows',
+    'win32-arm64': 'windows-arm64',
+  }[`${platform}-${arch}`];
   const latest = first.tag_name.slice(1);
   const result = {
     latest, compatible: null, notes: '', download: null, release: first.html_url,

@@ -412,6 +412,51 @@ async def check_failed_dispatch_cannot_submit_from_a_new_runner(project, monkeyp
 
 
 @pytest.mark.anyio
+async def test_stale_dispatch_marker_blocks_only_undispatched_automatic_recovery(project, monkeypatch):
+    from opendirector.integrations.generation_errors import transport_failure
+    from opendirector.ports.gateway import gateway
+
+    store, pid, session = project
+    provider = Provider()
+    provider.finish.set()
+    runner, config = runtime(project, provider)
+    target, spec = configure(project, config)
+    command = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
+        payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id)))
+    receipt = runner.prepare(command, session=session)
+    assert receipt.status == 'accepted'
+    job_id, = (str(value) for value in receipt.jobIds)
+    marker_path = runner._dispatch_path(pid, job_id, 'dispatch-pending')
+    gateway().write_json(marker_path, {'version': 1})
+
+    async def fail_submission_once(config, task, submitted):
+        provider.calls.append(task)
+        if len(provider.calls) == 1:
+            raise transport_failure('submit', kind='ConnectError')
+        return 'md', b'Actual generated text'
+
+    try:
+        assert (await runner.recover(pid, job_id, wait=True)).status == 'queued'
+        assert not provider.calls and marker_path.exists()
+        assert runner.get_job(pid, job_id).status == 'queued'
+
+        monkeypatch.setattr(provider, 'generate', fail_submission_once)
+        await runner.recover(pid, job_id, explicit=True, wait=True)
+        failed = runner.get_job(pid, job_id)
+        assert failed.status == 'interrupted' and failed.phase == 'submit'
+        assert failed.errorDetails.providerCode == 'submission_not_sent' and failed.recovery == 'submit'
+        assert len(provider.calls) == 1 and marker_path.exists()
+
+        await runner.recover(pid, job_id, wait=True)
+        succeeded = await asyncio.wait_for(runner.wait_for_job(pid, job_id), 5)
+        assert succeeded.status == 'succeeded'
+        assert len(provider.calls) == 2
+    finally:
+        await runner.close()
+
+
+@pytest.mark.anyio
 async def test_abandoned_dispatch_checkpoint_failure_does_not_block_api_startup(project, monkeypatch, caplog):
     from httpx import ASGITransport, AsyncClient
     from opendirector_api.main import create_app

@@ -241,8 +241,8 @@ class ArtifactRoute:
         self._tried: set[str] = set()
 
     def _fail(self):
-        from opendirector.local_h3.errors import LocalH3Error
-        raise LocalH3Error('local_h3_download', path=self.error_path)
+        from opendirector.local_comfyui.errors import ComfyUIError
+        raise ComfyUIError('local_h3_download', path=self.error_path)
 
     async def select(self):
         health_path = self.root / 'source-health.json'

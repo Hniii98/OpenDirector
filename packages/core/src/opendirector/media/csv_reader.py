@@ -15,7 +15,7 @@ def _check_limit(size):
         raise ProjectError(contract_text('csv_limit'), 413, code='csv_limit')
 
 
-def read_csv(stream, size):
+def _records(stream, size):
     _check_limit(size)
     try:
         text = stream.read().decode('utf-8-sig')
@@ -25,18 +25,31 @@ def read_csv(stream, size):
         raise ProjectError(contract_text('csv_invalid'), 422, code='csv_invalid')
 
     reader = csv.reader(io.StringIO(text, newline=''), strict=True)
-    records = []
-    output_size = len(b'{"records": []}')
+    has_data = False
     start = 1
     try:
         for fields in reader:
-            record = {'startLine': start, 'endLine': reader.line_num, 'fields': fields}
-            output_size += len(json.dumps(record, ensure_ascii=False).encode()) + (2 if records else 0)
-            _check_limit(output_size)
-            records.append(record)
+            has_data = has_data or any(field.strip() for field in fields)
+            yield {'startLine': start, 'endLine': reader.line_num, 'fields': fields}
             start = reader.line_num + 1
     except csv.Error as error:
         raise ProjectError(contract_text('csv_invalid'), 422, code='csv_invalid') from error
-    if not any(field.strip() for record in records for field in record['fields']):
+    if not has_data:
         raise ProjectError(contract_text('csv_empty'), 422, code='csv_empty')
+
+
+def read_csv(stream, size, *, offset=None):
+    records = []
+    output_size = len(b'{"records": []}')
+    total = 0
+    for total, record in enumerate(_records(stream, size), 1):
+        if offset is not None and (total <= offset or len(records) == 100 or output_size > MAX_BYTES):
+            continue
+        output_size += len(json.dumps(record, ensure_ascii=False).encode()) + (2 if records else 0)
+        if offset is None:
+            _check_limit(output_size)
+        if output_size <= MAX_BYTES:
+            records.append(record)
+    if offset is not None:
+        return {'records': records, 'totalRecords': total}
     return {'records': records}

@@ -21,20 +21,23 @@ async function detectPlatform() {
   if (userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(userAgent)
     || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) return {};
   const platform = userAgentData?.platform || navigator.platform;
-  const system = /^mac/i.test(platform) ? "mac" : /^win/i.test(platform) ? "windows" : null;
-  if (!system || !userAgentData?.getHighEntropyValues) return { system };
+  const family = /^mac/i.test(platform) ? "mac" : /^win/i.test(platform) ? "windows" : null;
+  if (!family || !userAgentData?.getHighEntropyValues) return { system: family };
 
   try {
     const { architecture, bitness, wow64 } = await userAgentData.getHighEntropyValues([
       "architecture", "bitness", "wow64",
     ]);
-    if (!architecture || !bitness) return { system };
-    const compatible = system === "mac"
-      ? architecture === "arm" && bitness === "64"
-      : architecture === "x86" && (bitness === "64" || wow64 === true);
-    return { system, compatible };
+    if (!architecture || !bitness) return { system: family };
+    if (family === "mac") {
+      return { system: "mac", compatible: architecture === "arm" && bitness === "64" };
+    }
+    if (architecture === "arm" && bitness === "64") {
+      return { system: "windowsArm64", compatible: true };
+    }
+    return { system: "windows", compatible: architecture === "x86" && (bitness === "64" || wow64 === true) };
   } catch {
-    return { system };
+    return { system: family };
   }
 }
 

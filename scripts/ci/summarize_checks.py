@@ -7,9 +7,12 @@ from pathlib import Path
 def main():
     results = json.loads(os.environ['CHECK_RESULTS'])
     static_enabled = json.loads(os.environ['STATIC_ENABLED'])
-    if not isinstance(static_enabled, bool):
-        raise SystemExit('STATIC_ENABLED must be a JSON boolean')
-    expected = {'static', 'python', 'python-native', 'windows-cli', 'frontend', 'browser', 'desktop'}
+    review_first_enabled = json.loads(os.environ['REVIEW_FIRST_ENABLED'])
+    if not isinstance(static_enabled, bool) or not isinstance(review_first_enabled, bool):
+        raise SystemExit('Gate settings must be JSON booleans')
+    if review_first_enabled and not static_enabled:
+        raise SystemExit('Review-first requires static checks')
+    expected = {'static', 'review-first', 'python', 'python-native', 'windows-cli', 'frontend', 'browser', 'desktop'}
     if set(results) != expected:
         raise SystemExit('Missing or unexpected release-check lanes')
     scope = results['static'].get('outputs', {})
@@ -42,6 +45,8 @@ def main():
         allowed = {'success'}
         if (name == 'desktop' and skip_desktop) or (docs_only and name not in {'static', 'desktop'}):
             allowed = {'skipped'}
+        if name == 'review-first':
+            allowed = {'success'} if review_first_enabled and not docs_only else {'skipped'}
         if name == 'static' and not static_enabled:
             allowed.add('skipped')
         rows.append(f'| {name} | {result} |')
@@ -51,6 +56,9 @@ def main():
     if docs_only:
         summary = ('Documentation-only PR / merge group: static passed; heavy checks intentionally skipped. / '
                    '纯文档 PR / 合并组合：静态通过，按明确范围跳过重检查。')
+    elif review_first_enabled and results['static']['result'] == 'success' and 'review-first' in failed:
+        summary = ('Static passed; independent PRECHECK admission is not successful. Full Release checks cannot pass. / '
+                   '静态检查已通过；独立预审尚未准入，全面检查未通过。')
     elif skip_desktop:
         summary = 'Desktop installers skipped by path scope. / 按变更范围跳过桌面安装检查。'
     report = '\n'.join([

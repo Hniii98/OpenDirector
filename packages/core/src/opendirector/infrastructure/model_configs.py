@@ -23,12 +23,16 @@ from opendirector.domain.providers.video_capabilities import check_video_config
 from opendirector.domain.creation.harness_sources import HARNESS_CAPABILITIES, HARNESS_CONFIG_KINDS, HARNESS_REQUESTABLE, capability_fingerprint, codex_accepts_images, harness_config
 from opendirector.infrastructure.local_projects import child, read_json, write_json
 from opendirector.installation import legacy_state_file
-from opendirector.local_h3 import h3_image, moss
+from opendirector.local_comfyui.models import h3_image, moss, qwen_image
 
 MODEL_KINDS = ("agent", "image", "video", "audio", "vision")
 LOCAL_CAPABILITIES = ("t2v", "i2v", "flf2v", "r2v")
-MOSS_CAPABILITIES = tuple(moss.capabilities(accelerated, profile)
-                          for profile in moss.PROFILES for accelerated in (False, True))
+COMFY_IMAGE_CAPABILITIES = {
+    h3_image.MODEL_ID: (list(h3_image.CAPABILITIES),),
+    qwen_image.MODEL_ID: (list(qwen_image.CAPABILITIES),),
+    moss.MODEL_ID: tuple(moss.capabilities(accelerated, profile)
+                         for profile in moss.PROFILES for accelerated in (False, True)),
+}
 
 
 def _header_text(value):
@@ -38,7 +42,7 @@ def _header_text(value):
 def _validate_local_capabilities(item):
     local = item.get('localCapabilities')
     if item['kind'] == 'image' and item['protocol'] == 'comfyui':
-        allowed = (list(h3_image.CAPABILITIES),) if item['modelId'] == h3_image.MODEL_ID else MOSS_CAPABILITIES
+        allowed = COMFY_IMAGE_CAPABILITIES.get(item['modelId'], ())
         if item['authMode'] != 'none' or local not in allowed:
             raise local_error('local_model_managed')
     elif 'localCapabilities' in item and (

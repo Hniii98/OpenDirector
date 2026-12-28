@@ -65,7 +65,7 @@ try {
     }, { locale });
     let gate = null;
     let failNext = false;
-    await page.route("**/api/local-h3/hardware*", async route => {
+    await page.route("**/api/local-models/recipes/comfyui-h3-lite/hardware*", async route => {
       if (gate) {
         const current = gate;
         gate = null;

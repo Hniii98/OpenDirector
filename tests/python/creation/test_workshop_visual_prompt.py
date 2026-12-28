@@ -644,3 +644,73 @@ def test_captioned_turns_keep_the_other_person_silent_across_a_cut():
             assert listener.format(3-number) in line and listener.format(number) not in line
             assert line.endswith('<d>[English] ' + cue['subtitle']['text'])
         assert prompt.count('<d>') == 2
+
+
+def test_numpy_vad_fallback_platform_gate_and_speech_discrimination(monkeypatch, caplog):
+    import asyncio, builtins, logging, subprocess, sys, types
+    import numpy as np
+    from opendirector.application.character_workshop import CharacterWorkshop
+    from opendirector.media import workshop_dialogue
+
+    real_import, sr = builtins.__import__, 16000
+    pcm16 = lambda x: np.clip(x * 32767.0, -32768, 32767).astype('<i2')
+
+    def hide_vad(exc_cls=ModuleNotFoundError):
+        monkeypatch.setattr(builtins, '__import__', lambda n, *a, **k: (_ for _ in ()).throw(exc_cls('no webrtcvad')) if n == 'webrtcvad' else real_import(n, *a, **k))
+
+    def speech(sec, peak=0.18):
+        n, t = int(sr * sec), np.arange(int(sr * sec), dtype=np.float32) / sr
+        f0, f1, f2 = 135.0 + 25.0 * np.sin(2 * np.pi * 2.3 * t), 520.0 + 240.0 * np.sin(2 * np.pi * 3.1 * t), 1550.0 + 480.0 * np.cos(2 * np.pi * 2.4 * t)
+        phase = 2 * np.pi * np.cumsum(f0) / sr
+        out = sum((np.exp(-0.5 * ((k * f0 - f1) / 140.0) ** 2) + 0.7 * np.exp(-0.5 * ((k * f0 - f2) / 220.0) ** 2) + 0.15 / k) * np.sin(k * phase) for k in range(1, 20))
+        syl = 0.35 + 0.65 * np.abs(np.sin(np.pi * 3.5 * t))
+        sig = out * syl + np.random.default_rng(7).normal(0.0, 0.08, n).astype(np.float32) * (syl < 0.55)
+        return pcm16(sig / (np.max(np.abs(sig)) + 1e-12) * peak)
+
+    def detect(samples, duration):
+        monkeypatch.setattr(workshop_dialogue.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a[0], 0, stdout=samples.tobytes(), stderr=b''))
+        return workshop_dialogue.speech_intervals('clip.mp4', duration)
+
+    hide_vad(ModuleNotFoundError)
+    for plat_sys, plat_cfg in (('win32', 'win-amd64'), ('linux', 'linux-x86_64'), ('darwin', 'macosx-15.0-arm64')):
+        monkeypatch.setattr(workshop_dialogue.sys, 'platform', plat_sys)
+        monkeypatch.setattr(workshop_dialogue.sysconfig, 'get_platform', lambda p=plat_cfg: p)
+        with pytest.raises(ModuleNotFoundError):
+            detect(speech(0.8), 0.8)
+
+    monkeypatch.setattr(workshop_dialogue.sys, 'platform', 'win32')
+    monkeypatch.setattr(workshop_dialogue.sysconfig, 'get_platform', lambda: 'win-amd64')
+    svc = object.__new__(CharacterWorkshop)
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(svc.audio_speech_intervals(types.SimpleNamespace(id='run-x64'), 'clip.mp4', 0.8)) == []
+    assert 'workshop.dialogue_detection_failed' in caplog.text
+
+    monkeypatch.setattr(builtins, '__import__', real_import)
+    fake_vad = types.SimpleNamespace(Vad=lambda mode: types.SimpleNamespace(is_speech=lambda frame, rate: mode == 3 and rate == sr))
+    monkeypatch.setitem(sys.modules, 'webrtcvad', fake_vad)
+    assert detect(speech(0.6), 0.6) == [(0.0, 0.6)]
+
+    monkeypatch.setattr(workshop_dialogue.sysconfig, 'get_platform', lambda: 'win-arm64')
+    hide_vad(ImportError)
+    with pytest.raises(ImportError):
+        detect(speech(0.6), 0.6)
+
+    hide_vad(ModuleNotFoundError)
+    for peak in (0.18, 0.018):
+        cont = detect(speech(1.2, peak), 1.2)
+        assert len(cont) == 1 and cont[0][0] <= 0.04 and cont[0][1] >= 1.14
+    pad = pcm16(np.random.default_rng(42).normal(0.0, 0.001, int(sr * 0.4)))
+    paused = np.concatenate([pad, speech(0.5, 0.16), pad, speech(0.5, 0.018), pad])
+    monkeypatch.setattr(workshop_dialogue.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a[0], 0, stdout=paused.tobytes(), stderr=b''))
+    intervals = asyncio.run(svc.audio_speech_intervals(types.SimpleNamespace(id='run-arm64'), 'clip.mp4', 2.2))
+    assert len(intervals) == 2 and len(dialogue_review_windows(intervals)) == 2
+
+    t, rng = np.arange(sr * 2, dtype=np.float32) / sr, np.random.default_rng(42)
+    for signal in (
+        pcm16(0.15 * np.sin(2 * np.pi * 440 * t)), pcm16(0.018 * np.sin(2 * np.pi * 440 * t)),
+        pcm16(0.15 * np.sin(2 * np.pi * 700 * t)), pcm16(0.10 * np.sin(2 * np.pi * 60 * t)),
+        pcm16(0.05 * sum(np.sin(2 * np.pi * f * t) for f in (261.6, 329.6, 392.0)) + rng.normal(0.0, 0.003, len(t))),
+        pcm16(0.03 * sum(np.sin(2 * np.pi * f * t) for f in (220, 440, 660, 880, 1100)) + rng.normal(0.0, 0.003, len(t))),
+        pcm16(rng.normal(0.0, 0.05, len(t))), np.zeros(len(t), dtype='<i2'),
+    ):
+        assert detect(signal, 2.0) == []

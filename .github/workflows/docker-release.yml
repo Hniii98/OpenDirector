@@ -12,37 +12,120 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: docker-release-ghcr
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+
 jobs:
-  publish:
+  prepare:
     if: >-
       github.repository == 'ThinkFlowLab/OpenDirector' &&
       ((github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v')) ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    concurrency:
-      group: docker-release-ghcr
-      cancel-in-progress: false
+    timeout-minutes: 15
     permissions:
-      packages: write
-      contents: write
-    env:
-      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      contents: read
+      packages: read
+    outputs:
+      orchestrator_sha: ${{ steps.plan.outputs.orchestrator_sha }}
+      revision: ${{ steps.plan.outputs.revision }}
+      before: ${{ steps.plan.outputs.before }}
+      release_id: ${{ steps.plan.outputs.release_id }}
+      recorded: ${{ steps.plan.outputs.recorded }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: main
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify application tag on main
-        run: |
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          git merge-base --is-ancestor "refs/tags/$RELEASE_TAG" HEAD
-          git checkout --detach "refs/tags/$RELEASE_TAG"
       - run: sudo apt-get update && sudo apt-get install -y skopeo
-      - name: Verify the published template and ship the tested image
+      - name: Verify application tag and resolve target platforms
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          python3 -m scripts.ci.docker_release "$RELEASE_TAG"
+          python3 -m scripts.ci.docker_release prepare "$RELEASE_TAG" "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and smoke (${{ matrix.platform }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.prepare.outputs.orchestrator_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out verified release revision
+        env:
+          REVISION: ${{ needs.prepare.outputs.revision }}
+        run: git worktree add --detach "$RUNNER_TEMP/release-source" "$REVISION"
+      - name: Log in to GHCR for existing digest recovery
+        if: matrix.existing_digest != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and smoke test native image
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          EXISTING_DIGEST: ${{ matrix.existing_digest }}
+        run: >-
+          python3 -m scripts.ci.docker_release build
+          "$RELEASE_TAG"
+          "$PLATFORM"
+          "$REVISION"
+          "$RUNNER_TEMP/release-source"
+          "$RUNNER_TEMP/docker-artifact"
+          "$EXISTING_DIGEST"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: docker-release-${{ matrix.arch }}
+          path: ${{ runner.temp }}/docker-artifact
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  publish:
+    if: success() && github.repository == 'ThinkFlowLab/OpenDirector'
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      packages: write
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.prepare.outputs.orchestrator_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: docker-release-*
+          path: ${{ runner.temp }}/docker-artifacts
+          merge-multiple: true
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Publish verified multi-arch image and update release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          BEFORE_DIGEST: ${{ needs.prepare.outputs.before }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          INITIAL_RECORDED: ${{ needs.prepare.outputs.recorded }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          python3 -m scripts.ci.docker_release publish "$RELEASE_TAG" "$REVISION" "$RUNNER_TEMP/docker-artifacts" "$BEFORE_DIGEST" "$RELEASE_ID" "$INITIAL_RECORDED"

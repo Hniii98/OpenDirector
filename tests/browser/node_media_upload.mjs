@@ -65,6 +65,15 @@ try {
   page.on("request", (request) => {
     if (request.method() === "PUT" && request.url().includes("/uploads/")) uploads.push(request.url());
   });
+  let acknowledge;
+  const reloaded = new Promise((resolve) => { acknowledge = resolve; });
+  const commands = `**/api/creation/projects/${project.id}/commands`;
+  await page.route(commands, async (route) => {
+    const response = await route.fetch();
+    const state = await (await fetch(`${base}/api/creation/projects/${project.id}`, { headers })).json();
+    if (state.canvasItems.find((entry) => entry.id === nodeId)?.binding?.role === "material") await reloaded;
+    await route.fulfill({ response }).catch(() => {});
+  });
   const chooser = page.waitForEvent("filechooser");
   await node.getByRole("button", { name: /Upload image/i }).click();
   await (await chooser).setFiles(picture);
@@ -86,16 +95,31 @@ try {
   assert.ok(asset, "the replaced media must be registered as an asset");
   assert.equal(asset.name, picture.name);
 
-  await page.reload();
+  const loading = new Set();
+  page.on("request", (request) => loading.add(request));
+  for (const event of ["requestfinished", "requestfailed"]) page.on(event, (request) => loading.delete(request));
+  await page.reload({ waitUntil: "commit" });
+  acknowledge();
   await page.waitForFunction(() => {
     const workspace = document.querySelector(".cw-workspace");
     return workspace?.getAttribute("aria-busy") === "false" && !workspace.inert;
+  }).catch(async (error) => {
+    console.error("reload did not finish:", await page.locator("body").innerText(), errors,
+      [...loading].map((request) => `${request.method()} ${request.url()}`));
+    throw error;
   });
+  await page.unroute(commands);
   await page.waitForFunction((id) => {
     const image = document.querySelector(`.react-flow__node[data-id="${id}"] img`);
     return Boolean(image && image.complete && image.naturalWidth > 0);
   }, nodeId, { timeout: 20000 });
   assert.equal(await node.locator(".cw-placeholder-upload").count(), 0);
+  assert.equal(await page.locator("dialog.cw-conflicts").count(), 0,
+    "reloading before the save is acknowledged must not report a conflict with the same asset");
+  const recovered = await (await fetch(`${base}/api/creation/projects/${project.id}`, { headers })).json();
+  assert.equal(recovered.canvasItems.find((entry) => entry.id === nodeId).binding.objectRef.assetId, assetId);
+  assert.equal(recovered.assets.length, snapshot.assets.length);
+  assert.equal(uploads.length, 1, "reloading must not upload the same bytes again");
   assert.deepEqual(errors, []);
 
   await node.click({ button: "right" });

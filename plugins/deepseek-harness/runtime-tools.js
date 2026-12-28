@@ -30,6 +30,10 @@ const systemTar =
   process.platform === 'win32' ? join(process.env.SystemRoot, 'System32/tar.exe') : '/usr/bin/tar'
 const verify = (file, hash) => verifyImage(file, hash + '  ' + basename(file))
 
+export function hasManagedTools(target = process.platform + '-' + process.arch) {
+  return Object.hasOwn(targets, target)
+}
+
 export function findTool(tool, path, platform = process.platform, exists = existsSync) {
   const windows = platform === 'win32'
   const paths = windows ? win32 : posix

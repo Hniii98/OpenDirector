@@ -329,9 +329,13 @@ test('only exact official uploaded packages for this release and architecture qu
     assert.equal(state.download, null);
   }
   const cache = await sample(releaseFixtures);
-  for (const [os, arch] of [['darwin', 'x64'], ['win32', 'arm64'], ['linux', 'x64']]) {
+  for (const [os, arch] of [['darwin', 'x64'], ['linux', 'x64']]) {
     assert.equal(selectRelease(cache, '0.1.5', os, arch).status, 'pending');
   }
+  assert.equal(selectRelease(cache, '0.1.5', 'win32', 'x64').download, both.assets[2].browser_download_url);
+  assert.equal(selectRelease(cache, '0.1.5', 'win32', 'arm64').download, both.assets[4].browser_download_url);
+  const x64Only = await sample([{ ...both, assets: both.assets.slice(0, 4) }]);
+  assert.equal(selectRelease(x64Only, '0.1.5', 'win32', 'arm64').status, 'pending');
   const foreign = await sample([{ ...both, html_url: 'https://evil.org' }]);
   assert.throws(() => mac(foreign), { code: 'invalid' });
 });

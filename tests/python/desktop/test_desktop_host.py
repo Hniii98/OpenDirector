@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+from io import StringIO
 import json
 import os
 import socket
@@ -6,6 +8,7 @@ import subprocess
 import sys
 import threading
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
@@ -212,6 +215,61 @@ def test_desktop_rejects_bad_parent_handshake_without_starting(tmp_path):
     assert process.returncode == 1
     assert json.loads(process.stdout)['type'] == 'fatal'
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize('control', ['{"type":"shutdown","requestId":1}\n', ''], ids=['quit', 'eof'])
+def test_desktop_cancels_setup_before_teardown_and_rejects_failed_cleanup(monkeypatch, capsys, control):
+    from opendirector_api import desktop
+
+    events = []
+
+    @asynccontextmanager
+    async def lifespan(app):
+        yield
+        events.append('teardown')
+        raise RuntimeError('worker still running')
+
+    app = FastAPI(lifespan=lifespan)
+    app.state.project_store = None
+    app.state.begin_comfy_shutdown = lambda: events.append('cancel')
+    monkeypatch.setattr(desktop, 'create_app', lambda **kwargs: app)
+    monkeypatch.setattr(desktop, 'initialize_folders', lambda: None)
+    monkeypatch.setattr(desktop, 'runtime_check', lambda: {})
+    monkeypatch.setattr(desktop, 'logging_config', lambda: None)
+    monkeypatch.setenv('OPENDIRECTOR_API_URL', '')
+    monkeypatch.setattr(sys, 'stdin', StringIO('{"type":"initialize","version":1,"port":0}\n' + control))
+
+    with pytest.raises(SystemExit) as exit_status:
+        desktop.main()
+    assert exit_status.value.code == 1
+    assert events == ['cancel', 'teardown']
+    assert 'shutdown-complete' not in [json.loads(line)['type'] for line in capsys.readouterr().out.splitlines()]
+
+
+@pytest.mark.parametrize('control', ['{"type":"shutdown","requestId":1}\n', ''], ids=['quit', 'eof'])
+def test_desktop_early_quit_respects_another_hosts_model_lock(tmp_path, monkeypatch, control):
+    from filelock import FileLock
+
+    from opendirector.application.providers.local_engines import ComfyEngine
+    from opendirector_api import desktop
+
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path / 'models'))
+    monkeypatch.setenv('OPENDIRECTOR_API_URL', '')
+    app = create_app(LocalProjects(tmp_path))
+    engine, _ = app.state.local_engines.resolve('comfyui-h3-lite')
+    stopped = []
+    monkeypatch.setattr(ComfyEngine, 'shutdown', lambda self, **kwargs: stopped.append(self))
+    monkeypatch.setattr(desktop, 'create_app', lambda **kwargs: app)
+    monkeypatch.setattr(desktop, 'initialize_folders', lambda: None)
+    monkeypatch.setattr(desktop, 'runtime_check', lambda: {})
+    monkeypatch.setattr(desktop, 'logging_config', lambda: None)
+    monkeypatch.setattr(sys, 'stdin', StringIO('{"type":"initialize","version":1,"port":0}\n' + control))
+
+    with FileLock(app.state.local_models.backend.root / 'manager.lock'), pytest.raises(SystemExit) as status:
+        desktop.main()
+    assert status.value.code == 3
+    assert not engine.manager.installer.cancel.is_set()
+    assert stopped == []
 
 
 def check_desktop_host_serves_local_web_and_api_with_port_stepping_end_to_end(tmp_path):

@@ -15,6 +15,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from contextvars import ContextVar
 from functools import partial
 from pathlib import Path
 from uuid import UUID
@@ -34,6 +35,7 @@ from opendirector.infrastructure.execution_scheduler import ExecutionScheduler
 from opendirector.infrastructure.creation_catalog import ProjectCatalog
 from opendirector.infrastructure.creation_commit_log import CommitLog
 from opendirector.infrastructure.creation_publication import CommitPublication
+from opendirector.infrastructure.creation_uploads_retention import sweep_expired_uploads
 from opendirector.infrastructure.creation_records import CommitIntent, CommitRecord, durable_json, object_changes
 from opendirector.infrastructure.directories import directory, sync_directory
 from opendirector.infrastructure.local_projects import LocalProjects, child, read_json
@@ -49,6 +51,9 @@ __all__ = [
     'object_index',
     'sync_directory',
 ]
+
+
+request_session: ContextVar[tuple[str, str]] = ContextVar('request_session', default=('', ''))
 
 
 class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
@@ -106,6 +111,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         self._warmed = OrderedDict()
         with local.transaction():
             self._recover()
+        sweep_expired_uploads(self.state_dir)
 
     def _checkpoint(self, stage):
         """Fault-injection boundary. Never participates in production decisions."""
@@ -126,10 +132,12 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         if session is None:
             raise ProjectError('修改工程需要已打开的会话。', 409)
         identifier(session)
-        agent_key = session if browser_only else self.local.agent_session_key(session)
-        lease = db.execute('SELECT path, kind FROM sessions WHERE id IN (?,?) AND project_id=? AND expires>?',
+        request_id, page_id = request_session.get()
+        agent_key = session if browser_only or session == request_id else self.local.agent_session_key(session)
+        lease = db.execute('SELECT path, kind, page_id, handoff FROM sessions LEFT JOIN session_pages ON session_id=id '
+                           'WHERE id IN (?,?) AND project_id=? AND expires>?',
                            (session, agent_key, str(project_id), time.time())).fetchone()
-        if lease is None:
+        if lease is None or (session == request_id and page_id and lease['handoff'] and lease['page_id'] != page_id):
             # A stable code lets the page renew its lease and resend instead of failing every save.
             raise ProjectError('工程已关闭或会话已过期，请重新打开后保存。', 409, code='session_expired')
         if browser_only and lease['kind'] != 'browser':
@@ -223,7 +231,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             raise ProjectError(f'请先保存并关闭工程后再{verb}。', 409, code='storage_busy')
         for entry in self.state_dir.glob(f'creation-upload-{pid}-*.lock'):
             try:
-                with FileLock(entry, timeout=0, thread_local=False):
+                with FileLock(entry, timeout=0, thread_local=False, preserve_lock_file=True):
                     pass
             except Timeout:
                 raise ProjectError(f'工程仍有工具任务，请等待或取消任务后再{verb}。', 409, code='storage_busy') from None
@@ -293,6 +301,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         on_resolved: Callable[[Path], None] | None = None,
         copy_snapshot: bool = True,
         client_partition: str = '', page_id: str = '', kind: str = 'browser',
+        recover_detached: bool = True, handoff: bool = False, on_release: Callable[[str], None] | None = None,
     ) -> tuple[ProjectSnapshot, dict[str, str | None]]:
         if page_id:
             with self.local.lease_db_read() as db:
@@ -321,15 +330,20 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                     raise ProjectError(contract_text('session_expired'), 409, code='session_expired')
             path, manifest, record, validated = resolved
             project = dict(id=str(project_id), path=str(path))
+            previous = db.execute("SELECT project_id FROM sessions WHERE id=? AND project_id!=? AND kind='browser'",
+                                  (session, str(project_id))).fetchone() if on_release else None
             editing = self.local.acquire_edit_lease(
                 db, project, session, persistent=allow_preview or persistent,
                 allow_preview=allow_preview, client_partition=client_partition, page_id=page_id, kind=kind,
+                recover_detached=recover_detached, handoff=handoff,
             )
-            return path, manifest, record, validated, {"mode": "edit" if editing else "preview"}
+            return path, manifest, record, validated, {"mode": "edit" if editing else "preview"}, previous
 
         if client_partition:
             self.local.reap_streams(project_id, client_partition)
-        path, manifest, record, validated, state = self._with_project_fence(project_id, resolve, acquire, write=True)
+        path, manifest, record, validated, state, previous = self._with_project_fence(project_id, resolve, acquire, write=True)
+        if previous and on_release:
+            on_release(previous['project_id'])
         if on_resolved is not None:
             on_resolved(path)
         if not validated:
@@ -341,23 +355,52 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         snapshot = record.snapshot.model_copy(deep=True) if copy_snapshot else record.snapshot
         return snapshot, state
 
-    def open(self, project_id: UUID | str, session: str, *, persistent=False, client_partition='', page_id='', kind='browser') -> ProjectSnapshot:
+    def open(self, project_id: UUID | str, session: str, *, persistent=False, client_partition='',
+             page_id='', kind='browser', handoff=False) -> ProjectSnapshot:
         snapshot, _ = self.open_canvas(project_id, session, allow_preview=False, persistent=persistent,
-                                       client_partition=client_partition, page_id=page_id, kind=kind)
+                                       client_partition=client_partition, page_id=page_id, kind=kind,
+                                       handoff=handoff, recover_detached=not handoff)
         return snapshot
 
-    def editing_state(self, project_id, session):
+    def editing_state(self, project_id, session, *, report_idle=False, page_id=''):
         with self.local.lease_db_read() as db:
-            return self.local.editing_state(db, str(project_id), session)
+            return self.local.editing_state(db, str(project_id), session, report_idle=report_idle, page_id=page_id)
 
-    def take_edit_ownership(self, project_id, session, *, persistent=True, client_partition='', page_id=''):
+    def take_edit_ownership(self, project_id, session, *, persistent=True, client_partition='', page_id='',
+                            only_if_free=False, handoff=False, client_kind='browser'):
         with self._publication_lock(project_id):
             def take(db, resolved):
                 path, _ = resolved
                 return self.local.take_edit_ownership(db, dict(id=str(project_id), path=str(path)), session,
-                                                      persistent=persistent, client_partition=client_partition, page_id=page_id)
+                                                      persistent=persistent, client_partition=client_partition,
+                                                      page_id=page_id, only_if_free=only_if_free, handoff=handoff,
+                                                      client_kind=client_kind)
 
             return self._with_project_fence(project_id, lambda: self._published_manifest(project_id), take, write=True)
+
+    def confirm_edit_handoff(self, project_id, handoff_id, session, *, page_id, accepted, reason=''):
+        with self._publication_lock(project_id):
+            def take(db, resolved):
+                path, _ = resolved
+                return self.local.confirm_edit_handoff(
+                    db, dict(id=str(project_id), path=str(path)), handoff_id, session,
+                    accepted=accepted, reason=reason, page_id=page_id,
+                )
+
+            return self._with_project_fence(project_id, lambda: self._published_manifest(project_id), take, write=True)
+
+    def poll_edit_handoff_status(self, project_id, handoff_id, session, *, page_id, cancel=False):
+        with self.local.lease_db_write() as db:
+            return self.local.handoff_status(db, str(project_id), handoff_id, session, page_id=page_id, cancel=cancel)
+
+    def editing_snapshot(self, project_id, session, *, page_id, report_idle, handoff):
+        with self.local.lease_db_read() as db:
+            db.execute("BEGIN")
+            state = self.local.editing_state(db, str(project_id), session, report_idle=report_idle, page_id=page_id)
+            pending = None
+            if handoff and state['mode'] == 'edit':
+                pending = self.local.pending_edit_handoff(db, str(project_id), session, page_id=page_id)
+            return state, pending
 
     def heartbeat(self, session, project_id):
         self.open(project_id, session)

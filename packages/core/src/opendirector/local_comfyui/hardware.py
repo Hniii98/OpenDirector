@@ -1,20 +1,17 @@
-"""Hardware probe and requirement checks for the local H3 runtime."""
+"""GPU probes, weight verification and installation space for ComfyUI."""
 from __future__ import annotations
 
 import json
 import os
 import tempfile
+import threading
 from collections.abc import Iterable
 from pathlib import Path
 
 from opendirector import local_hardware
-from opendirector.local_h3 import catalog, modelscope
-from opendirector.local_h3.errors import LocalH3Error
+from opendirector.local_comfyui import catalog, modelscope
+from opendirector.local_comfyui.errors import ComfyUIError
 
-MIN_VRAM_MB = 8 * 1024
-RECOMMENDED_VRAM_MB = 16 * 1024
-MIN_RAM_BYTES = 30 * 1024 ** 3
-RECOMMENDED_RAM_BYTES = 64 * 1024 ** 3
 MIN_DRIVER_MAJOR = 580
 GIB = 1024 ** 3
 
@@ -23,11 +20,7 @@ def largest_gpu(devices: tuple[local_hardware.NvidiaGpu, ...]) -> local_hardware
     return max(devices, key=lambda device: device.vram_mb, default=None)
 
 
-def _gib(value: int) -> str:
-    return f'{value / GIB:.1f} GiB'
-
-
-def _driver_major(version: str) -> int:
+def driver_major(version: str) -> int:
     try:
         return int(version.split('.')[0])
     except (ValueError, IndexError):
@@ -131,7 +124,7 @@ def _record_verification(records: dict[str, object], path: Path, stat: os.stat_r
 
 
 def _weight_usage(root: Path, models: Path, files: Iterable[catalog.Artifact],
-                  *, verify: bool = False) -> list[dict[str, object]]:
+                  *, verify: bool = False, cancel: threading.Event | None = None) -> list[dict[str, object]]:
     rows = []
     records = _load_verified_weights()
     changed = False
@@ -145,7 +138,7 @@ def _weight_usage(root: Path, models: Path, files: Iterable[catalog.Artifact],
         same_size = stat is not None and path.is_file() and stat.st_size == item.size
         if verify:
             if same_size:
-                present = modelscope.verify(path, item.size, item.sha256)
+                present = modelscope.verify(path, item.size, item.sha256, cancel=cancel)
                 try:
                     current = path.stat()
                 except OSError:
@@ -196,7 +189,8 @@ def _directory_size(path: Path) -> int:
     return total
 
 
-def runtime_space(root: Path, runtime_ready: bool, runtime_dir: Path | None = None) -> dict[str, object]:
+def runtime_space(root: Path, runtime_ready: bool, runtime_dir: Path | None = None,
+                  *, cancel: threading.Event | None = None) -> dict[str, object]:
     runtime_dir = runtime_dir or root / 'runtime'
     if runtime_ready:
         occupied = _directory_size(runtime_dir / f'portable-{catalog.COMFYUI_VERSION}')
@@ -204,9 +198,9 @@ def runtime_space(root: Path, runtime_ready: bool, runtime_dir: Path | None = No
                 'remainingDownloadBytes': 0, 'reserveBytes': 0, 'longTermBytes': occupied}
     package_cached = 0
     remaining_download = 0
-    for item in catalog.RUNTIME_ARTIFACTS:
+    for item in catalog.runtime_artifacts():
         target = runtime_dir / item.filename
-        if modelscope.verify(target, item.size, item.sha256):
+        if modelscope.verify(target, item.size, item.sha256, cancel=cancel):
             cached = item.size
             remaining = 0
         else:
@@ -232,17 +226,19 @@ def _volume_requirements(root: Path, models: Path, runtime_ready: bool, *,
 
 def space_requirements(root: Path, models: Path, files: Iterable[catalog.Artifact],
                        runtime_ready: bool, *, verify: bool = False,
-                       runtime_cached: int = 0, runtime_dir: Path | None = None) -> list[tuple[Path, int, int, int]]:
-    weights = sum(int(row['remaining']) for row in _weight_usage(root, models, files, verify=verify))
+                       runtime_cached: int = 0, runtime_dir: Path | None = None,
+                       cancel: threading.Event | None = None) -> list[tuple[Path, int, int, int]]:
+    weights = sum(int(row['remaining']) for row in _weight_usage(root, models, files, verify=verify, cancel=cancel))
     return _volume_requirements(runtime_dir or root, models, runtime_ready, runtime_cached=runtime_cached,
                                 weights=weights)
 
 
 def installation_space(root: Path, models: Path, files: Iterable[catalog.Artifact],
                        runtime_ready: bool, *, verify: bool = False,
-                       runtime_cached: int = 0, runtime_dir: Path | None = None) -> tuple[Path, int, int]:
+                       runtime_cached: int = 0, runtime_dir: Path | None = None,
+                       cancel: threading.Event | None = None) -> tuple[Path, int, int]:
     volumes = space_requirements(root, models, files, runtime_ready, verify=verify,
-                                 runtime_cached=runtime_cached, runtime_dir=runtime_dir)
+                                 runtime_cached=runtime_cached, runtime_dir=runtime_dir, cancel=cancel)
     return min(((path, free, runtime + weights) for path, free, runtime, weights in volumes),
                key=lambda entry: entry[1] - entry[2])
 
@@ -286,23 +282,41 @@ def artifact_space_plan(root: Path, models: Path, selected: Iterable[catalog.Art
         'cachedBytes': 0,
         'deficitBytes': 0,
     } for path, free, runtime_needed, weights_remaining in requirements]
-    root_index = next((index for index, (path, *_rest) in enumerate(requirements) if path == runtime_root), 0)
-    models_index = next((index for index, (path, *_rest) in enumerate(requirements) if path == models),
-                        root_index)
+    volume_paths = [path for path, *_rest in requirements]
+    runtime_index = next((index for index, path in enumerate(volume_paths) if path == runtime_root), 0)
+    models_index = next((index for index, path in enumerate(volume_paths) if path == models), runtime_index)
+
+    def volume_index(target: Path) -> int:
+        resolved = target.resolve()
+        matched = next((index for index, path in enumerate(volume_paths) if _same_volume(resolved, path)), None)
+        if matched is not None:
+            return matched
+        volume_paths.append(resolved)
+        volumes.append({
+            'volume': volume_label(resolved),
+            'freeBytes': local_hardware.disk_free_bytes(resolved),
+            'newDownloadBytes': 0,
+            'longTermBytes': 0,
+            'installPeakBytes': 0,
+            'cachedBytes': 0,
+            'deficitBytes': 0,
+        })
+        return len(volumes) - 1
+
     for item in selected_files:
         row = usage[item.path]
-        index = models_index if row['location'] == 'models' else root_index
+        index = models_index if row['location'] == 'models' else volume_index(Path(row['path']))
         volumes[index]['cachedBytes'] += int(row['cached'])
         volumes[index]['newDownloadBytes'] += int(row['remaining'])
     if has_selection:
-        volumes[root_index]['newDownloadBytes'] += int(runtime['remainingDownloadBytes'])
+        volumes[runtime_index]['newDownloadBytes'] += int(runtime['remainingDownloadBytes'])
     if retained_files:
         for item in retained_files:
             row = usage[item.path]
-            index = models_index if row['location'] == 'models' else root_index
+            index = models_index if row['location'] == 'models' else volume_index(Path(row['path']))
             volumes[index]['longTermBytes'] += item.size
-        volumes[root_index]['cachedBytes'] += runtime_cached
-        volumes[root_index]['longTermBytes'] += int(runtime['longTermBytes'])
+        volumes[runtime_index]['cachedBytes'] += runtime_cached
+        volumes[runtime_index]['longTermBytes'] += int(runtime['longTermBytes'])
     for row in volumes:
         row['deficitBytes'] = max(0, row['installPeakBytes'] - row['freeBytes'])
     totals = {
@@ -320,107 +334,7 @@ def artifact_space_plan(root: Path, models: Path, selected: Iterable[catalog.Art
     }
 
 
-def space_plan(root: Path, models: Path, capabilities=None, *, runtime_ready: bool = False,
-               installed: Iterable[str] = (), verify: bool = False, runtime_dir: Path | None = None) -> dict[str, object]:
-    selected_ids = catalog.selected_capabilities(capabilities)
-    installed_ids = catalog.selected_capabilities(tuple(installed))
-    retained_ids = tuple(dict.fromkeys((*selected_ids, *installed_ids)))
-    return artifact_space_plan(
-        root, models, catalog.artifacts_for(selected_ids),
-        retained=catalog.artifacts_for(retained_ids), runtime_ready=runtime_ready,
-        verify=verify, capabilities=selected_ids, installed_capabilities=installed_ids, runtime_dir=runtime_dir)
-
-
 def require_space(target: Path, free: int, needed: int) -> None:
     if free < needed:
-        raise LocalH3Error('local_h3_space', needed=f'{needed / GIB:.2f}',
+        raise ComfyUIError('local_h3_space', needed=f'{needed / GIB:.2f}',
                            volume=volume_label(target), freeBytes=free, requiredBytes=needed)
-
-
-def checks(capabilities: list[str] | tuple[str, ...] | None, root: Path,
-           models: Path | None = None, *, runtime_ready: bool = False,
-           installed: Iterable[str] = (), verify: bool = False, runtime_dir: Path | None = None) -> dict[str, object]:
-    """Detected values plus pass/fail rows for the selected capabilities."""
-    devices = local_hardware.nvidia_gpus()
-    detected_gpu = largest_gpu(devices or ())
-    host = local_hardware.host()
-    is_windows_x64 = catalog.supported_host(host.system, host.arch)
-    ram = host.memory_bytes or 0
-    models_path = models or root
-    try:
-        plan = space_plan(root, models_path, capabilities, runtime_ready=runtime_ready,
-                          installed=installed, verify=verify, runtime_dir=runtime_dir)
-    except OSError:
-        selected_ids = catalog.selected_capabilities(capabilities)
-        installed_ids = catalog.selected_capabilities(tuple(installed))
-        retained_ids = tuple(dict.fromkeys((*selected_ids, *installed_ids)))
-        selected_files = catalog.artifacts_for(selected_ids)
-        retained_files = catalog.artifacts_for(retained_ids)
-        selected_weights = sum(item.size for item in selected_files)
-        retained_weights = sum(item.size for item in retained_files)
-        runtime = runtime_space(root, runtime_ready, runtime_dir)
-        has_selection = bool(selected_files)
-        new_download = selected_weights + (
-            int(runtime['remainingDownloadBytes']) if has_selection else 0)
-        runtime_reserve = (0 if runtime_ready or not has_selection
-                           else max(0, catalog.EXTRA_BYTES - int(runtime['cachedBytes'])))
-        install_peak = selected_weights + runtime_reserve
-        long_term = retained_weights + (int(runtime['longTermBytes']) if retained_files else 0)
-        cached = int(runtime['cachedBytes']) if retained_files else 0
-        free = 0
-        plan = {
-            'capabilities': list(selected_ids),
-            'installedCapabilities': list(installed_ids),
-            'verifiedArtifacts': [],
-            'runtime': runtime,
-            'volumes': [{'volume': volume_label(root), 'freeBytes': 0,
-                         'newDownloadBytes': new_download, 'longTermBytes': long_term,
-                         'installPeakBytes': install_peak, 'cachedBytes': cached,
-                         'deficitBytes': install_peak}],
-            'totals': {'newDownloadBytes': new_download, 'longTermBytes': long_term,
-                       'installPeakBytes': install_peak, 'cachedBytes': cached,
-                       'deficitBytes': install_peak},
-            'ok': False,
-        }
-    volumes = plan['volumes']
-    if volumes:
-        worst = min(volumes, key=lambda row: row['freeBytes'] - row['installPeakBytes'])
-        free = int(worst['freeBytes'])
-        needed = int(worst['installPeakBytes'])
-        disk_ok = all(row['deficitBytes'] == 0 for row in volumes)
-    else:
-        free = needed = 0
-        disk_ok = True
-    rows = [
-        {'id': 'os', 'ok': is_windows_x64,
-         'detected': 'Windows x64' if is_windows_x64 else f'{host.system} {host.arch}',
-         'required': 'Windows x64'},
-        {'id': 'gpu', 'ok': detected_gpu is not None,
-         'detected': detected_gpu.name if detected_gpu else '未检测到',
-         'required': 'NVIDIA GeForce（驱动 ≥ 580）'},
-        {'id': 'vram', 'ok': bool(detected_gpu and round(detected_gpu.vram_mb / 1024) >= 8),
-         'detected': f'{detected_gpu.vram_mb / 1024:.0f} GiB' if detected_gpu else '未知',
-         'required': '≥ 8 GiB（推荐 16 GiB）'},
-        {'id': 'ram', 'ok': ram >= MIN_RAM_BYTES,
-         'detected': f'{ram / GIB:.1f} GiB' if ram else '未知',
-         'required': '≥ 30 GiB（推荐 64 GiB）'},
-        {'id': 'disk', 'ok': disk_ok,
-         'detected': _gib(free) if free else '未知',
-         'required': f'≥ {_gib(needed)}'},
-        {'id': 'driver', 'ok': bool(detected_gpu and _driver_major(detected_gpu.driver) >= MIN_DRIVER_MAJOR),
-         'detected': detected_gpu.driver if detected_gpu else '未知',
-         'required': f'≥ {MIN_DRIVER_MAJOR}'},
-    ]
-    return {
-        'ok': all(row['ok'] for row in rows),
-        'gpuProbe': 'unknown' if devices is None else 'available' if devices else 'empty',
-        'detected': {'gpu': detected_gpu.name if detected_gpu else None,
-                     'vramMb': detected_gpu.vram_mb if detected_gpu else None,
-                     'driver': detected_gpu.driver if detected_gpu else None,
-                     'ramBytes': ram, 'diskFreeBytes': free},
-        'required': {'vramMb': MIN_VRAM_MB, 'recommendedVramMb': RECOMMENDED_VRAM_MB,
-                     'ramBytes': MIN_RAM_BYTES, 'recommendedRamBytes': RECOMMENDED_RAM_BYTES,
-                     'driverMajor': MIN_DRIVER_MAJOR, 'diskBytes': needed},
-        'checks': rows,
-        'space': plan,
-    }

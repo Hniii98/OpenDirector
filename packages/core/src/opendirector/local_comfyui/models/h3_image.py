@@ -1,10 +1,12 @@
 """Pinned ComfyUI H3 Image weights and native editing graph."""
 from opendirector.local_download_sources import ORIGINS
-from opendirector.local_h3.catalog import Artifact
+from opendirector.local_comfyui.catalog import Artifact
 
 MODEL_ID = 'MiniMaxAI/MiniMax-H3-Image'
 RECIPE_ID = 'comfyui-h3-image'
 REVISION = 'bacff39403ac8e4a4cb6e34d5a130455b3da3bf2'
+PORT = 18388
+FOLDER = 'local-minimax-image'
 CAPABILITIES = ('t2i', 'i2i')
 DIFFUSION = Artifact('diffusion_models/minimax_h3_image_pruned_w4a8.safetensors',
                      12_549_794_530, '517cc19b85348386f4df7c806dce80d839d0899e7cdaa3e1dbb09de964381dbb')

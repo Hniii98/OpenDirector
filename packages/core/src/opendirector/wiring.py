@@ -5,6 +5,7 @@ entrypoints call ``configure_runtime`` before executing commands or opening
 storage-backed services.
 """
 import asyncio
+import threading
 from pathlib import Path
 
 from opendirector.application.creation.creation_commands import register_creation_commands
@@ -23,6 +24,7 @@ from opendirector.infrastructure.generation_results import GenerationResults
 from opendirector.infrastructure.library_store import LibraryStore
 from opendirector.infrastructure.library_store import media_kind as library_media_kind
 from opendirector.infrastructure.library_store import now as library_timestamp
+from opendirector.infrastructure.skill_library_store import SkillLibraryStore
 from opendirector.infrastructure.local_projects import child as child_path
 from opendirector.infrastructure.local_projects import read_json as read_json_file
 from opendirector.infrastructure.local_projects import write_json as write_json_file
@@ -35,6 +37,8 @@ class InfrastructureGateway:
 
     def __init__(self) -> None:
         self._motion_frames = ChromeMotionFrameProvider()
+        self._library_lock = threading.Lock()
+        self._libraries: dict[Path, LibraryStore] = {}
 
     def child(self, directory: Path, name: str) -> Path:
         return child_path(directory, name)
@@ -101,7 +105,17 @@ class InfrastructureGateway:
         return GenerationResults(directory, task_id, video_limit_mib=video_limit_mib)
 
     def library(self, state_dir: Path):
-        return LibraryStore(state_dir)
+        key = Path(state_dir).resolve()
+        with self._library_lock:
+            store = self._libraries.get(key)
+            if store is None:
+                store = LibraryStore(key, maintain=False)
+                self._libraries[key] = store
+        store.ensure_maintained()
+        return store
+
+    def skill_library(self, state_dir: Path):
+        return SkillLibraryStore(state_dir)
 
     def media_kind(self, mime: str, name: str = ''):
         return library_media_kind(mime, name)

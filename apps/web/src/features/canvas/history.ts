@@ -103,7 +103,7 @@ export function redo(history: CanvasHistory): CanvasHistory {
   };
 }
 
-function sameNode(a: CanvasNode, b: CanvasNode): boolean {
+export function sameCanvasNode(a: CanvasNode, b: CanvasNode): boolean {
   if (a === b) return true;
   return (
     a.id === b.id &&
@@ -148,7 +148,7 @@ function sameContent(a: CanvasDocument, b: CanvasDocument): boolean {
   if (a.nodes.length !== b.nodes.length || a.edges.length !== b.edges.length)
     return false;
   return (
-    a.nodes.every((node, index) => sameNode(node, b.nodes[index]!)) &&
+    a.nodes.every((node, index) => sameCanvasNode(node, b.nodes[index]!)) &&
     a.edges.every((edge, index) => sameCanvasEdge(edge, b.edges[index]))
   );
 }
@@ -160,7 +160,7 @@ export function sameCanvasContent(a: CanvasDocument, b: CanvasDocument) {
       hiddenB = b.hiddenNodes ?? [];
     return (
       hiddenA.length === hiddenB.length &&
-      hiddenA.every((node, index) => sameNode(node, hiddenB[index]!))
+      hiddenA.every((node, index) => sameCanvasNode(node, hiddenB[index]!))
     );
   }
   return false;

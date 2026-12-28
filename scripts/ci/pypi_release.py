@@ -15,14 +15,14 @@ INDEXES = {
     "testpypi": ("https://test.pypi.org", "https://test.pypi.org/legacy/"),
     "pypi": ("https://pypi.org", "https://upload.pypi.org/legacy/"),
 }
-PLATFORMS = ("macosx_15_0_arm64", "manylinux_2_35_x86_64", "win_amd64")
+PLATFORMS = ("macosx_15_0_arm64", "manylinux_2_35_x86_64", "win_amd64", "win_arm64")
 
 
 def checked_wheels(directory, version):
     expected = {f"opendirector-{version}-py3-none-{platform}.whl" for platform in PLATFORMS}
     checksums = wheel_hashes(directory)
     if checksums.keys() != expected:
-        raise ValueError(f"Expected the three release wheels. Found: {', '.join(checksums)}")
+        raise ValueError(f"Expected the {len(PLATFORMS)} release wheels. Found: {', '.join(checksums)}")
     for filename, digest in checksums.items():
         if (directory / f"{filename}.sha256").read_text().split() != [digest, f"*{filename}"]:
             raise ValueError(f"Wheel checksum mismatch: {filename}")

@@ -66,7 +66,10 @@ export function ModelSettings({
   }, [visibleIds, catalog.connected, checkAvailability]);
   return (
     <div className="cw-model-settings">
-      {!catalog.connected && (
+      {!catalog.connected && catalog.loading && (
+        <div className="cw-settings-notice" role="status">{t("modelSetup.loading")}</div>
+      )}
+      {!catalog.connected && !catalog.loading && (
         <div className="cw-settings-notice" role="alert">
           <span>{catalog.error || t("models.readFailed")}</span>
           <button

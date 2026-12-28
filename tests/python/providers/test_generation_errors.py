@@ -34,6 +34,18 @@ def test_unknown_429_does_not_diagnose_account_quota():
     assert '不会自动重新提交' in str(error)
 
 
+@pytest.mark.parametrize(('status', 'category'), [(401, 'authentication'), (403, 'permission'), (503, 'temporary')])
+def test_download_retains_access_diagnostics(status, category):
+    from opendirector.integrations.generation_errors import provider_failure
+    details = provider_failure({'message': f'{SECRET} {SIGNED_URL}'}, stage='download', http_status=status).details
+    assert (details.stage, details.httpStatus, details.category) == ('download', status, category)
+    if category == 'temporary':
+        assert '恢复下载' in details.suggestion
+    else:
+        assert 'API Key' in details.suggestion
+    assert SECRET not in details.model_dump_json() and SIGNED_URL not in details.model_dump_json()
+
+
 def make_project_case(tmp_path):
     store, pid, session = new_project(tmp_path)
     return store, {'id': str(pid)}, session

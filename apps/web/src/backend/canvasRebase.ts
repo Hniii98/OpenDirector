@@ -1,5 +1,7 @@
 import { ancestors } from "../features/canvas/hierarchy.ts";
-import { sameCanvasEdge } from "../features/canvas/history.ts";
+import { assetSource } from "./assetSource.ts";
+import { sameCanvasEdge, sameCanvasNode } from "../features/canvas/history.ts";
+import { generationEditSettings } from "../features/canvas/generationSettings.ts";
 import type { CanvasDocument, CanvasEdge, CanvasNode } from "../features/providers/model.ts";
 
 const groups = {
@@ -46,6 +48,41 @@ function equal(a: unknown, b: unknown): boolean {
 const fields = new Map(Object.entries(groups).flatMap(([group, keys]) =>
   keys.map((key) => [key, group as Group] as const)));
 
+function canonicalSettings(node: CanvasNode) {
+  const settings = node.data.settings;
+  if (
+    !settings?.mode ||
+    !["image", "video", "audio"].includes(node.type) ||
+    settings.mode !== node.type ||
+    node.data.kind !== node.type
+  ) return settings;
+  return generationEditSettings(node);
+}
+
+function canonicalNode(node: CanvasNode) {
+  const settings = canonicalSettings(node);
+  return {
+    ...node,
+    zIndex: node.zIndex ?? 0,
+    data: {
+      ...node.data,
+      ...(settings !== node.data.settings ? { settings: settings! } : {}),
+      promptContent: node.data.promptContent ?? [],
+      promptMentions: node.data.promptMentions ?? [],
+    },
+  } as CanvasNode;
+}
+
+function comparisonParts(node: CanvasNode) {
+  const canonical = canonicalNode(node);
+  return parts(canonical);
+}
+
+function sameRecoveredNode(a?: CanvasNode, b?: CanvasNode) {
+  if (!a || !b) return a === b;
+  return sameCanvasNode(canonicalNode(a), canonicalNode(b));
+}
+
 function parts(node: CanvasNode) {
   const { data, ...outer } = node;
   const { settings, ...inner } = data;
@@ -74,6 +111,23 @@ function assemble(values: ReturnType<typeof parts>) {
   return { ...result.outer, data: result.inner } as CanvasNode;
 }
 
+export function canvasDraftNodeBase(
+  before?: CanvasNode, after?: CanvasNode, submitted?: CanvasNode, remote?: CanvasNode, projectId?: string,
+) {
+  if (projectId && !before && submitted && remote && samePastedImage(projectId, submitted, remote))
+    return after ? submitted : remote;
+  if (equal(before, after) || equal(submitted, remote)) return submitted;
+  if (!before || !after || !submitted || !remote) return before;
+  const base = parts(before), local = parts(after), sent = parts(submitted), server = parts(remote);
+  for (const key of new Set([...base.keys(), ...sent.keys()])) {
+    const value = sent.get(key);
+    if (!equal(base.get(key), local.get(key)) && !equal(value, server.get(key))) continue;
+    if (value) base.set(key, value);
+    else base.delete(key);
+  }
+  return assemble(base);
+}
+
 const byId = <T extends { id: string }>(values: T[]) => new Map(values.map((v) => [v.id, v]));
 
 function offset(node: CanvasNode, nodes: Map<string, CanvasNode>) {
@@ -98,6 +152,32 @@ function inputs(edges: CanvasEdge[], id: string) {
   return edges.filter((edge) => edge.target === id);
 }
 
+function samePastedImage(projectId: string, local: CanvasNode, remote: CanvasNode) {
+  const { backendAssetId, copiedSourceId, src } = local.data;
+  if (local.type !== "image" || !copiedSourceId || !backendAssetId) return false;
+  const source = src?.startsWith("blob:") ? assetSource(projectId, backendAssetId) : src;
+  return sameCanvasNode({ ...local, data: { ...local.data, src: source } }, remote);
+}
+
+function sameTextMaterialization(local: CanvasNode, remote: CanvasNode) {
+  if (local.type !== "text" || remote.type !== "text") return false;
+  const left = local.data as Record<string, unknown>;
+  const right = remote.data as Record<string, unknown>;
+  if (typeof left.text !== "string" || left.text !== right.text) return false;
+  if (left.backendAssetId || !right.backendAssetId) return false;
+  for (const key of groups.media) {
+    if (key === "text") continue;
+    if (left[key] !== undefined && !equal(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+function sameAssetMedia(local: CanvasNode, remote: CanvasNode) {
+  const left = local.data, right = remote.data;
+  return Boolean(left.backendAssetId) && left.backendAssetId === right.backendAssetId &&
+    left.src === right.src && left.mediaRole === right.mediaRole && left.text === right.text;
+}
+
 function sameEdges(left: CanvasEdge[], right: CanvasEdge[]) {
   return left.length === right.length && left.every((edge, index) => sameCanvasEdge(edge, right[index]));
 }
@@ -119,6 +199,15 @@ function install(document: CanvasDocument, nodes: Map<string, CanvasNode>, edges
 
 export function rebaseCanvasDocument(base: CanvasDocument, local: CanvasDocument, remote: CanvasDocument): CanvasRebaseResult {
   const before = byId(base.nodes), mine = byId(local.nodes), theirs = byId(remote.nodes);
+  const revealed = new Set<string>();
+  for (const node of base.hiddenNodes ?? []) {
+    if (!mine.has(node.id) || before.has(node.id)) continue;
+    revealed.add(node.id);
+    before.set(node.id, node);
+  }
+  for (const node of remote.hiddenNodes ?? []) {
+    if (revealed.has(node.id) && !theirs.has(node.id)) theirs.set(node.id, node);
+  }
   const nodes = new Map(theirs), edges = byId(remote.edges);
   const conflicts = new Map<string, NodeRebaseConflict>();
   const conflict = (id: string) => {
@@ -144,9 +233,9 @@ export function rebaseCanvasDocument(base: CanvasDocument, local: CanvasDocument
   for (const id of new Set([...before.keys(), ...mine.keys(), ...theirs.keys()])) {
     const b = before.get(id), l = mine.get(id), r = theirs.get(id);
     if (!b || !l || !r) {
-      if (equal(l, r)) continue;
+      if (sameRecoveredNode(l, r) || (!b && l && r && samePastedImage(remote.id, l, r))) continue;
       const changedLinks = b && !sameEdges(connected(base.edges, id), connected(l ? local.edges : remote.edges, id));
-      if ((!equal(l, b) && !equal(r, b)) || changedLinks) {
+      if (revealed.has(id) || (!equal(l, b) && !equal(r, b)) || changedLinks) {
         coupleEdges(id, connected);
       } else if (equal(r, b)) {
         if (l) nodes.set(id, l);
@@ -156,20 +245,24 @@ export function rebaseCanvasDocument(base: CanvasDocument, local: CanvasDocument
     }
     if (l === b && r === b) continue;
     const original = parts(b), left = parts(l), right = parts(r);
+    const baseParts = comparisonParts(b), localParts = comparisonParts(l), remoteParts = comparisonParts(r);
     const keep = new Map(right), take = new Map(right);
+    const sameMedia = sameTextMaterialization(l, r) || sameAssetMedia(l, r);
     const ancestorMoved = !equal(offset(l, mine), offset(r, theirs));
     for (const key of new Set([...original.keys(), ...left.keys(), ...right.keys()])) {
       const a = original.get(key), x = left.get(key), y = right.get(key);
+      const ac = baseParts.get(key), xc = localParts.get(key), yc = remoteParts.get(key);
+      if (key === "media" && sameMedia && !equal(ac, yc)) continue;
       const guard = key === "geometry_hierarchy" && ancestorMoved &&
         ((!equal(a, x) && !equal(offset(b, before), offset(r, theirs))) ||
          (!equal(a, y) && !equal(offset(b, before), offset(l, mine))));
       const references = key === "video_references" &&
         ((!equal(a, x) && !sameEdges(inputs(base.edges, id), inputs(remote.edges, id))) ||
          (!equal(a, y) && !sameEdges(inputs(base.edges, id), inputs(local.edges, id))));
-      if (!guard && !references && (equal(a, x) || equal(x, y))) continue;
+      if (!guard && !references && (equal(ac, xc) || equal(xc, yc))) continue;
       if (x) keep.set(key, x);
       else keep.delete(key);
-      if (guard || references || !equal(a, y)) {
+      if (guard || references || !equal(ac, yc)) {
         const entry = conflict(id);
         if (Object.hasOwn(groups, key)) entry.groups.push(key as Group);
         if (references) coupleEdges(id, inputs);

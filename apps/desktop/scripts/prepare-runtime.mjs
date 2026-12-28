@@ -19,8 +19,13 @@ function run(command, args, env = process.env) {
 const pythonDirectory = join(runtime, 'python');
 rmSync(pythonDirectory, { recursive: true, force: true });
 mkdirSync(join(runtime, 'bin'), { recursive: true });
-run('uv', ['python', 'install', '3.12', '--install-dir', pythonDirectory, '--no-bin']);
 const architecture = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+const pythonRequest = process.platform === 'win32'
+  ? `cpython-3.12-windows-${architecture}-none`
+  : process.platform === 'darwin'
+    ? `cpython-3.12-macos-${architecture}-none`
+    : '3.12';
+run('uv', ['python', 'install', pythonRequest, '--install-dir', pythonDirectory, '--no-bin']);
 const installations = readdirSync(pythonDirectory, { withFileTypes: true });
 // uv leaves a version-less alias beside the concrete distribution (a symlink on POSIX, a junction on
 // Windows). A Windows-target package dereferences that link while archiving, so keeping it would copy
@@ -34,7 +39,7 @@ const python = join(pythonDirectory, distribution, process.platform === 'win32' 
 const wheels = join(root, 'build/desktop-wheel');
 rmSync(wheels, { recursive: true, force: true });
 mkdirSync(wheels, { recursive: true });
-run('uv', ['build', '--wheel', '--out-dir', wheels], { ...process.env, OPENDIRECTOR_DESKTOP_WHEEL: '1' });
+run('uv', ['build', '--wheel', '--python', python, '--out-dir', wheels], { ...process.env, OPENDIRECTOR_DESKTOP_WHEEL: '1' });
 const wheel = readdirSync(wheels).find(name => name.startsWith('opendirector-') && name.endsWith('.whl'));
 if (!wheel) throw new Error('OpenDirector wheel was not produced');
 const constraints = join(wheels, 'runtime-constraints.txt');

@@ -59,7 +59,7 @@ In **Settings → About**, select **Check for updates**. You can also use the **
 
 The packaged app checks public GitHub releases daily by default. It waits one minute after launch, then checks hourly whether a day has passed since the last success. Turn off **Check for updates automatically** in About to check manually only. Development builds support manual checks only. Preferences and cached release details stay outside your projects. Requests carry no project data or account credentials.
 
-A badge appears when a newer installer is available for macOS arm64 or Windows x64. Open the badge to read the release notes formatted in Markdown. The app hides remote images and displays link labels as text. Open the official release page to follow links. If the latest release lacks your installer, you may see an earlier compatible upgrade. If no compatible upgrade exists, About links to the release without offering a download.
+A badge appears when a newer installer is available for macOS arm64, Windows x64, or Windows arm64. Open the badge to read the release notes formatted in Markdown. The app hides remote images and displays link labels as text. Open the official release page to follow links. If the latest release lacks your installer, you may see an earlier compatible upgrade. If no compatible upgrade exists, About links to the release without offering a download.
 
 - **Download** opens the official installer link in your system browser. You choose when to install and restart. The Mac build uses an ad hoc signature. The Windows installer is unsigned.
 - **Remind me later** closes the details and keeps the badge.
@@ -193,3 +193,11 @@ After updating source, rerun `py -3.12 scripts/install_source.py` on Windows or 
 ### Large generated videos
 
 Set **Settings → General → Generated video save limit** for original vLLM-Omni and FastH3-Omni MP4 results. The default is 256 MiB and the maximum is 1 GiB. If a saved result is too large, open the limit setting from generation history, change it, and resume the original task without regenerating. Other providers and media keep their existing limits. Allow roughly three times the result size in free space for caching, staging, and final publication. Self-hosted administrators can set `OPENDIRECTOR_GENERATED_VIDEO_MAX_MIB` (an integer from 1 to 1024) on the Host as a fallback when no user preference is saved.
+
+### Upload staging retention
+
+Creation upload staging handles and their lock files are kept for 7 days after their last activity. Imported handle content is removed from staging immediately while its handle metadata stays until that retention window ends, so `GET/DELETE /uploads/{handle}` and cancelled-upload retry recovery keep working. Imported project assets are never deleted by this cleanup. Removing a project clears its unlocked staging handles and locks immediately, and startup sweeps expired entries. Staging bytes referenced by a pending project commit are kept until recovery finishes. Self-hosted administrators can set `OPENDIRECTOR_CREATION_UPLOAD_RETENTION_DAYS` (an integer from 1 to 3650) before starting the Host.
+
+### Timeline package staging cleanup
+
+Failed timeline package imports keep their staged archive and receipt for retry and replay for 7 days. The backend removes expired staging operation directories at startup and through project-level maintenance, and only removes an operation while it can acquire its lock; active operations are skipped. Applied or rejected operations keep their receipt for replay during the same period, while leftover archive copies are removed earlier. Self-hosted administrators can set `OPENDIRECTOR_TIMELINE_PACKAGE_IMPORT_TTL_DAYS` (an integer from 1 to 3650) to change the retention period. Imported project assets and timeline content are never removed by this cleanup.

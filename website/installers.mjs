@@ -14,12 +14,18 @@ function releaseUrl(value, repository, kind) {
   return url.href;
 }
 
+const systems = [
+  ["mac", "mac"],
+  ["windows", "windows"],
+  ["windowsArm64", "windows-arm64"],
+];
+
 function addInstallers(installers, release, repository, test) {
-  for (const system of ["mac", "windows"]) {
-    if (installers[system]) continue;
+  for (const [key, system] of systems) {
+    if (installers[key]) continue;
     const asset = installer(release, system);
     if (asset) {
-      installers[system] = {
+      installers[key] = {
         url: releaseUrl(asset.browser_download_url, repository, "download"),
         notes: releaseUrl(release.html_url, repository, "tag"),
         version: release.tag_name,
@@ -53,8 +59,9 @@ export async function resolveInstallers(fetchImpl = fetch) {
   const installers = {};
   for (const release of stableReleases(releases)) {
     addInstallers(installers, release, officialRepository, false);
-    if (installers.mac && installers.windows) return installers;
+    if (installers.mac && installers.windows && installers.windowsArm64) return installers;
   }
+  if (installers.mac && installers.windows) return installers;
 
   const response = await request(`${testRepository}/releases/tags/${testTag}`);
   const release = await response.json();

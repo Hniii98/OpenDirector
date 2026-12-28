@@ -163,7 +163,10 @@ try {
   await shot('available');
   await page.locator('.cw-update-release').click();
   await page.locator('.cw-update-download').click();
-  const installer = feed.assets.find(a => a.name.endsWith(process.platform === 'darwin' ? '.dmg' : '.exe'));
+  const expectedSuffix = process.platform === 'darwin'
+    ? 'mac-arm64-adhoc.dmg'
+    : `win-${process.arch}-unsigned.exe`;
+  const installer = feed.assets.find(a => a.name.endsWith(expectedSuffix));
   assert.equal(await page.evaluate(() => window.opendirectorDesktop.updates.open('https://example.com')), false);
   assert.deepEqual(await app.evaluate(() => globalThis.opened), [feed.html_url, installer.browser_download_url]);
   await page.locator('.cw-update-later').click();

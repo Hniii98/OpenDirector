@@ -2160,12 +2160,37 @@ async def test_video_submit_failure_recovery(tmp_path_factory):
             await check_video_submit_failure_recovery(project, tmp_path, monkeypatch, change_rules, unsent)
 
 
-async def check_video_submit_failure_recovery(project,tmp_path,monkeypatch,change_rules,unsent):
+@pytest.mark.anyio
+async def test_video_submit_failure_recovery_ignores_stale_dispatch_marker(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_video_submit_failure_recovery(project, tmp_path, monkeypatch, False, True,
+                                                   delay_dispatch_cleanup=True)
+
+
+async def check_video_submit_failure_recovery(project,tmp_path,monkeypatch,change_rules,unsent,
+                                              delay_dispatch_cleanup=False):
     from opendirector.integrations.generation_errors import transport_failure
     from opendirector.integrations.model_adapters import OpenAIChat
     service,generation,provider,doc,cid=setup(project,tmp_path)
     pid,eid=doc.projectId,doc.id
     started,release=asyncio.Event(),asyncio.Event()
+    cleanup_started, release_cleanup = asyncio.Event(), asyncio.Event()
+    if delay_dispatch_cleanup:
+        settle = generation._settle_first_dispatch
+
+        async def delayed_settle(project_id, job_id, worker, lock, marker):
+            try:
+                await asyncio.wait((worker.future,))
+                cleanup_started.set()
+                await release_cleanup.wait()
+            except BaseException:
+                lock.release()
+                raise
+            await settle(project_id, job_id, worker, lock, marker)
+
+        monkeypatch.setattr(generation, '_settle_first_dispatch', delayed_settle)
     provider_generate=provider.generate
     analysis_calls = []
 
@@ -2213,6 +2238,14 @@ async def check_video_submit_failure_recovery(project,tmp_path,monkeypatch,chang
         await asyncio.wait_for(asyncio.gather(*list(service.workers.values())),30)
         failed=service.get(pid,eid).data.runs[-1]
         old_job=generation.get_job(pid,failed.jobId)
+        if delay_dispatch_cleanup:
+            await asyncio.wait_for(cleanup_started.wait(), 5)
+            marker = generation._dispatch_path(pid, str(old_job.id), 'dispatch-pending')
+            assert marker.exists()
+            assert len(provider.calls) == 2
+            release_cleanup.set()
+            await asyncio.wait_for(asyncio.gather(*list(generation.dispatch_cleanup)), 5)
+            assert not marker.exists()
         if unsent:
             from filelock import Timeout
             assert (failed.status, failed.error) == ('failed', 'workshop_video_not_sent')
@@ -2268,6 +2301,7 @@ async def check_video_submit_failure_recovery(project,tmp_path,monkeypatch,chang
         assert len(analysis_calls) == (2 if change_rules else 1)
     finally:
         release.set()
+        release_cleanup.set()
         await service.close();await generation.close()
 
 

@@ -12,8 +12,11 @@ export interface AssistantResult {
   itemId: string | null;
 }
 
-/** The persisted user message ID is the agent's turn ID. Read only committed
- * outputs with that provenance, including jobs which finish after the reply. */
+export function assistantTurnId(message?: ChatMessage, previous?: ChatMessage) {
+  if (message?.role !== "assistant") return undefined;
+  return message.turnId ?? (previous?.role === "user" ? previous.id : undefined);
+}
+
 export function assistantResultsByTurn(snapshot: ProjectSnapshot | undefined) {
   const turns = new Map<string, AssistantResult[]>();
   if (!snapshot) return turns;
@@ -80,10 +83,10 @@ export function withPublishedAssistantResults(
   if (!snapshot) return turns;
   for (const [index, message] of messages.entries()) {
     const receipt = message.publishedAssets;
-    const turn = messages[index - 1];
-    if (message.role !== "assistant" || turn?.role !== "user" || !receipt
+    const turnId = assistantTurnId(message, messages[index - 1]);
+    if (!turnId || !receipt
       || receipt.projectId !== snapshot.project.id || receipt.eventCursor > snapshot.eventCursor) continue;
-    const cards = live.get(turn.id) ?? [];
+    const cards = live.get(turnId) ?? [];
     const byId = new Map(cards.map((card, i) => [card.assetId, i]));
     let merged = cards;
     for (const { id, name, fingerprint } of receipt.assets) {
@@ -96,7 +99,7 @@ export function withPublishedAssistantResults(
     }
     if (merged !== cards) {
       if (turns === live) turns = new Map(live);
-      turns.set(turn.id, merged);
+      turns.set(turnId, merged);
     }
   }
   return turns;

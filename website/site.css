@@ -483,6 +483,7 @@ details[open] .download-panel { animation: download-in 350ms cubic-bezier(.19,1,
   .footer-links { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 420px) {
+  .top { width: calc(100% - 20px); }
   .top.is-scrolled .brand { gap: 0; font-size: 0; }
 }
 @media (prefers-reduced-motion: reduce) {

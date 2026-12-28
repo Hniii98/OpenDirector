@@ -204,6 +204,17 @@
   opacity: 0.65;
   margin: 0;
 }
+.cw-qwen-license {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.cw-qwen-license a {
+  color: inherit;
+  text-underline-offset: 3px;
+}
+.cw-qwen-license .cw-local-license {
+  margin-top: 6px;
+}
 .cw-model-storage > p {
   color: var(--settings-muted);
   font-size: var(--settings-caption-size);

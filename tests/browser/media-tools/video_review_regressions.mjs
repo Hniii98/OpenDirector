@@ -65,6 +65,8 @@ const modelId = "MiniMaxAI/MiniMax-H3",
 let mode = "open",
   pauseTime,
   fastLimit = 10;
+let videoFault;
+const contentRequests = [];
 function declaration() {
   const route = {
     transport: "http",
@@ -158,15 +160,29 @@ const service = createServer(async (request, response) => {
         else files.push({ key, name: value.name, size: value.size });
       }
       posts.push({ fields, files });
-      result = { id: `video_gen_${posts.length}`, status: "queued" };
+      result = videoFault === "unknown"
+        ? { status: "queued" }
+        : { id: `video_gen_${posts.length}`, status: "queued" };
     } else if (/^\/v1\/videos\/video_gen_\d+\/content$/.test(request.url)) {
+      contentRequests.push(request.url);
+      if (videoFault === "download") {
+        response.writeHead(503).end();
+        return;
+      }
       response
         .writeHead(200, { "Content-Type": "video/mp4" })
         .end(media.stdout);
       return;
-    } else if (/^\/v1\/videos\/video_gen_\d+$/.test(request.url))
-      result = { id: request.url.split("/").at(-1), status: "completed" };
-    else
+    } else if (/^\/v1\/videos\/video_gen_\d+$/.test(request.url)) {
+      const id = request.url.split("/").at(-1);
+      if (videoFault === "waiting") {
+        response.writeHead(504).end();
+        return;
+      }
+      result = videoFault === "failed"
+        ? { id, status: "failed", error: { code: "insufficient_quota" } }
+        : { id, status: "completed" };
+    } else
       throw Error(`Unexpected model request: ${request.method} ${request.url}`);
     response
       .writeHead(200, { "Content-Type": "application/json" })
@@ -177,6 +193,147 @@ const service = createServer(async (request, response) => {
 });
 service.listen(0, "127.0.0.1");
 await once(service, "listening");
+async function videoFailureFlow({ page, path, first, select, locale }) {
+  const en = locale === "en-US";
+  const composer = page.locator(".cw-generation-composer");
+  await select(first.itemId);
+  const node = page.locator(`.react-flow__node[data-id="${first.itemId}"]`);
+  const notice = node.locator(".cw-generation-issue");
+  const currentResult = (s) =>
+    s.generationSpecs.find((spec) => spec.id === first.specId).currentResultId;
+  const oldResult = currentResult(await call(path));
+  assert.ok(oldResult);
+  const issue = async (kind, detail) => {
+    await node.locator(`.cw-generation-issue[data-issue-kind="${kind}"]`).waitFor();
+    assert.match(await notice.innerText(), detail);
+    assert.equal(await page.locator(".cw-generation-issue").count(), 1);
+    assert.equal(currentResult(await call(path)), oldResult);
+  };
+  for (const kind of ["failed", "unknown", "waiting"]) {
+    videoFault = kind;
+    const before = posts.length;
+    await composer.locator("button.cw-run-button").click();
+    await issue(kind, {
+      failed: en ? /quota.*check the plan/is : /额度不足.*核对套餐/s,
+      unknown: en ? /do not submit it again/i : /确认前请勿重复提交/,
+      waiting: en ? /timed out.*may still be working/is : /任务查询超时.*可能仍在生成/s,
+    }[kind]);
+    if (process.env.CREATION_SCREENSHOTS) await node.screenshot({
+      path: join(process.env.CREATION_SCREENSHOTS, `${kind}-${locale}.png`),
+    });
+    assert.equal(posts.length, before + 1);
+    const latest = (await call(path)).jobs.at(-1);
+    assert.equal(latest.originItemId, first.itemId);
+    if (kind === "failed") {
+      assert.equal(latest.errorDetails.providerStatus, "failed");
+      assert.equal(await notice.getByRole("button").count(), 0);
+      await page.getByRole("button", { name: en ? "中文" : "EN", exact: true }).click();
+      await notice.getByText(en ? "视频生成失败" : "Video generation failed").waitFor();
+      await page.getByRole("button", { name: en ? "EN" : "中文", exact: true }).click();
+      await notice.getByText(en ? "Video generation failed" : "视频生成失败").waitFor();
+      await page.reload();
+      await issue("failed", en ? /quota/i : /额度不足/);
+      await select(first.itemId);
+    } else if (kind === "unknown") {
+      assert.equal(latest.errorDetails.category, "submission_unknown");
+      assert.equal(latest.recovery, "review");
+      assert.equal(await notice.getByRole("button").count(), 0);
+    } else {
+      assert.equal(latest.errorDetails.httpStatus, 504);
+      assert.equal(latest.errorDetails.stage, "poll");
+      assert.equal(latest.recovery, "remote");
+    }
+  }
+  const interrupted = await call(path);
+  const originalJob = interrupted.jobs.at(-1);
+  const submitted = posts.length;
+  const downloads = contentRequests.length;
+  const recoveries = [];
+  const recordRecovery = (request) => {
+    if (request.method() !== "POST" || !request.url().endsWith("/commands")) return;
+    const command = request.postDataJSON();
+    if (command.type === "job.recover") recoveries.push(command.payload.jobId);
+  };
+  const closeHistory = page.getByRole("button", { name: en ? "Close sidebar" : "关闭侧栏", exact: true });
+  const checkHistory = async (stage, detail) => {
+    await page.getByRole("button", { name: en ? "Generation history" : "生成历史", exact: true }).click();
+    const row = page.locator(".cw-history-entry").first();
+    const text = await row.innerText();
+    const title = await notice.locator("strong").innerText();
+    assert.equal(text.split(title).length, 2, text);
+    assert.match(text, detail);
+    if (process.env.CREATION_SCREENSHOTS) await page.screenshot({
+      path: join(process.env.CREATION_SCREENSHOTS, `history-${stage}-${locale}.png`),
+    });
+    return row;
+  };
+  page.on("request", recordRecovery);
+  videoFault = "download";
+  const waiting = await checkHistory("waiting", en ? /may still be working.*before submitting again/i : /可能仍在生成.*请勿重复提交/);
+  if (en) await waiting.getByRole("button", { name: "Check the original task again" }).click();
+  await closeHistory.click();
+  if (!en) await notice.getByRole("button", { name: "查询原任务" }).click();
+  const generated = en ? /video was generated/i : /视频已生成/;
+  await issue("download", generated);
+  const downloadJob = (await call(path)).jobs.at(-1);
+  assert.equal(downloadJob.errorDetails.stage, "download");
+  assert.equal(downloadJob.id, originalJob.id);
+  assert.equal(downloadJob.externalTaskId, originalJob.externalTaskId);
+  await page.reload();
+  await issue("download", generated);
+  assert.deepEqual((await call(path)).jobs.at(-1), downloadJob);
+  if (process.env.CREATION_SCREENSHOTS) await page.screenshot({
+    path: join(process.env.CREATION_SCREENSHOTS, `download-${locale}.png`),
+  });
+  const download = await checkHistory("download", en ? /original task.*avoid duplicate charges/i : /从原任务下载.*避免重复付费/);
+  if (en) await closeHistory.click();
+  videoFault = undefined;
+  const pending = Promise.withResolvers();
+  const holdRecovery = async (route) => {
+    if (route.request().postDataJSON()?.type === "job.recover") {
+      await pending.promise;
+    }
+    await route.continue();
+  };
+  await page.route("**/commands", holdRecovery);
+  try {
+    const resume = (en ? notice : download).getByRole("button", { name: en ? "Resume download" : "恢复下载" });
+    await resume.click();
+    const button = en ? notice.getByRole("button") : resume;
+    await until(() => button.isDisabled(), Boolean, "pending recovery");
+    await button.evaluate((element) => element.click());
+  } finally {
+    pending.resolve();
+  }
+  const resumed = await until(() => call(path),
+    (s) => s.jobs.some((j) => j.id === originalJob.id && j.status === "succeeded"),
+    "same-job video download");
+  await page.unroute("**/commands", holdRecovery);
+  if (!en) await closeHistory.click();
+  await notice.waitFor({ state: "detached" });
+  assert.equal(resumed.jobs.length, interrupted.jobs.length);
+  assert.equal(resumed.jobs.at(-1).externalTaskId, originalJob.externalTaskId);
+  assert.equal(resumed.jobs.at(-1).technicalCheck.status, "passed");
+  assert.equal(resumed.results.length, interrupted.results.length + 1);
+  assert.equal(resumed.results.find((r) => r.jobId === originalJob.id).id, currentResult(resumed));
+  page.off("request", recordRecovery);
+  assert.deepEqual(recoveries, [originalJob.id, originalJob.id]);
+  assert.equal(posts.length, submitted);
+  assert.deepEqual(contentRequests.slice(downloads), Array(2).fill(
+    `/v1/videos/${originalJob.externalTaskId}/content`));
+  await page.reload();
+  const preview = node.locator("video.cw-video-preview");
+  await preview.hover();
+  await until(() => preview.evaluate(v => v.readyState >= 2 && v.videoWidth === 64 && v.videoHeight === 48),
+    Boolean, "reopened video frame");
+  assert.equal(await notice.count(), 0);
+  if (process.env.CREATION_SCREENSHOTS) await page.screenshot({
+    animations: "disabled",
+    path: join(process.env.CREATION_SCREENSHOTS, `recovered-${locale}.png`),
+  });
+  return originalJob.externalTaskId;
+}
+
 const browser = await launchBrowser();
 let config, page;
 const evidence = [];
@@ -215,7 +372,7 @@ try {
       projectId,
       commandId: crypto.randomUUID(),
       type: "project.create",
-      payload: { name: `Video review ${locale}` },
+      payload: { name: `Video review ${locale} ${projectId.slice(0, 8)}` },
     });
     await page.goto(`${base}/ai-tool/ai-canvas/${projectId}`);
     await page
@@ -345,6 +502,10 @@ try {
     await page.reload();
     await select(continuation.itemId);
     assert.match(await composer.innerText(), /Continue the lighthouse scene/);
+    mode = "open";
+    await refresh();
+    const recoveredVideo = await videoFailureFlow({ page, path, first, select, locale });
+    await select(continuation.itemId);
     mode = "poster10";
     await refresh();
     await page
@@ -416,6 +577,7 @@ try {
     const minimumMessage = en
       ? "Not enough inputs (a first-frame image): at least 2 required; this request provides 1."
       : "首帧图片输入数量不足：至少需要 2，当前请求提供 1。";
+    await panel.locator(".cw-node-task-note").filter({ hasText: minimumMessage }).waitFor();
     assert.ok((await panel.locator(".cw-node-task-note").innerText()).includes(minimumMessage + " "));
     assert.equal(await submit.isDisabled(), true);
     assert.equal(await panel.locator("textarea").inputValue(), "Animate the light");
@@ -481,6 +643,7 @@ try {
       locale,
       fastH3,
       continuationRemoteId: remoteId,
+      recoveredVideo,
       continuationUploads: 0,
       posterFrames: 124,
       posterFps: 24,

@@ -235,7 +235,10 @@ def make_source_run_case(monkeypatch):
     endpoint = "repos/ThinkFlowLab/OpenDirector/actions/runs/42"
     jobs = [
         {"name": name, "conclusion": "success"}
-        for name in ("installers / macos", "installers / windows", "wheels / release-ref", "wheels / testpypi")
+        for name in (
+            "installers / macos", "installers / windows", "installers / windows-arm64",
+            "wheels / release-ref", "wheels / testpypi",
+        )
     ]
 
     def github(command, *, text):
@@ -274,7 +277,7 @@ def test_recovery_rejects_a_different_source_run():
 
 
 def test_recovery_requires_successful_staging_and_installers():
-    for job_index in range(4):
+    for job_index in range(5):
         with pytest.MonkeyPatch.context() as monkeypatch:
             source_run = make_source_run_case(monkeypatch)
             _, jobs = source_run

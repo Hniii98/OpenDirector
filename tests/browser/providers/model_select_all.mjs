@@ -442,7 +442,7 @@ try {
       body: { commandId: crypto.randomUUID(), projectId: wizardId, type: "project.create",
         payload: { name: `Model select wizard ${wizardId.slice(0, 8)}` } },
     });
-    await wizard.goto(`${base}/ai-tool/ai-canvas/${wizardId}`);
+    await wizard.goto(`${base}/ai-tool/ai-canvas/${wizardId}?setup=welcome`);
     const dialog = wizard.locator("dialog.cw-welcome");
     await button(copy["zh-CN"].startSetup, dialog).click();
     await button(copy["zh-CN"].configureLanguage, dialog).click();
@@ -552,7 +552,7 @@ try {
       body: { commandId: crypto.randomUUID(), projectId: bailianProjectId, type: "project.create",
         payload: { name: `Model select Bailian ${bailianProjectId.slice(0, 8)}` } },
     });
-    await bailianWizard.goto(`${base}/ai-tool/ai-canvas/${bailianProjectId}`);
+    await bailianWizard.goto(`${base}/ai-tool/ai-canvas/${bailianProjectId}?setup=welcome`);
     const bailianDialog = bailianWizard.locator("dialog.cw-welcome");
     await button(copy["en-US"].startSetup, bailianDialog).click();
     await button(copy["en-US"].configureLanguage, bailianDialog).click();
@@ -700,7 +700,7 @@ try {
       body: { commandId: crypto.randomUUID(), projectId: englishWizardId, type: "project.create",
         payload: { name: `Model select wizard en ${englishWizardId.slice(0, 8)}` } },
     });
-    await englishWizard.goto(`${base}/ai-tool/ai-canvas/${englishWizardId}`);
+    await englishWizard.goto(`${base}/ai-tool/ai-canvas/${englishWizardId}?setup=welcome`);
     const englishDialog = englishWizard.locator("dialog.cw-welcome");
     await button(copy["en-US"].startSetup, englishDialog).click();
     await button(copy["en-US"].configureLanguage, englishDialog).click();
@@ -735,7 +735,7 @@ try {
         body: { commandId: crypto.randomUUID(), projectId: soloProjectId, type: "project.create",
           payload: { name: `Model select wizard solo ${locale} ${soloProjectId.slice(0, 8)}` } },
       });
-      await soloWizard.goto(`${base}/ai-tool/ai-canvas/${soloProjectId}`);
+      await soloWizard.goto(`${base}/ai-tool/ai-canvas/${soloProjectId}?setup=welcome`);
       const soloDialog = soloWizard.locator("dialog.cw-welcome");
       const labels = copy[locale];
       await button(labels.startSetup, soloDialog).click();

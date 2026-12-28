@@ -345,6 +345,23 @@
     transition: none;
   }
 }
+.cw-topbar .cw-home {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 0 6px 0 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.cw-topbar .cw-home:hover { background: rgb(128 128 140 / 18%); }
+@media (max-width: 1199px) {
+  html:not([data-desktop-chrome]) .cw-home span { display: none; }
+  .cw-topbar .cw-home { padding-right: 0; }
+}
 .cw-brand {
   width: 36px;
   height: 36px;
@@ -762,11 +779,20 @@
   display: flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
   max-width: 170px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   margin-left: 8px;
+}
+.cw-handoff-error {
+  min-width: 0;
+  max-width: min(300px, 34vw);
+  color: #f3a3a3;
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .cw-language-toggle {
   display: flex;
@@ -812,6 +838,24 @@
 }
 .cw-save-status i.saved {
   background: #758d7a;
+}
+.cw-handoff-status {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: min(420px, 48vw);
+  overflow: hidden;
+  margin-left: 8px;
+  color: #727277;
+  font-size: 11px;
+}
+.cw-handoff-status > span {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 /* Node summary in the top bar. The panel is positioned against its own
    anchor rather than portalled: the top bar is not a scroll container, so it

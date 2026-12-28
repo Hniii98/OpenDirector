@@ -350,8 +350,8 @@ def test_managed_cuda_does_not_override_hf_cache(
 
 
 def test_all_engines_share_user_cache_and_h3_removes_only_its_files(tmp_path, monkeypatch):
-    from opendirector.local_h3 import catalog
-    from opendirector.local_h3.installer import Installer
+    from opendirector.local_comfyui import catalog
+    from opendirector.local_comfyui.models.h3_lite import FRAME_MODEL, H3LiteInstaller
 
     monkeypatch.setattr(local_inference.local_hardware, 'nvidia_gpus', lambda: ())
     for key, path, hub in [
@@ -363,9 +363,9 @@ def test_all_engines_share_user_cache_and_h3_removes_only_its_files(tmp_path, mo
             monkeypatch.setenv(key, str(path))
         assert local_inference.LocalInferenceBackend(tmp_path).cache == hub
         assert CudaInferenceBackend(tmp_path).cache == hub
-        installer = Installer(tmp_path / 'runtime')
+        installer = H3LiteInstaller(tmp_path / 'runtime')
         assert installer.layout.models == hub
-        weight = hub / catalog.FRAME_MODEL.path
+        weight = hub / FRAME_MODEL.path
         weight.parent.mkdir(parents=True)
         weight.touch()
         sibling = weight.with_name('other.safetensors')
@@ -382,7 +382,7 @@ def test_all_engines_share_user_cache_and_h3_removes_only_its_files(tmp_path, mo
     existing = tmp_path / 'runtime/models'
     existing.mkdir()
     (existing / 'weights.part').touch()
-    layout = Installer(tmp_path / 'runtime').layout
+    layout = H3LiteInstaller(tmp_path / 'runtime').layout
     assert layout.models == tmp_path / 'custom'
     old = catalog.Artifact('vae/old.bin', 3, hashlib.sha256(b'old').hexdigest())
     (existing / 'vae').mkdir()

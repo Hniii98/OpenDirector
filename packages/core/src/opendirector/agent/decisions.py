@@ -159,6 +159,13 @@ def execution_outcome(task: dict, jobs: dict, directory: Path) -> str:
         return 'completed'
     return 'status_unknown'
 
+
+class DecisionInvalidated(ProjectError):
+    def __init__(self, message: str, conversation_id: str):
+        super().__init__(message, 409, code='decision_version_invalidated')
+        self.conversation_id = conversation_id
+
+
 class DecisionStore:
     """Persist revision-bound decisions, execution claims and receipts.
 
@@ -357,26 +364,34 @@ class DecisionStore:
         if current_turn != str(turn_id):
             raise ProjectError('此回合已无权更新任务，请查看当前任务状态。', 409, code='plan_revision_stale')
 
-    def _plan_inputs_current(self, project_id, directory, index, task, snapshot=None):
-        return (
-            task['latestTurnId'] not in index.superseded_turns(task['conversationId'])
-            and self._missing_plan_input(project_id, directory, task, snapshot) is None
-        )
+    def _plan_snapshot(self, project_id, directory, task, snapshot=None):
+        if snapshot is None and task.get('referencedAssetIds'):
+            _, manifest = self.projects._find(None, project_id)
+            return self.projects._current(None, project_id, directory, manifest).snapshot
+        return snapshot
 
-    def _missing_plan_input(self, project_id, directory, task, snapshot=None):
+    def _plan_inputs_current(self, index, task, snapshot, *, resolving_answer=False):
+        if task['latestTurnId'] in index.superseded_turns(task['conversationId']):
+            return False
+        if not task.get('referencedAssetIds'):
+            return True
+        if 'previousPlanInputs' in task and (task['stage'] == 'planning' or resolving_answer):
+            return self._missing_plan_input(task, snapshot) is None
+        return related_versions_valid(snapshot.model_dump(mode='json', include={'assets'}), task, task['plan'])
+
+    @staticmethod
+    def _missing_plan_input(task, snapshot):
         refs = task.get('referencedAssetIds')
         if not refs:
             return None
-        if snapshot is None:
-            _, manifest = self.projects._find(None, project_id)
-            snapshot = self.projects._current(None, project_id, directory, manifest).snapshot
         available = {str(asset.id) for asset in snapshot.assets}
         return next((ref for ref in refs if ref not in available), None)
 
     def _require_planning_inputs(self, project_id, directory, data, task, snapshot=None):
-        missing = self._missing_plan_input(project_id, directory, task, snapshot)
+        snapshot = self._plan_snapshot(project_id, directory, task, snapshot)
+        missing = self._missing_plan_input(task, snapshot)
         if missing is None:
-            return
+            return snapshot
         if task['stage'] in {'planning', 'resuming'}:
             decision = data['decisions'].get(task.get('activeDecisionId'))
             if decision is not None:
@@ -455,7 +470,9 @@ class DecisionStore:
                         and candidate['stage'] in {'planning', 'waiting_confirmation', 'execution_failed', 'interrupted'}
                         and candidate['latestTurnId'] not in index.superseded_turns(cid)
                     ):
-                        missing = None if referenced_asset_ids else self._missing_plan_input(project_id, directory, candidate)
+                        missing = None if referenced_asset_ids else self._missing_plan_input(
+                            candidate, self._plan_snapshot(project_id, directory, candidate),
+                        )
                         if missing is None:
                             reusable = candidate
                         elif candidate['acceptedReceipts'] or not any(
@@ -593,12 +610,14 @@ class DecisionStore:
                     if isinstance(payload.plan, str)
                     else (payload.plan.steps or extract_plan_steps(payload.plan.summary))
                 )
-                self._apply_plan_update_locked(task, summary, steps, str(turn_id), force_revision=requires_new_confirmation)
+                self._apply_plan_update_locked(
+                    task, summary, steps, str(turn_id), snapshot=snapshot, force_revision=requires_new_confirmation,
+                )
             elif requires_new_confirmation:
                 plan = task['plan']
                 self._apply_plan_update_locked(
                     task, plan['summary'], self._plan_step_inputs(plan), str(turn_id),
-                    force_revision=True, pause_only=True,
+                    snapshot=snapshot, force_revision=True, pause_only=True,
                 )
 
             assistant_message_id = str(uuid5(turn_id, 'assistant'))
@@ -641,7 +660,7 @@ class DecisionStore:
 
     def _apply_plan_update_locked(
         self, task: dict, summary: str, steps: list[PlanStep], turn_id: str, *,
-        force_revision=False, retain_step_ids: list[str] | None = None,
+        snapshot=None, force_revision=False, retain_step_ids: list[str] | None = None,
         allow_auto_append: bool = False, pause_only: bool = False,
     ) -> dict:
         cleaned_summary = summary.strip()
@@ -653,7 +672,12 @@ class DecisionStore:
         old_keys = [(step['content'], step.get('kind', 'write')) for step in old_steps]
         keys = [(step.content, step.kind) for step in steps]
         same_summary = bool(current_plan and current_plan['summary'] == cleaned_summary)
-        inputs_changed = 'previousPlanInputs' in task
+        inputs = None
+        if snapshot is not None and task.get('referencedAssetIds'):
+            inputs = snapshot.model_dump(mode='json', include={'assets'})
+        inputs_changed = 'previousPlanInputs' in task or (
+            inputs is not None and current_plan is not None and not related_versions_valid(inputs, task, current_plan)
+        )
         unchanged = same_summary and old_keys == keys and not inputs_changed
         if unchanged and not force_revision:
             return current_plan
@@ -669,7 +693,7 @@ class DecisionStore:
         ):
             raise ProjectError('此回合已无权更新任务，请查看当前任务状态。', 409, code='plan_revision_stale')
         previous_by_key = {}
-        keep_by_position = (unchanged or auto_append) and retain_step_ids is None
+        keep_by_position = (pause_only or unchanged or auto_append) and retain_step_ids is None
         if retain_step_ids is not None:
             old_counts, counts = Counter(old_keys), Counter(keys)
             previous_by_key = {
@@ -746,8 +770,13 @@ class DecisionStore:
             'updatedAtTurnId': str(turn_id),
             'modelAuthored': True,
         }
-        task.pop('previousPlanInputs', None)
+        if pause_only and inputs_changed:
+            task.setdefault('previousPlanInputs', task['referencedAssetIds'])
+        else:
+            task.pop('previousPlanInputs', None)
         task['planRevision'] = next_revision
+        if inputs is not None:
+            plan_obj['relatedVersions'] = capture_related_versions(inputs, task)
         task['plan'] = plan_obj
         task['confirmedPlanRevision'] = None
         return plan_obj
@@ -775,8 +804,7 @@ class DecisionStore:
             self._require_current_turn(data, task, turn_id)
             if stage == 'executing' and task.get('planOnly') and payload.planOnly is False:
                 raise ProjectError('此回合已无权更新任务，请查看当前任务状态。', 409, code='plan_revision_stale')
-            if task['mode'] == 'ask' or task.get('planOnly') or payload.planOnly:
-                self._require_planning_inputs(project_id, directory, data, task)
+            snapshot = self._require_planning_inputs(project_id, directory, data, task)
             if payload.planOnly:
                 task['planOnly'] = True
             previous_revision = task['planRevision']
@@ -786,11 +814,11 @@ class DecisionStore:
                 or (stage == 'planning' and bool(plan) and plan.get('updatedAtTurnId') != tid)
             )
             plan_obj = self._apply_plan_update_locked(
-                task, payload.summary, payload.steps, tid, force_revision=force_revision,
+                task, payload.summary, payload.steps, tid, snapshot=snapshot, force_revision=force_revision,
                 allow_auto_append=stage == 'running' and task.get('mode') == 'auto' and not task.get('planOnly'),
             )
             if (
-                (task.get('mode') == 'ask' or bool(task.get('planOnly')))
+                (stage == 'executing' or task.get('mode') == 'ask' or task.get('planOnly'))
                 and stage != 'waiting_input'
                 and plan_obj.get('updatedAtTurnId') == tid
                 and (stage != 'executing' or task['planRevision'] != previous_revision)
@@ -807,7 +835,9 @@ class DecisionStore:
         changed = False
         for task in tasks:
             auto = task.get('mode') == 'auto' and not task.get('planOnly')
-            if not task.get('acceptedReceipts') or not (auto or task['stage'] == 'waiting_confirmation'):
+            if not task.get('acceptedReceipts') or (
+                not auto and task['stage'] not in {'waiting_confirmation', 'answer_saved', 'status_unknown'}
+            ):
                 continue
             steps = {
                 f'cli:{step_operation_id(task, step)}': step
@@ -960,8 +990,10 @@ class DecisionStore:
                 elif task['stage'] != 'running' and task.get('plan') is not None:
                     task['stage'] = 'planning'
                 elif task.get('planOnly') and reply_text.strip():
-                    self._require_planning_inputs(project_id, directory, data, task)
-                    self._apply_plan_update_locked(task, reply_text.strip(), extract_plan_steps(reply_text), str(turn_id))
+                    snapshot = self._require_planning_inputs(project_id, directory, data, task)
+                    self._apply_plan_update_locked(
+                        task, reply_text.strip(), extract_plan_steps(reply_text), str(turn_id), snapshot=snapshot,
+                    )
                     task['stage'] = 'waiting_confirmation'
                 else:
                     task['stage'] = 'completed'
@@ -1039,7 +1071,7 @@ class DecisionStore:
                 else:
                     with lease_write:
                         pass
-                raise ProjectError('该问题已失效。请查看当前任务状态后再继续。', 409, code='decision_version_invalidated')
+                raise DecisionInvalidated('该问题已失效。请查看当前任务状态后再继续。', task['conversationId'])
 
             if decision.get('answers') is not None:
                 if decision.get('answerFingerprint') == fingerprint:
@@ -1108,7 +1140,7 @@ class DecisionStore:
             ):
                 if self._invalidate_decision(decision, task):
                     self._write_raw(directory, data, publish_guard=lease_write)
-                raise ProjectError('相关素材或计划版本已变更，旧问题已失效，不会覆盖新内容。', 409, code='decision_version_invalidated')
+                raise DecisionInvalidated('相关素材或计划版本已变更，旧问题已失效，不会覆盖新内容。', task['conversationId'])
             if decision['status'] not in {'answer_saved', 'resume_failed'}:
                 raise ProjectError('当前问题尚未保存答案，无法接续。', 409, code='decision_not_answered')
 
@@ -1165,7 +1197,7 @@ class DecisionStore:
                 raise ProjectError('当前计划尚未准备好确认。', 409, code='plan_confirmation_required')
             if task.get('pendingWrites'):
                 raise ProjectError('原操作状态待核对，暂不能执行新版计划。', 409, code='continuation_status_unknown')
-            if not self._plan_inputs_current(project_id, directory, index, task):
+            if not self._plan_inputs_current(index, task, self._plan_snapshot(project_id, directory, task)):
                 raise ProjectError('计划版本已变更，旧确认已失效，请确认最新计划版本。', 409, code='plan_revision_stale')
             if inspect_only:
                 return {'state': 'ready', 'continuationId': exec_cid, 'task': task}
@@ -1204,8 +1236,8 @@ class DecisionStore:
                     task.update(stage='interrupted', activeDecisionId=None, pendingContinuationId=None)
                     task.pop('pendingModelTurnId')
                     self._write_raw(directory, data)
-                    raise ProjectError('相关素材或计划版本已变更，旧问题已失效，不会覆盖新内容。', 409, code='decision_version_invalidated')
-            elif not self._plan_inputs_current(project_id, directory, index, task, snapshot):
+                    raise DecisionInvalidated('相关素材或计划版本已变更，旧问题已失效，不会覆盖新内容。', task['conversationId'])
+            elif not self._plan_inputs_current(index, task, snapshot):
                 task.update(stage='waiting_confirmation', confirmedPlanRevision=None)
                 task.pop('pendingModelTurnId')
                 self._write_raw(directory, data)
@@ -1234,7 +1266,8 @@ class DecisionStore:
             stage = task['stage']
             running_auto = stage == 'running' and task.get('mode') == 'auto' and not task.get('planOnly')
             resolving_planning = explicit_selection and stage == 'planning'
-            resolving_answer = explicit_selection and stage in {'answer_saved', 'resuming'}
+            stopped_answer = stage == 'status_unknown' and bool(task.get('pendingContinuationId'))
+            resolving_answer = explicit_selection and (stage in {'answer_saved', 'resuming'} or stopped_answer)
             bind_to_turn = resolving_planning or resolving_answer
             resolving_refinement = bind_to_turn or (explicit_selection and running_auto)
             if not task.get('plan') or (
@@ -1252,14 +1285,15 @@ class DecisionStore:
                     jobs = {str(job.id): job for job in snapshot.jobs}
                 execution_outcome(task, jobs, directory)
             if stage == 'status_unknown' and (
-                task.get('pendingWrites') or not any(step['status'] == 'completed' for step in plan['steps'])
+                task.get('pendingWrites') or (stopped_answer and not explicit_selection)
+                or not any(step['status'] == 'completed' for step in plan['steps'])
             ):
                 raise ProjectError('原操作状态待核对，暂不能执行新版计划。', 409, code='continuation_status_unknown')
             adjusted_turn = task['latestTurnId'] if resolving_planning else plan['updatedAtTurnId']
             decision = None
             if resolving_answer:
                 decision = data['decisions'].get(task.get('activeDecisionId'))
-                eligible_statuses = {'resuming'} if stage == 'resuming' else {'answer_saved', 'resume_failed'}
+                eligible_statuses = {'answer_saved', 'resume_failed'} if stage == 'answer_saved' else {stage}
                 if (
                     decision is None or decision['taskId'] != tid or decision['status'] not in eligible_statuses
                     or decision.get('answers') is None or not decision.get('continuationId')
@@ -1273,10 +1307,11 @@ class DecisionStore:
                         index.superseded_turns(task['conversationId']),
                     )
                 ):
-                    raise ProjectError('该问题已失效。请查看当前任务状态后再继续。', 409, code='decision_version_invalidated')
+                    raise DecisionInvalidated('该问题已失效。请查看当前任务状态后再继续。', task['conversationId'])
                 adjusted_turn = decision['continuationId']
 
-            if not self._plan_inputs_current(project_id, directory, index, task, snapshot):
+            snapshot = self._plan_snapshot(project_id, directory, task, snapshot)
+            if not self._plan_inputs_current(index, task, snapshot, resolving_answer=resolving_answer):
                 raise ProjectError('计划版本已变更，请按最新版本调整。', 409, code='plan_revision_stale')
             expected_turn = str(payload.expectedTurnId) if payload.expectedTurnId is not None else None
             if expected_turn != (adjusted_turn if bind_to_turn else None):
@@ -1289,13 +1324,10 @@ class DecisionStore:
                 steps = extract_plan_steps(summary) if summary else self._plan_step_inputs(plan)
             adjusted = self._apply_plan_update_locked(
                 task, summary or plan['summary'], steps, adjusted_turn, force_revision=True,
-                retain_step_ids=payload.retainStepIds,
+                snapshot=snapshot, retain_step_ids=payload.retainStepIds,
             )
             if decision is not None:
-                decision.update(status='completed', error=None, errorCode=None)
-                task.update(activeDecisionId=None, pendingContinuationId=None)
-                if task.get('pendingModelTurnId') == adjusted_turn:
-                    task.pop('pendingModelTurnId')
+                self._complete_continuation(task, decision)
             adjusted['modelAuthored'] = False
             task.update(stage='running' if running_auto else 'waiting_confirmation', error=None, errorCode=None)
             self._refresh_write_steps(project_id, directory, [task])

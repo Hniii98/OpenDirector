@@ -670,7 +670,7 @@ class CreationGeneration(GenerationRuntime):
         if job.status == 'interrupted' and job.phase == 'queued' and failure is not None:
             if failure.category == 'local' and failure.stage == 'prepare':
                 return True
-        return self._dispatch_path(job.projectId, job.id, 'dispatch-pending').exists()
+        return self._undispatched(job) and self._dispatch_path(job.projectId, job.id, 'dispatch-pending').exists()
 
     async def _run(self, task, pinned, config, mode='submit'):
         claim = self._dispatch_claim(task['projectId'], task['id'])

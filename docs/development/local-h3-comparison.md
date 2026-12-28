@@ -1,7 +1,9 @@
 # 本地 H3：OpenDirector 实现与 LibTV 对照
 
-本文件记录同一台机器上两种「本地视频生成」实现的实测差异。数据来自本机日志与产物，
-不是受控基准；采样点、ComfyUI 版本与加载策略不同，结论只用于判断量级和瓶颈。
+本文件记录 2026 年 12 月初同一台机器上两种本地视频生成实现的历史实测结果。
+采样点、ComfyUI 版本与加载策略不同，结果仅供估算量级和排查瓶颈。
+当时 OpenDirector 使用 ComfyUI 0.47.0 与独立 venv。
+当前共享引擎的安装和验证方法见[本地 H3 运行时](local-h3-runtime.zh-CN.md)。
 
 ## 测试环境
 
@@ -21,7 +23,7 @@
 | 生成耗时 | 06:21:56 首次进度 → 06:27:41 结束，约 **5 分 45 秒** |
 | 结果 | 5 s MP4，音视频同出 |
 
-## OpenDirector 实现（本次）
+## OpenDirector 历史环境
 
 | 项目 | 数据 |
 | --- | --- |
@@ -38,7 +40,7 @@
 
 接入路径也做了真实校验：通过 `GenerationProviders.generate_all` 调用 `comfyui` 适配器
 （与 Job 管线使用同一个入口）生成 640×384 / 2 s / 1 步视频，耗时 74.6 s，返回外部
-`prompt_id` 与可播放 MP4；对应的 opt-in 测试为 `tests/test_local_h3_gpu.py`。
+`prompt_id` 与可播放 MP4。
 
 ## 对照
 
@@ -49,7 +51,7 @@
 | 显存加载 | fork 内 DynamicVRAM 流式 | 关闭 DynamicVRAM，估算式 low-VRAM | 本次 8 GB 上 DynamicVRAM 在采样阶段崩溃（进程直接退出，无 Python 栈） |
 | 内存压力 | 未记录具体峰值 | 最低空闲 0.4 GiB | 32 GB 内存是主要瓶颈之一 |
 | 模型来源 | LibLib CDN（私有） | ModelScope `Comfy-Org/minimax-H3` | 开源可复现 |
-| 进程安全 | stdin 引导帧 + fd3 HMAC + HTTP HMAC | 仅回环绑定，无请求鉴权 | 本实现更简单，需补 token |
+| 进程安全 | stdin 引导帧 + fd3 HMAC + HTTP HMAC | 仅回环绑定，无请求鉴权 | 此记录早于托管服务的令牌校验 |
 | 恢复 | 任务 JSON + authenticated history | `externalTaskId` 按 prompt_id 续查 | 语义接近 |
 | 许可 | 闭源分发 | GPL-3.0 + H3 社区许可，用户确认 | 分发方式不同 |
 
@@ -63,11 +65,17 @@
 - 权重体积优势（37 vs 44 GB）没有转化为速度优势，说明瓶颈在加载/搬运而不是文件大小。
 - 建议：< 10 GB 显存默认关闭 DynamicVRAM；≥ 16 GB 显存再启用并复测。
 
-## 复现
+## 使用当前版本验证
+
+在**设置 → 模型接入 → 本地模型 → 模型库**中部署 MiniMax H3 Lite，
+选择文生视频并确认许可，下载完成后点击**启动模型**。
+在视频节点选择该连接，选择 480P 和 16∶9，生成 5 秒视频。
+分别记录本次提交到结果返回的时间、ComfyUI 日志中的执行时间，以及输出文件的实际帧数和时长。
+
+也可从仓库根目录运行以下提供方适配器测试。它请求 640×384、2 秒、1 步的无参考图视频，
+与上表的 5 秒测量使用不同参数。
 
 ```powershell
-python -m opendirector.local_h3.cli install --accept-license
-python -m opendirector.local_h3.cli start
-$env:H3_WIDTH='864'; $env:H3_HEIGHT='480'; $env:H3_SECONDS='5'; $env:H3_STEPS='8'
-python h3probe/e2e.py     # 仓库外的临时脚本；等价于设置页里用本地模型生成
+$env:OPENDIRECTOR_LOCAL_H3_E2E = '1'
+python -m pytest -q -rs tests/python/canvas/test_local_h3_gpu.py
 ```

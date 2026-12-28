@@ -258,6 +258,9 @@ def test_wave3_proxied_deepseek_thinking_off_and_sse_keepalive():
     assert asyncio.run(_run()) == "ok"
 
 
+SERIAL_DEADLOCK_GUARD_SECONDS = 5.0
+
+
 def test_wave3_parallel_io_tools_and_context_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     configs = ModelConfigs(tmp_path)
     agent = configs.save("agent", "https://api.example.com/v1", "gpt-5", "sk-test")
@@ -285,11 +288,30 @@ def test_wave3_parallel_io_tools_and_context_digest(tmp_path: Path, monkeypatch:
                 yield {"type": "delta", "text": "done"}
                 yield {"type": "assistant_message", "message": {"role": "assistant", "content": "done"}}
 
-    async def _slow_search(query: str, **_kwargs):
-        await asyncio.sleep(0.18)
-        return {"ok": True, "provider": "mock", "results": [{"title": query}]}
+    search_active = 0
+    search_peak_active = 0
+    both_searches_in_flight = asyncio.Event()
 
-    monkeypatch.setattr("opendirector.application.motion.motion_director_agent.run_web_search", _slow_search)
+    async def _parallel_search(query: str, **_kwargs):
+        nonlocal search_active, search_peak_active
+        search_active += 1
+        search_peak_active = max(search_peak_active, search_active)
+        if search_active == 2:
+            both_searches_in_flight.set()
+        try:
+            try:
+                await asyncio.wait_for(
+                    both_searches_in_flight.wait(), timeout=SERIAL_DEADLOCK_GUARD_SECONDS
+                )
+            except asyncio.TimeoutError as exc:
+                raise AssertionError(
+                    f"web_search calls did not overlap (peak in flight: {search_peak_active})"
+                ) from exc
+            return {"ok": True, "provider": "mock", "results": [{"title": query}]}
+        finally:
+            search_active -= 1
+
+    monkeypatch.setattr("opendirector.application.motion.motion_director_agent.run_web_search", _parallel_search)
 
     mg = MotionGeneration(configs, _FakeChat())  # type: ignore[arg-type]
     web = {
@@ -304,7 +326,6 @@ def test_wave3_parallel_io_tools_and_context_digest(tmp_path: Path, monkeypatch:
     }
 
     async def _run():
-        t0 = time.monotonic()
         events = []
         async for ev in stream_motion_director_chat(
             mg,
@@ -319,11 +340,11 @@ def test_wave3_parallel_io_tools_and_context_digest(tmp_path: Path, monkeypatch:
             texts=[{"title": "Brief", "content": "Brief text already sent earlier"}],
         ):
             events.append(ev)
-        return events, time.monotonic() - t0
+        return events
 
-    events, elapsed = asyncio.run(_run())
+    events = asyncio.run(_run())
     assert any(e.get("type") == "done" and e.get("toolCount") == 2 for e in events)
-    assert elapsed < 0.34, f"Expected parallel execution (<0.34s), got {elapsed:.3f}s"
+    assert search_peak_active == 2
 
     last_user_msg = captured_payloads[0]["messages"][-1]["content"]
     assert "Current Clips Digest" in last_user_msg

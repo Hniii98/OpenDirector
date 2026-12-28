@@ -77,7 +77,7 @@ export const guides = {
         {
           title: "Check your Windows PC",
           paragraphs: [
-            "The managed MiniMax H3 Lite runtime requires Windows x64, an NVIDIA GPU with at least 8 GB of VRAM, and an NVIDIA driver compatible with CUDA 13. The initial install also needs network access and about 50 GB of free disk space for the standard setup.",
+            "The managed MiniMax H3 Lite runtime requires Windows (x64 or ARM64), an NVIDIA GPU with at least 8 GB of VRAM, and an NVIDIA driver compatible with CUDA 13. The initial install also needs network access and about 50 GB of free disk space for the standard setup.",
             "OpenDirector installs a local ComfyUI runtime and the selected model weights. Once installed, this model generates on your machine. In the same app, you can separately connect an existing self-hosted vLLM-Omni server under API services.",
           ],
         },
@@ -107,7 +107,7 @@ export const guides = {
         {
           title: "检查 Windows 电脑",
           paragraphs: [
-            "MiniMax H3 Lite 本地运行环境需要 Windows x64、至少 8 GB 显存的 NVIDIA 显卡，以及兼容 CUDA 13 的 NVIDIA 驱动。首次安装需要联网，标准安装建议预留约 50 GB 磁盘空间。",
+            "MiniMax H3 Lite 本地运行环境需要 Windows（x64 或 ARM64）、至少 8 GB 显存的 NVIDIA 显卡，以及兼容 CUDA 13 的 NVIDIA 驱动。首次安装需要联网，标准安装建议预留约 50 GB 磁盘空间。",
             "OpenDirector 会安装本地 ComfyUI 环境和你选用的模型权重。安装后，这个模型在本机生成。已有自部署 vLLM-Omni 服务的话，也可以在「接口服务」下单独接入。",
           ],
         },

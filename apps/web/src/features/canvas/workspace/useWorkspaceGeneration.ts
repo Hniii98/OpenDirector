@@ -597,6 +597,10 @@ export function useWorkspaceGeneration(
         (item) => item.id === (job.targetNodeId ?? job.nodeId),
       );
       const name = node?.data.title ?? job.targetTitle ?? job.title;
+      if (job.videoIssue) {
+        notify(t("generation.videoIssue.notice", { name, title: job.videoIssue.title, detail: job.videoIssue.detail }), { error: true });
+        continue;
+      }
       // Tool jobs keep their reason in `message`; generation jobs have a phase
       // there, so only the explicit failure text may be shown.
       const detail = (

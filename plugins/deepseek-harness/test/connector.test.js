@@ -2,7 +2,7 @@ import { desktopOffer, localChecker, installedVersion, hostPlatform, installerSo
 import { downloadPolicy } from '../sources.js'
 import { projectLinks } from '../projects.js'
 import { randomUUID } from 'node:crypto'
-import { readFile, readdir, mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises'
+import { readFile, readdir, mkdtemp, mkdir, writeFile, symlink, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -506,14 +506,19 @@ test(
 
 test('platform and mirror policy select only compatible publisher installers', async () => {
   const { fetchInstaller } = await import('../desktop-upgrade.js')
+  const { hasManagedTools } = await import('../runtime-tools.js')
   assert.equal(hostPlatform('linux', 'x64'), undefined)
-  assert.equal(hostPlatform('win32', 'arm64'), undefined)
   assert.equal(hostPlatform('darwin', 'x64'), undefined)
+  assert.equal(hasManagedTools('darwin-arm64'), true)
+  assert.equal(hasManagedTools('win32-x64'), true)
+  assert.equal(hasManagedTools('win32-arm64'), false)
+  assert.equal(hasManagedTools('linux-x64'), false)
   assert.deepEqual(installerSources('../other', 'macOS arm64', 'zh-CN'), [])
   assert.deepEqual(installerSources('0.1.8', 'Linux x64', 'en-US'), [])
   for (const [os, arch, platform, suffix] of [
     ['darwin', 'arm64', 'macOS arm64', 'mac-arm64-adhoc.dmg'],
     ['win32', 'x64', 'Windows x64', 'win-x64-unsigned.exe'],
+    ['win32', 'arm64', 'Windows arm64', 'win-arm64-unsigned.exe'],
   ]) {
     assert.equal(hostPlatform(os, arch), platform)
     const tail = '/releases/download/v0.1.8/OpenDirector-v0.1.8-' + suffix
@@ -656,12 +661,177 @@ test('Windows upgrade checks process identity, respects quit cancellation and ve
 
 import { ensureDesktop, latestDesktopVersion } from '../desktop-upgrade.js'
 
+test('Windows ARM64 upgrades an installed x64 desktop app to native ARM64 while keeping the x64 rollback source', async (t) => {
+  const { compatibleRuntimeManifest, installedDesktopPlatform, runningOffer, upgradeDesktop } = await import('../desktop-upgrade.js')
+  const { installerSources } = await import('../updates.js')
+  assert.equal(compatibleRuntimeManifest({ platform: 'win32', arch: 'x64' }, 'Windows arm64'), true)
+  assert.equal(compatibleRuntimeManifest({ platform: 'win32', arch: 'arm64' }, 'Windows arm64'), true)
+  assert.equal(compatibleRuntimeManifest({ platform: 'win32', arch: 'arm64' }, 'Windows x64'), false)
+  for (const invalid of [{}, { platform: 'win32' }, { arch: 'arm64' }, { platform: null, arch: 'x64' }])
+    assert.equal(compatibleRuntimeManifest(invalid, 'Windows arm64'), false)
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'od-x64-to-arm64-')))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await mkdir(join(dir, 'resources', 'runtime'), { recursive: true })
+  await writeFile(join(dir, 'resources', 'runtime', 'manifest.json'), '{"platform":"win32","arch":"x64"}')
+  const exe = join(dir, 'OpenDirector.exe')
+  assert.equal(await installedDesktopPlatform(exe, 'Windows arm64'), 'Windows x64')
+  assert.equal(await installedDesktopPlatform(exe, 'macOS arm64'), 'macOS arm64')
+  const armInstaller = installerSources('0.1.11', 'Windows arm64')[0]
+  const x64Metadata = { installation: 'desktop', platform: 'Windows x64', status: 'available', badge: true, current: '0.1.10', compatible: '0.1.11', downloadUrl: installerSources('0.1.11', 'Windows x64')[0] }
+  assert.deepEqual(runningOffer(x64Metadata, {}, () => ({}), 'Windows arm64'), { update: undefined, installer: undefined })
+  assert.deepEqual(runningOffer(x64Metadata, {}, () => ({ update: '0.1.11' }), 'Windows arm64'), { update: '0.1.11', installer: armInstaller })
+  const { upgradeStoppedWindows, upgradeWindows } = await import('../windows-upgrade.js')
+  const fetched = []
+  const installed = []
+  let running = true
+  let version = '0.1.10'
+  const owner = { pid: 10, exe, child: 11, started: '1' }
+  const target = { id: 'desktop-1', url: 'http://127.0.0.1:18000', workspace: join(dir, 'workspace'), version: '0.1.10', update: '0.1.11', platform: 'Windows x64', installer: armInstaller }
+  await assert.rejects(
+    upgradeDesktop(target, async () => ({ ...target, version }), () => {}, {}, {
+      hostPlatform: () => 'Windows arm64',
+      installedDesktopPlatform,
+      nativeDesktop: async () => ({ state: 'running', id: target.id, install: { exe, version }, owner }),
+      protectProjects: async () => {},
+      fetchInstaller: async (_, ver, platform) => (fetched.push([ver, platform]), `${ver}:${platform}`),
+      upgradeWindows: (nextTarget, current, progress, prepare, _, verifiedOwner) =>
+        upgradeWindows(
+          nextTarget,
+          current,
+          progress,
+          prepare,
+          {
+            owner: async () => owner,
+            running: async () => running,
+            delay: async () => {
+              if (!installed.length) running = false
+            },
+            launch: async (path) => {
+              assert.equal(path, exe)
+              running = true
+            },
+            install: async (file, path) => {
+              assert.equal(path, exe)
+              installed.push(file)
+              if (file.startsWith('0.1.11:')) throw Error('failed')
+              version = file.split(':')[0]
+            },
+          },
+          verifiedOwner,
+        ),
+      upgradeStoppedWindows: async () => assert.fail(),
+    }),
+    /desktopRestored/,
+  )
+  assert.deepEqual(fetched, [['0.1.11', 'Windows arm64'], ['0.1.10', 'Windows x64']])
+  assert.deepEqual(installed, ['0.1.11:Windows arm64', '0.1.10:Windows x64'])
+
+  fetched.length = 0
+  installed.length = 0
+  let stoppedVersion = '0.1.10'
+  const stoppedTarget = { id: 'desktop-2', version: '0.1.10', update: '0.1.11', platform: 'Windows arm64', installer: armInstaller, stopped: true }
+  const stoppedSnapshot = async () => stoppedVersion && { state: 'stopped', id: stoppedTarget.id, install: { exe, version: stoppedVersion } }
+  await assert.rejects(
+    upgradeDesktop(stoppedTarget, async () => assert.fail(), () => {}, {}, {
+      hostPlatform: () => 'Windows arm64',
+      installedDesktopPlatform,
+      stoppedOffer: async () => stoppedTarget,
+      nativeDesktop: stoppedSnapshot,
+      protectProjects: async () => {},
+      fetchInstaller: async (_, ver, platform) => (fetched.push([ver, platform]), `${ver}:${platform}`),
+      upgradeWindows: async () => assert.fail(),
+      upgradeStoppedWindows: (nextTarget, nextExe, inspect, progress, prepare) =>
+        upgradeStoppedWindows(nextTarget, nextExe, inspect, progress, prepare, async (file, path) => {
+          assert.equal(path, exe)
+          installed.push(file)
+          stoppedVersion = file.startsWith('0.1.11:') ? undefined : file.split(':')[0]
+        }),
+    }),
+    /desktopRestored/,
+  )
+  assert.deepEqual(fetched, [['0.1.11', 'Windows arm64'], ['0.1.10', 'Windows x64']])
+  assert.deepEqual(installed, ['0.1.11:Windows arm64', '0.1.10:Windows x64'])
+})
+
+test('Windows desktop upgrade fails closed when the runtime manifest is missing, linked or invalid', async (t) => {
+  const { installedDesktopPlatform, upgradeDesktop } = await import('../desktop-upgrade.js')
+  const { installerSources } = await import('../updates.js')
+  const armInstaller = installerSources('0.1.11', 'Windows arm64')[0]
+  const cases = [
+    async () => {},
+    async (runtime) => {
+      await mkdir(runtime, { recursive: true })
+      await writeFile(join(runtime, 'manifest.json'), '{broken')
+    },
+    async (runtime) => {
+      await mkdir(runtime, { recursive: true })
+      await writeFile(join(runtime, 'manifest.json'), '{"platform":"win32"}')
+    },
+    async (runtime) => {
+      await mkdir(runtime, { recursive: true })
+      await writeFile(join(runtime, 'manifest.json'), '{"platform":"darwin","arch":"arm64"}')
+    },
+    async (runtime) => {
+      await mkdir(join(runtime, 'manifest.json'), { recursive: true })
+    },
+    async (runtime, root) => {
+      const external = join(root, 'external')
+      await mkdir(external, { recursive: true })
+      await writeFile(join(external, 'manifest.json'), '{"platform":"win32","arch":"x64"}')
+      await mkdir(join(root, 'resources'), { recursive: true })
+      await symlink(external, runtime, 'junction')
+    },
+  ]
+  for (const setup of cases) {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'od-manifest-fail-')))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const runtime = join(dir, 'resources', 'runtime')
+    await setup(runtime, dir)
+    const exe = join(dir, 'OpenDirector.exe')
+    await assert.rejects(installedDesktopPlatform(exe, 'Windows arm64'), /desktopVerify/)
+    assert.equal(await installedDesktopPlatform(exe, 'macOS arm64'), 'macOS arm64')
+    const runningTarget = { id: 'desktop-run', url: 'http://127.0.0.1:18000', workspace: join(dir, 'workspace'), version: '0.1.10', update: '0.1.11', platform: 'Windows x64', installer: armInstaller }
+    const stoppedTarget = { id: 'desktop-stop', version: '0.1.10', update: '0.1.11', platform: 'Windows arm64', installer: armInstaller, stopped: true }
+    const guarded = {
+      hostPlatform: () => 'Windows arm64',
+      installedDesktopPlatform,
+      protectProjects: async () => assert.fail('unexpected protectProjects'),
+      fetchInstaller: async () => assert.fail('unexpected fetchInstaller'),
+      upgradeWindows: async () => assert.fail('unexpected upgradeWindows'),
+      upgradeStoppedWindows: async () => assert.fail('unexpected upgradeStoppedWindows'),
+    }
+    await assert.rejects(
+      upgradeDesktop(runningTarget, async () => runningTarget, () => {}, {}, {
+        ...guarded,
+        nativeDesktop: async () => ({ state: 'running', id: runningTarget.id, install: { exe, version: '0.1.10' }, owner: { pid: 10, exe, child: 11, started: '1' } }),
+      }),
+      /desktopVerify/,
+    )
+    await assert.rejects(
+      upgradeDesktop(stoppedTarget, async () => assert.fail(), () => {}, {}, {
+        ...guarded,
+        stoppedOffer: async () => stoppedTarget,
+        nativeDesktop: async () => ({ state: 'stopped', id: stoppedTarget.id, install: { exe, version: '0.1.10' } }),
+      }),
+      /desktopVerify/,
+    )
+  }
+  const incompatible = await realpath(await mkdtemp(join(tmpdir(), 'od-manifest-arch-')))
+  t.after(() => rm(incompatible, { recursive: true, force: true }))
+  await mkdir(join(incompatible, 'resources', 'runtime'), { recursive: true })
+  await writeFile(join(incompatible, 'resources', 'runtime', 'manifest.json'), '{"platform":"win32","arch":"arm64"}')
+  await assert.rejects(installedDesktopPlatform(join(incompatible, 'OpenDirector.exe'), 'Windows x64'), /desktopVerify/)
+})
+
 test('first install resolves only official stable tags and never guesses a version', async () => {
   const prefix = 'https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v'
-  const resolve = (location, status = 302) =>
-    latestDesktopVersion('macOS arm64', async () => ({
-      stdout: `HTTP/1.1 ${status} Response\r\nLocation: ${location}\r\n\r\n`,
-    }))
+  const head = (location, status = 302, failSuffix) => async (_, args) => {
+    const url = args.at(-1)
+    if (url.endsWith('/latest')) return { stdout: `HTTP/1.1 ${status} Response\r\nLocation: ${location}\r\n\r\n` }
+    if (failSuffix && url.endsWith(failSuffix)) throw Error('HTTP 404')
+    return { stdout: 'HTTP/2 200\r\n\r\n' }
+  }
+  const resolve = (location, status = 302) => latestDesktopVersion('macOS arm64', head(location, status))
   await assert.rejects(resolve(prefix + '1.2.3', 200), /desktopVerify/)
   await assert.rejects(resolve(prefix + '1.2.3\r\nLocation: ' + prefix + '4.5.6'), /desktopVerify/)
   assert.equal(await resolve(prefix + '1.2.3'), '1.2.3')
@@ -669,12 +839,19 @@ test('first install resolves only official stable tags and never guesses a versi
   for (const url of ['https://example.org/tag/v1.2.3', prefix + '1.2.3-rc.1', prefix + '1.2.3/path'])
     await assert.rejects(resolve(url), /desktopVerify/)
   await assert.rejects(resolve(''), /desktopVerify/)
-  await assert.rejects(
-    latestDesktopVersion('Windows x64', async () => {
-      throw Error('offline')
-    }),
-    /offline/,
+  await assert.rejects(latestDesktopVersion('Windows x64', async () => { throw Error('offline') }), /offline/)
+  const probed = []
+  assert.equal(
+    await latestDesktopVersion('Windows arm64', async (bin, args) => (probed.push(args.at(-1)), head(prefix + '1.2.3')(bin, args))),
+    '1.2.3',
   )
+  assert.deepEqual(probed, [
+    'https://github.com/ThinkFlowLab/OpenDirector/releases/latest',
+    'https://github.com/ThinkFlowLab/OpenDirector/releases/download/v1.2.3/OpenDirector-v1.2.3-win-arm64-unsigned.exe',
+    'https://github.com/ThinkFlowLab/OpenDirector/releases/download/v1.2.3/OpenDirector-v1.2.3-win-arm64-unsigned.exe.sha256',
+  ])
+  for (const missing of ['-win-arm64-unsigned.exe', '.sha256'])
+    await assert.rejects(latestDesktopVersion('Windows arm64', head(prefix + '0.1.10', 302, missing)), /desktopVerify/)
 })
 
 test('desktop first use waits for readiness, reuses installed and running apps, never installs on start', async () => {

@@ -34,11 +34,20 @@ permissions:
   contents: read
 jobs:
   smoke:
-    runs-on: ubuntu-latest
+    name: Smoke (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - run: docker build -t opendirector:local .
+      - run: docker build --platform "${{ matrix.platform }}" -t opendirector:local .
       - run: OPENDIRECTOR_IMAGE=opendirector:local bash scripts/ci/docker_smoke.sh

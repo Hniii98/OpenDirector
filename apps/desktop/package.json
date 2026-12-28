@@ -1,6 +1,6 @@
 {
   "name": "@opendirector/desktop",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "private": true,
   "type": "module",
   "main": "src/main.mjs",
@@ -10,6 +10,7 @@
     "prepare:runtime": "node scripts/prepare-runtime.mjs",
     "pack": "electron-builder --dir",
     "pack:windows": "electron-builder --win nsis --x64",
+    "pack:windows:arm64": "electron-builder --win nsis --arm64",
     "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {

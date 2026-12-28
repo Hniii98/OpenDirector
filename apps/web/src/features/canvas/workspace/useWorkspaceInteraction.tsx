@@ -18,7 +18,8 @@ import {
   planReferenceBatch,
   sourceReferencePreviews,
 } from "../selectionReferences";
-import { toolProvenanceEdges } from "../generationHistory";
+import { toolProvenanceEdges, type GenerationJob } from "../generationHistory";
+import { videoIssuesByNode } from "../generationActivity";
 import { absolutePosition, boundsOfNodes } from "../geometry";
 import { executeCommand } from "../history";
 import { createNode, nextNodeTitle, type CanvasCommand, type CanvasNode, type CanvasNodeData, type CanvasNodeKind, type Point } from "../../providers/model";
@@ -1061,6 +1062,7 @@ export function useWorkspaceInteraction(
     [],
   );
 
+  const videoIssues = useMemo(() => videoIssuesByNode(jobs), [jobs]);
   const actions = {
     readOnly,
     resizeSubjectDescription: readOnly ? undefined : resizeSubjectDescription,
@@ -1269,6 +1271,15 @@ export function useWorkspaceInteraction(
     isLocked: (id: string) => lockedIds.has(id),
     getNode: (id: string) => doc.nodes.find((node) => node.id === id),
     generationActivity: (id: string) => generationByNode.get(id),
+    videoIssue: (id: string) => videoIssues.get(id),
+    recoverVideo: readOnly || !rt.backendCatalog.connected ? undefined : async (job: GenerationJob) => {
+      if (lockedIds.has(job.nodeId) || historyRef.current.present.id !== doc.id) return;
+      try {
+        await rt.recoverServiceTask(job);
+      } catch (error) {
+        notify(errorMessage(error));
+      }
+    },
     pipelineStep: (id: string) => rt.pipelineStepByNode?.get(id),
     isArriving: (id: string) => arrivingNodes.has(id),
     cycleStack: (id: string, delta: number) => {

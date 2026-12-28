@@ -669,6 +669,9 @@ test("kling_video", async () => {
       const page = await browser.newPage({
         locale: locale === "en-US" ? "en-US" : "zh-CN",
         viewport: { width: 1600, height: 1100 },
+        ...(process.env.KLING_RECORD_VIDEO === "1"
+          ? { recordVideo: { dir: output, size: { width: 1280, height: 880 } } }
+          : {}),
       });
       page.setDefaultTimeout(20000);
       await page.addInitScript((locale) => {
@@ -748,6 +751,7 @@ test("kling_video", async () => {
         await row.locator(".cw-model-row-toggle").click();
       }
       await modelRow("kling-4.5-preview").getByText("480P / 1080P", { exact: true }).waitFor();
+      await modelRow("kling-4.5-preview").getByText(/1–9/).waitFor();
       await standardRow.getByText(text.summary, { exact: true }).waitFor();
       await standardRow.getByText("720P / 1080P", { exact: true }).waitFor();
       await flashRow.getByText(text.flashSummary, { exact: true }).waitFor();
@@ -788,6 +792,9 @@ test("kling_video", async () => {
           model.url === "https://api-beijing.klingai.com",
       );
       assert.ok(kling);
+      const preview = configs.find((model) => model.modelId === "kling-4.5-preview" && model.protocol === "kling_video");
+      assert.equal(preview.inputRules.maxImages, 9);
+      assert.deepEqual(preview.inputRules.videoModes, ["first_frame", "reference"]);
       assert.deepEqual(kling.inputRules.frameRoles, [
         "first_frame",
         "last_frame",
@@ -833,6 +840,7 @@ test("kling_video", async () => {
         ["first", "first_frame", ["first_frame"]],
         ["frames", "first_frame", ["first_frame", "last_frame"]],
         ["references", "reference", ["reference", "reference"]],
+        ["preview", "reference", ["reference", "reference"]],
       ]) {
         const created = await page.evaluate(
           async ({ projectId, modelId, sources, mode, roles, name }) => {
@@ -887,7 +895,7 @@ test("kling_video", async () => {
             }
             return { specId, itemId };
           },
-          { projectId, modelId: kling.id, sources, mode, roles, name },
+          { projectId, modelId: name === "preview" ? preview.id : kling.id, sources, mode, roles, name },
         );
         await page.reload();
         await page
@@ -1005,6 +1013,12 @@ test("kling_video", async () => {
         const job = result.jobs.find(
           (job) => job.inputSnapshot.spec.id === created.specId,
         );
+        if (name === "preview") {
+          assert.equal(job.inputSnapshot.model.modelId, preview.modelId);
+          assert.equal(job.inputSnapshot.references.length, 2);
+          await page.reload();
+          await page.locator(`.react-flow__node[data-id="${created.itemId}"] video`).first().waitFor();
+        }
         assert.ok(job.asset);
         assert.equal(job.adopted, true);
         assert.equal(

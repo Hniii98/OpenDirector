@@ -4,13 +4,13 @@ import { DeploymentSpacePlan } from "../providers/DeploymentSpacePlan";
 import { errorMessage } from "../../backend/api.ts";
 import {
   installLocalH3,
-  localH3Catalog,
+  localH3Setup,
   localH3Hardware,
-  localH3Status,
   pickLocalH3Folder,
   uninstallLocalH3,
   setLocalH3Root,
   type LocalH3Catalog,
+  type LocalH3Setup,
   type LocalH3Hardware,
   type LocalH3Status,
 } from "../../backend/localH3.ts";
@@ -46,27 +46,27 @@ const CHECK_KEYS: Record<string, MessageKey> = {  os: "models.localH3.checkOs",
   driver: "models.localH3.checkDriver",
 };
 
-export function H3DeploymentDialog({ remove, close, reload }: {
+export function H3DeploymentDialog({ recipeId, remove, close, reload }: {
+  recipeId: string;
   remove: boolean;
   close: () => void;
   reload: () => Promise<void>;
 }) {
   const t = useT();
-  const [modelCatalog, setModelCatalog] = useState<LocalH3Catalog | null>(null);
-  const [status, setStatus] = useState<LocalH3Status | null>(null);
+  const [setup, setSetup] = useState<LocalH3Setup | null>(null);
+  const status = setup?.status;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const refresh = useCallback(async () => {
     try {
-      setStatus(await localH3Status());
+      setSetup(await localH3Setup(recipeId));
       await reload();
     } catch (failure) {
       setError(errorMessage(failure));
     }
-  }, [reload]);
+  }, [recipeId, reload]);
 
   useEffect(() => {
-    void localH3Catalog().then(setModelCatalog).catch(failure => setError(errorMessage(failure)));
     void refresh();
   }, [refresh]);
 
@@ -76,20 +76,21 @@ export function H3DeploymentDialog({ remove, close, reload }: {
     return () => window.clearInterval(timer);
   }, [status?.install.running, refresh]);
 
-  const model = modelCatalog?.models[0];
+  const model = setup?.catalog.models[0];
   if (!model || !status) return <div role="status">
     {error || t("models.localH3.loading")}
     <button className="cw-settings-button" onClick={close}>{t("models.localH3.close")}</button>
   </div>;
-  const props = { t, status, busy, setBusy, setError, onClose: close, refresh,
+  const props = { t, recipeId, status, busy, setBusy, setError, onClose: close, refresh,
     onRefreshCatalog: () => void reload(), error: error || status.install.error };
   return remove ? <RemoveLocalModelDialog {...props} /> : <LocalModelDialog {...props} model={model} />;
 }
 
 function LocalModelDialog({
-  t, model, status, error, busy, setBusy, setError, onClose, refresh, onRefreshCatalog,
+  t, recipeId, model, status, error, busy, setBusy, setError, onClose, refresh, onRefreshCatalog,
 }: {
   t: ReturnType<typeof useT>;
+  recipeId: string;
   model: LocalH3Catalog["models"][number];
   status: LocalH3Status | null;
   error: string | null;
@@ -140,13 +141,13 @@ function LocalModelDialog({
     const ids = [...selected];
     let active = true;
     setHardwareState({ key, status: "pending", value: null, error: "" });
-    void localH3Hardware(ids).then(value => {
+    void localH3Hardware(recipeId, ids).then(value => {
       if (active) setHardwareState({ key, status: "ready", value, error: "" });
     }).catch(failure => {
       if (active) setHardwareState({ key, status: "error", value: null, error: errorMessage(failure) });
     });
     return () => { active = false; };
-  }, [planKey, selected]);
+  }, [recipeId, planKey, selected]);
 
   const localHardware = hardwareState.key === planKey && hardwareState.status === "ready"
     ? hardwareState.value : null;
@@ -193,7 +194,7 @@ function LocalModelDialog({
     setBusy(true);
     setError("");
     try {
-      await installLocalH3(true, selectedCaps);
+      await installLocalH3(recipeId, accepted, selectedCaps);
       await refresh();
     } catch (failure) {
       setError(errorMessage(failure));
@@ -207,7 +208,7 @@ function LocalModelDialog({
     setBusy(true);
     setError("");
     try {
-      await uninstallLocalH3({ capabilities: selectedInstalled });
+      await uninstallLocalH3(recipeId, { capabilities: selectedInstalled });
       setSelected(new Set());
       await refresh();
       onRefreshCatalog();
@@ -224,7 +225,7 @@ function LocalModelDialog({
     setBusy(true);
     setError("");
     try {
-      const value = await setLocalH3Root(next, true);
+      const value = await setLocalH3Root(recipeId, next, true);
       setRootPath(value.root);
       await refresh();
       onRefreshCatalog();
@@ -239,7 +240,7 @@ function LocalModelDialog({
     setError("");
     setPicking(true);
     try {
-      const value = await pickLocalH3Folder();
+      const value = await pickLocalH3Folder(recipeId);
       if (value.path) setRootPath(value.path);
     } catch (failure) {
       setError(errorMessage(failure));
@@ -425,9 +426,10 @@ function LocalModelDialog({
 }
 
 function RemoveLocalModelDialog({
-  t, status, error, busy, setBusy, setError, onClose, refresh, onRefreshCatalog,
+  t, recipeId, status, error, busy, setBusy, setError, onClose, refresh, onRefreshCatalog,
 }: {
   t: ReturnType<typeof useT>;
+  recipeId: string;
   status: LocalH3Status;
   error: string | null;
   busy: boolean;
@@ -449,7 +451,7 @@ function RemoveLocalModelDialog({
     setBusy(true);
     setError("");
     try {
-      await uninstallLocalH3({ framework, models });
+      await uninstallLocalH3(recipeId, { framework, models });
       await refresh();
       onRefreshCatalog();
       onClose();

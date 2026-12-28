@@ -11,9 +11,9 @@ pytestmark = [pytest.mark.cpu,
 
 def test_adapter_generates_real_video():
     from opendirector.integrations.providers import GenerationProviders
-    from opendirector.local_h3.manager import LocalH3Manager
+    from opendirector.local_comfyui.models.h3_lite import H3LiteManager
 
-    manager = LocalH3Manager()
+    manager = H3LiteManager()
     if not manager.status()['installed']:
         pytest.skip('local H3 runtime is not installed')
     config = {'id': 'local-h3', 'kind': 'video', 'protocol': 'comfyui',

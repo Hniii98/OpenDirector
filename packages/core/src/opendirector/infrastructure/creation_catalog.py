@@ -11,6 +11,7 @@ from filelock import Timeout
 from opendirector.domain.projects import ProjectError, identifier, project_name
 from opendirector.infrastructure import recycle
 from opendirector.infrastructure.creation_records import Manifest
+from opendirector.infrastructure.creation_uploads_retention import cleanup_project_uploads
 from opendirector.infrastructure.directories import directory, sync_directory
 from opendirector.infrastructure.local_projects import child, read_json
 
@@ -276,12 +277,23 @@ class ProjectCatalog:
         return None
 
     def _forget_removed_project(self, project_id, *, check_remaining=False):
+        if check_remaining:
+            try:
+                grouped, *_, read_errors = self._scan()
+            except (OSError, ProjectError):
+                if self.media_bindings:
+                    logging.getLogger(__name__).warning('Binding cleanup failed for removed project %s', project_id,
+                                                        exc_info=True)
+                return
+            if read_errors or str(project_id) in grouped:
+                return
+        try:
+            cleanup_project_uploads(self.state_dir, project_id)
+        except (OSError, ProjectError):
+            logging.getLogger(__name__).warning('Upload staging cleanup failed for removed project %s', project_id,
+                                                exc_info=True)
         if self.media_bindings:
             try:
-                if check_remaining:
-                    grouped, *_, read_errors = self._scan()
-                    if read_errors or str(project_id) in grouped:
-                        return
                 self.media_bindings.forget_project(project_id)
             except (OSError, ProjectError):
                 logging.getLogger(__name__).warning('Binding cleanup failed for removed project %s', project_id,
@@ -335,7 +347,7 @@ class ProjectCatalog:
                     if current['id']:
                         db.execute('DELETE FROM sessions WHERE project_id=?', (current['id'],))
                         self.local.bump_project_fence(db, current['id'], '')
-                if self.media_bindings and current['id'] and candidate_id == current['id']:
+                if current['id'] and candidate_id == current['id']:
                     self._forget_removed_project(current['id'], check_remaining=True)
         if removed:
             sync_directory(self.root)

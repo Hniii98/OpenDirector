@@ -134,6 +134,7 @@ const atomgit = 'https://atomgit.com/Allen23333/OpenDirector/releases/download/'
 export function hostPlatform(os = process.platform, arch = process.arch) {
   if (os === 'darwin' && arch === 'arm64') return 'macOS arm64'
   if (os === 'win32' && arch === 'x64') return 'Windows x64'
+  if (os === 'win32' && arch === 'arm64') return 'Windows arm64'
 }
 
 export function installerSources(version, platform, policy) {
@@ -143,7 +144,9 @@ export function installerSources(version, platform, policy) {
       ? 'mac-arm64-adhoc.dmg'
       : platform === 'Windows x64'
         ? 'win-x64-unsigned.exe'
-        : null
+        : platform === 'Windows arm64'
+          ? 'win-arm64-unsigned.exe'
+          : null
   if (!suffix) return []
   const asset = 'v' + version + '/OpenDirector-v' + version + '-' + suffix
   return (policy?.atomgit ? [atomgit, github] : [github]).map((base) => base + asset)

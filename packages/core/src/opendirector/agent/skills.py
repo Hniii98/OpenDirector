@@ -55,19 +55,23 @@ async def skills(repository: Path, directory: Path) -> list[dict[str, str]]:
                'XDG_CACHE_HOME': temporary, 'XDG_STATE_HOME': temporary,
                'OPENCODE_DISABLE_EXTERNAL_SKILLS': '1', 'OPENCODE_DISABLE_CLAUDE_CODE_SKILLS': '1',
                'OPENCODE_CONFIG_CONTENT': json.dumps({'skills': {'paths': list(map(str, roots))}})}
+        output = Path(temporary) / 'stdout'
+        errors = Path(temporary) / 'stderr'
         try:
-            process = await asyncio.create_subprocess_exec(binary, 'debug', 'skill', '--pure',
-                cwd=temporary, env=env, stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            with output.open('wb') as stdout, errors.open('wb') as stderr:
+                process = await asyncio.create_subprocess_exec(binary, 'debug', 'skill', '--pure',
+                    cwd=temporary, env=env, stdin=asyncio.subprocess.DEVNULL,
+                    stdout=stdout, stderr=stderr)
         except OSError as error:
             raise ProjectError(BUNDLED_INSTALL_ERROR, 503, code='agent_dependency_unavailable') from error
         try:
-            data, _ = await asyncio.wait_for(process.communicate(), 20)
+            await asyncio.wait_for(process.wait(), 20)
             if process.returncode:
                 raise ProjectError(BUNDLED_INSTALL_ERROR, 503, code='agent_dependency_unavailable')
+            data = output.read_bytes()
             try:
                 catalog = json.loads(data)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 raise ProjectError("OpenCode 返回了无效的技能目录，请检查 CLI 版本。", 503) from None
             found = []
             for item in catalog:

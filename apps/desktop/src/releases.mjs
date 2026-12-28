@@ -4,6 +4,7 @@ export const stableTag = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const packageSuffixes = {
   mac: "mac-arm64-adhoc.dmg",
   windows: "win-x64-unsigned.exe",
+  "windows-arm64": "win-arm64-unsigned.exe",
 };
 
 export function compareVersions(a, b) {

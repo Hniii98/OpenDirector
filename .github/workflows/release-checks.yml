@@ -10,7 +10,7 @@ on:
         required: false
         type: boolean
         default: false
-      review-first-wait:
+      review-first-pilot:
         description: 'Pilot: only static checks until an independent PRECHECK PASS'
         required: false
         type: boolean
@@ -81,10 +81,10 @@ jobs:
           PUSH_BASE_SHA: ${{ github.event.before }}
         run: python scripts/ci/select_checks.py
       - name: Record static pass for this exact pilot merge candidate
-        if: inputs.review-first-wait && steps.scope.outputs.run-heavy != 'false'
+        if: inputs.review-first-pilot && steps.scope.outputs.run-heavy != 'false'
         run: printf '%s\n' "$GITHUB_SHA" > review-first-static.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: inputs.review-first-wait && steps.scope.outputs.run-heavy != 'false'
+        if: inputs.review-first-pilot && steps.scope.outputs.run-heavy != 'false'
         with:
           name: review-first-static-${{ github.event.pull_request.number }}-${{ github.sha }}
           path: review-first-static.txt
@@ -92,14 +92,39 @@ jobs:
           retention-days: 14
           overwrite: true
 
-  desktop:
+  review-first:
     needs: static
-    if: ${{ !cancelled() && !inputs.review-first-wait && ((needs.static.result == 'success' && needs.static.outputs.run-desktop != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    if: ${{ !cancelled() && inputs.review-first-pilot && needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Admit full checks after independent PRECHECK PASS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/ci/review_first.py admit
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: review-first-started-${{ github.event.pull_request.number }}-${{ github.sha }}
+          path: review-first-started.txt
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  desktop:
+    needs: [static, review-first]
+    if: ${{ !cancelled() && (!inputs.review-first-pilot || needs.review-first.result == 'success') && ((needs.static.result == 'success' && needs.static.outputs.run-desktop != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     uses: ./.github/workflows/desktop-installers.yml
 
   windows-cli:
-    needs: static
-    if: ${{ !cancelled() && !inputs.review-first-wait && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    needs: [static, review-first]
+    if: ${{ !cancelled() && (!inputs.review-first-pilot || needs.review-first.result == 'success') && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -133,6 +158,32 @@ jobs:
         run: python -m pytest tests/python/desktop/test_launcher.py -q
       - name: Check MCP Unicode receipts and large Motion input on Windows
         run: python -m pytest -q tests/python/core/test_mcp_stdio.py::test_mcp_unicode_and_large_motion
+      - name: Verify Windows storage retention lock lifecycle
+        run: >-
+          python -m pytest -q
+          tests/python/assets/test_library.py::test_startup_collect_respects_native_cross_process_library_lock
+          tests/python/assets/test_library.py::test_startup_collect_respects_cross_process_staging_lock
+          tests/python/assets/test_library.py::test_startup_collect_preserves_staging_sidecar_when_content_delete_fails
+          tests/python/assets/test_library.py::test_startup_collect_preserves_staging_sidecar_with_open_content_on_windows
+          tests/python/assets/test_library.py::test_abort_preserves_staging_sidecar_when_content_delete_fails
+          tests/python/assets/test_library.py::test_commit_preserves_staging_sidecar_when_duplicate_cleanup_fails
+          tests/python/assets/test_library.py::test_maintenance_direct_release_failure_remains_pending_and_recovers
+          tests/python/assets/test_library.py::test_maintenance_release_failure_remains_pending_and_recovers
+          tests/python/assets/test_creation_assets.py::test_upload_lock_file_lifecycle_is_owned_by_retention
+          tests/python/assets/test_creation_assets.py::test_upload_staging_sweep_respects_cross_process_handle_lock
+          tests/python/assets/test_creation_assets.py::test_project_trash_probe_preserves_upload_lock_with_open_content_on_windows
+          tests/python/assets/test_creation_assets.py::test_upload_staging_sweep_retains_open_content_on_windows
+      - name: Verify ComfyUI shutdown releases Windows files and processes
+        run: >-
+          python -m pytest -q
+          tests/python/providers/test_windows_moss_engine.py::test_shutdown_interrupts_stalled_comfy_download
+          tests/python/providers/test_windows_moss_engine.py::test_cancel_comfy_environment_reaps_silent_child
+          tests/python/providers/test_windows_moss_engine.py::test_cancel_comfy_download_resumes_only_completed_ranges
+          tests/python/providers/test_local_models.py::test_host_exit_waits_for_comfy_install_and_prevents_late_registration
+          tests/python/providers/test_comfy_shared.py::test_shutdown_verifies_orphans_before_retiring_the_deployment
+          tests/python/providers/test_comfy_shared.py::test_shutdown_only_targets_the_deployment_entry_and_user_directory
+          tests/python/desktop/test_desktop_host.py::test_desktop_cancels_setup_before_teardown_and_rejects_failed_cleanup
+          tests/python/desktop/test_desktop_host.py::test_desktop_early_quit_respects_another_hosts_model_lock
       - name: Verify Windows MOSS live storage selection and restart
         run: >-
           python -m pytest -q
@@ -153,8 +204,8 @@ jobs:
           tests/python/agent/test_native_runtime.py::test_windows_stop_parent_exits_during_taskkill
 
   python:
-    needs: static
-    if: ${{ !cancelled() && !inputs.review-first-wait && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    needs: [static, review-first]
+    if: ${{ !cancelled() && (!inputs.review-first-pilot || needs.review-first.result == 'success') && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -244,8 +295,8 @@ jobs:
           if-no-files-found: warn
 
   python-native:
-    needs: static
-    if: ${{ !cancelled() && !inputs.review-first-wait && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    needs: [static, review-first]
+    if: ${{ !cancelled() && (!inputs.review-first-pilot || needs.review-first.result == 'success') && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -349,8 +400,8 @@ jobs:
           if-no-files-found: warn
 
   frontend:
-    needs: static
-    if: ${{ !cancelled() && !inputs.review-first-wait && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    needs: [static, review-first]
+    if: ${{ !cancelled() && (!inputs.review-first-pilot || needs.review-first.result == 'success') && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -430,8 +481,8 @@ jobs:
           python scripts/verify_install.py --python "$RUNNER_TEMP/opendirector-wheel-venv/bin/python"
 
   browser:
-    needs: static
-    if: ${{ !cancelled() && !inputs.review-first-wait && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    needs: [static, review-first]
+    if: ${{ !cancelled() && (!inputs.review-first-pilot || needs.review-first.result == 'success') && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -634,18 +685,14 @@ jobs:
   # cancelled or unexpectedly skipped lanes, including static-gate failures.
   checks:
     if: always()
-    needs: [static, python, python-native, windows-cli, frontend, browser, desktop]
+    needs: [static, review-first, python, python-native, windows-cli, frontend, browser, desktop]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - name: Explain pilot wait without passing the release gate
-        if: inputs.review-first-wait && needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false'
-        run: |
-          echo 'Static passed; awaiting independent PRECHECK PASS for this commit. Full Release checks have not run.' | tee -a "$GITHUB_STEP_SUMMARY"
-          exit 1
       - name: Require every release-check lane / 汇总发布检查
         env:
           CHECK_RESULTS: ${{ toJSON(needs) }}
           STATIC_ENABLED: ${{ toJSON(inputs.static-checks) }}
+          REVIEW_FIRST_ENABLED: ${{ toJSON(inputs.review-first-pilot) }}
         run: python scripts/ci/summarize_checks.py

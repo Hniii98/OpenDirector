@@ -34,9 +34,14 @@ try {
     page.setDefaultTimeout(20000);
     const openStatuses = [];
     const polls = [];
+    const handoffTraffic = [];
     context.on("request", request => {
       if ((request.method() === "PUT" && request.url().includes("/sessions/")) ||
           (request.method() === "GET" && request.url().endsWith("/edit-session"))) polls.push(request.url());
+      if (request.url().includes("/edit-session") ||
+          request.url().endsWith("/assistant/draft") ||
+          (/\/commands$/.test(request.url()) && request.method() === "POST"))
+        handoffTraffic.push(`${request.method()} ${request.url()}`);
     });
     page.on("console", (m) => { if (process.env.DEBUG && m.type() === "error") console.log("console:", m.text()); });
     page.on("response", (response) => {
@@ -189,12 +194,20 @@ try {
     await title.press("Enter");
     await preview.getByText("Renamed in A", { exact: true }).waitFor();
 
+    const cleanHandoffStart = handoffTraffic.length;
     await preview.getByRole("button", { name: copy.request }).click();
     const oldPreview = page.locator('[data-testid="canvas-workspace"][data-edit-mode="preview"]');
     await oldPreview.getByText(copy.mode, { exact: true }).waitFor();
     const newEditor = other.locator('[data-testid="canvas-workspace"][data-edit-mode="edit"]');
     await newEditor.waitFor();
     assert.equal(await newEditor.getAttribute("data-handoff-probe"), "same-workspace");
+    const cleanHandoff = handoffTraffic.slice(cleanHandoffStart);
+    assert.ok(cleanHandoff.some((entry) => entry.startsWith("POST ") && entry.endsWith("/edit-session")),
+      `${locale}: clean takeover requests a save-confirm handoff`);
+    assert.ok(cleanHandoff.some((entry) => entry.startsWith("GET ") && entry.includes("/edit-session/handoffs/")),
+      `${locale}: takeover waits for the old window confirmation`);
+    assert.equal(cleanHandoff.some((entry) => entry.includes("/assistant/draft") || entry.endsWith("/commands")), false,
+      `${locale}: clean takeover must not write unsaved drafts or canvas commands`);
 
     const newSession = await other.evaluate(() => sessionStorage.getItem("opendirector.session.v1"));
     const payload = { itemId, title: "Synced from B" };

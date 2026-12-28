@@ -3,14 +3,17 @@ import { errorMessage } from "../../../backend/api.ts";
 import type { NodeConflictResolution, NodeRebaseConflict } from "../../../backend/canvasRebase.ts";
 import type { CanvasNode } from "../../providers/model.ts";
 import { useT } from "../../../i18n/I18nProvider.tsx";
+import type { CanvasConflictChoices } from "./canvasConflictStore.ts";
 import "./node-conflicts.css";
 
-export function NodeConflictOverlay({ conflicts, onApply }: {
+export function NodeConflictOverlay({ conflicts, staleBackup, onApply }: {
+  staleBackup?: boolean;
   conflicts: NodeRebaseConflict[];
-  onApply: (choices: Record<string, NodeConflictResolution>) => Promise<void>;
+  onApply: (choices: CanvasConflictChoices) => Promise<void>;
 }) {
   const t = useT();
   const dialog = useRef<HTMLDialogElement>(null);
+  const restore = useRef<HTMLButtonElement>(null);
   const [choices, setChoices] = useState<Record<string, NodeConflictResolution>>({});
   const applying = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -19,13 +22,13 @@ export function NodeConflictOverlay({ conflicts, onApply }: {
     setChoices({});
     setFailure("");
   }, [conflicts]);
-  async function apply() {
+  async function apply(decision: CanvasConflictChoices) {
     if (applying.current) return;
     applying.current = true;
     setBusy(true);
     setFailure("");
     try {
-      await onApply(choices);
+      await onApply(decision);
     } catch (error) {
       setFailure(errorMessage(error));
     } finally {
@@ -36,6 +39,7 @@ export function NodeConflictOverlay({ conflicts, onApply }: {
   useEffect(() => {
     const element = dialog.current!;
     element.showModal();
+    restore.current?.focus();
     return () => element.close();
   }, []);
   function preview(node: CanvasNode | undefined, other: CanvasNode | undefined) {
@@ -60,8 +64,11 @@ export function NodeConflictOverlay({ conflicts, onApply }: {
   return (
     <dialog className="cw-conflicts" ref={dialog} aria-labelledby="cw-conflict-title"
       onCancel={(event) => event.preventDefault()} onKeyDown={(event) => event.stopPropagation()}>
-      <h2 id="cw-conflict-title">{t("canvas.workspace.conflict.title")}</h2>
-      <p>{t("canvas.workspace.conflict.subtitle")}</p>
+      <h2 id="cw-conflict-title" tabIndex={staleBackup ? -1 : undefined}>
+        {staleBackup ? t("canvas.workspace.draft.olderBackup") : t("canvas.workspace.conflict.title")}
+      </h2>
+      {staleBackup && <p>{t("canvas.workspace.draft.olderBackupHint")}</p>}
+      {conflicts.length > 0 && <p>{t("canvas.workspace.conflict.subtitle")}</p>}
       <div className="cw-conflict-list">
         {conflicts.map(({ nodeId, label, localNode, remoteNode, groups }) => (
           <fieldset key={nodeId} disabled={busy}>
@@ -83,8 +90,16 @@ export function NodeConflictOverlay({ conflicts, onApply }: {
         ))}
       </div>
       {failure && <p role="alert">{failure}</p>}
-      <button type="button" aria-busy={busy} disabled={busy || conflicts.some(({ nodeId }) => !choices[nodeId])}
-        onClick={() => void apply()}>{t("canvas.workspace.conflict.apply")}</button>
+      <div className="cw-conflict-actions">
+        <button type="button" aria-busy={busy} disabled={busy || conflicts.some(({ nodeId }) => !choices[nodeId])}
+          ref={staleBackup ? restore : undefined} onClick={() => void apply(choices)}>
+          {staleBackup ? t("canvas.workspace.draft.restoreBackup") : t("canvas.workspace.conflict.apply")}
+        </button>
+        {staleBackup && <button type="button" className="cw-backup-discard" disabled={busy}
+          onClick={() => void apply("discardBackup")}>
+          {t("canvas.workspace.draft.discardBackup")}
+        </button>}
+      </div>
     </dialog>
   );
 }

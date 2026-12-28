@@ -72,7 +72,7 @@ def _seed_record(project_id):
             source='preference-change',
         ),),
         confidence=0.9,
-        source='m12-fixture',
+        source='deterministic:v1:preference-change',
         createdAt='2026-01-01T00:00:00Z',
         updatedAt='2026-01-01T00:00:00Z',
     )

@@ -58,6 +58,11 @@ class FontCoverageResponse(BaseModel):
     coverage: str = Field(min_length=185688, max_length=185688)
 
 
+class EditHandoffDecision(BaseModel):
+    accepted: bool
+    reason: str = Field(default='', max_length=120)
+
+
 def preview_font_coverage(value: bytes) -> FontCoverageResponse:
     inspection = inspect_font(BytesIO(value))
     mask = bytearray(0x110000 // 8)
@@ -96,7 +101,7 @@ async def preview_until_disconnect(request: Request, operation):
 
 
 def creation_routes(projects: CreationProjects, generation=None, prompt_optimization=None,
-                    event_hub: ProjectEventHub | None = None, workshop=None, linked_imports=None):
+                    event_hub: ProjectEventHub | None = None, workshop=None, linked_imports=None, *, local_web=False):
     router = APIRouter(prefix='/api/creation', tags=['Unified creation projects'])
     hub = event_hub or ProjectEventHub()
     reference_checks = asyncio.Semaphore(2)
@@ -197,6 +202,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
     @router.post('/projects/{project_id}/open', response_model=ProjectSnapshot)
     def open_project(project_id: UUID, x_opendirector_session: UUID = Header(),
                      x_opendirector_persistent: bool = Header(default=False),
+                     x_opendirector_handoff: bool = Header(default=False),
                      x_opendirector_client_partition: str = Header(default='', max_length=64),
                      x_opendirector_page: str = Header(default='', max_length=64),
                      x_opendirector_client_kind: Literal['browser', 'cli'] = Header(default='browser')):
@@ -204,7 +210,8 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
             return projects.open(project_id, str(x_opendirector_session), kind='cli')
         if x_opendirector_client_partition:
             return projects.open(project_id, str(x_opendirector_session), persistent=x_opendirector_persistent,
-                                 client_partition=x_opendirector_client_partition, page_id=x_opendirector_page)
+                                 client_partition=x_opendirector_client_partition, page_id=x_opendirector_page,
+                                 handoff=local_web and x_opendirector_handoff and bool(x_opendirector_page))
         if x_opendirector_persistent:
             return projects.open(project_id, str(x_opendirector_session), persistent=True)
         return projects.open(project_id, str(x_opendirector_session))
@@ -212,6 +219,8 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
     @router.post('/projects/{project_id}/open-canvas')
     async def open_project_canvas(project_id: UUID, x_opendirector_session: UUID = Header(),
                             x_opendirector_allow_preview: bool = Header(default=False),
+                            x_opendirector_idle_claim: bool = Header(default=False),
+                            x_opendirector_handoff: bool = Header(default=False),
                             x_opendirector_defer_reference_checks: bool = Header(default=False),
                             x_opendirector_defer_texts: bool = Header(default=False),
                             x_opendirector_view_client: UUID | None = Header(default=None),
@@ -222,15 +231,22 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
             background = BackgroundTasks()
             editing = {}
             resolved: list[Path] = []
+            handoff = local_web and x_opendirector_handoff and bool(x_opendirector_client_partition and x_opendirector_page)
             if x_opendirector_allow_preview:
+                idle_claim = local_web and (x_opendirector_idle_claim or handoff)
                 snapshot, state = projects.open_canvas(
                     project_id, session, allow_preview=True, after_response=background.add_task,
                     on_resolved=resolved.append, copy_snapshot=False,
+                    handoff=handoff, recover_detached=not idle_claim,
+                    on_release=hub.publish_edit_session if idle_claim else None,
                     client_partition=x_opendirector_client_partition, page_id=x_opendirector_page)
+                if idle_claim and state['mode'] == 'edit':
+                    hub.publish_edit_session(project_id)
                 editing['editing'] = state
             else:
                 snapshot = (
-                    projects.open(project_id, session, client_partition=x_opendirector_client_partition, page_id=x_opendirector_page)
+                    projects.open(project_id, session, client_partition=x_opendirector_client_partition,
+                                  page_id=x_opendirector_page, handoff=handoff)
                     if x_opendirector_client_partition
                     else projects.open(project_id, session)
                 )
@@ -272,20 +288,71 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
             return await run_in_threadpool(read)
 
     @router.get('/projects/{project_id}/edit-session')
-    def edit_session(project_id: UUID, x_opendirector_session: UUID = Header()):
-        return projects.editing_state(project_id, str(x_opendirector_session))
+    def edit_session(project_id: UUID, x_opendirector_session: UUID = Header(),
+                     x_opendirector_idle_claim: bool = Header(default=False),
+                     x_opendirector_page: str = Header(default='', max_length=64)):
+        return projects.editing_state(project_id, str(x_opendirector_session),
+                                      report_idle=local_web and x_opendirector_idle_claim, page_id=x_opendirector_page)
+
+    if local_web:
+        @router.post('/projects/{project_id}/edit-session/claim-if-free')
+        def claim_idle_project(project_id: UUID, x_opendirector_session: UUID = Header(),
+                               x_opendirector_handoff: bool = Header(default=False),
+                               x_opendirector_client_partition: str = Header(min_length=1, max_length=64),
+                               x_opendirector_page: str = Header(min_length=1, max_length=64)):
+            state = projects.take_edit_ownership(
+                project_id, str(x_opendirector_session), only_if_free=True, handoff=x_opendirector_handoff,
+                client_partition=x_opendirector_client_partition, page_id=x_opendirector_page,
+            )
+            if state['mode'] == 'edit':
+                hub.publish_edit_session(project_id)
+            return state
 
     @router.post('/projects/{project_id}/edit-session')
     def take_edit_ownership(project_id: UUID, x_opendirector_session: UUID = Header(),
                             x_opendirector_persistent: bool = Header(default=True),
                             x_opendirector_client_partition: str = Header(default='', max_length=64),
-                            x_opendirector_page: str = Header(default='', max_length=64)):
+                            x_opendirector_page: str = Header(default='', max_length=64),
+                            x_opendirector_handoff: bool = Header(default=False),
+                            x_opendirector_client_kind: Literal['browser', 'cli'] = Header(default='browser')):
         state = projects.take_edit_ownership(
             project_id, str(x_opendirector_session), persistent=x_opendirector_persistent,
             client_partition=x_opendirector_client_partition, page_id=x_opendirector_page,
+            handoff=local_web and x_opendirector_handoff, client_kind=x_opendirector_client_kind,
         )
-        hub.publish_edit_session(project_id)
+        if state['mode'] == 'edit':
+            hub.publish_edit_session(project_id)
         return state
+
+    if local_web:
+        @router.get('/projects/{project_id}/edit-session/handoffs/{handoff_id}')
+        def edit_handoff_status(project_id: UUID, handoff_id: str, x_opendirector_session: UUID = Header(),
+                                x_opendirector_page: str = Header(min_length=1, max_length=64)):
+            state, announce = projects.poll_edit_handoff_status(
+                project_id, handoff_id, str(x_opendirector_session), page_id=x_opendirector_page)
+            if announce:
+                hub.publish_edit_session(project_id)
+            return JSONResponse(state, headers={'Cache-Control': 'no-store'})
+
+        @router.post('/projects/{project_id}/edit-session/handoffs/{handoff_id}/confirm')
+        def confirm_edit_handoff(project_id: UUID, handoff_id: str, value: EditHandoffDecision,
+                                 x_opendirector_session: UUID = Header(),
+                                 x_opendirector_page: str = Header(min_length=1, max_length=64)):
+            state = projects.confirm_edit_handoff(
+                project_id, handoff_id, str(x_opendirector_session),
+                accepted=value.accepted, reason=value.reason, page_id=x_opendirector_page,
+            )
+            hub.publish_edit_session(project_id)
+            return state
+
+        @router.delete('/projects/{project_id}/edit-session/handoffs/{handoff_id}')
+        def cancel_edit_handoff(project_id: UUID, handoff_id: str, x_opendirector_session: UUID = Header(),
+                                x_opendirector_page: str = Header(min_length=1, max_length=64)):
+            result, changed = projects.poll_edit_handoff_status(
+                project_id, handoff_id, str(x_opendirector_session), page_id=x_opendirector_page, cancel=True)
+            if changed:
+                hub.publish_edit_session(project_id)
+            return result
 
     @router.put('/sessions/{session_id}')
     def heartbeat(session_id: UUID, value: Session):
@@ -488,6 +555,8 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         request: Request,
         after: int = Query(default=0, ge=0),
         protocol: int = Query(default=1, ge=1, le=2),
+        x_opendirector_handoff: bool = Header(default=False),
+        x_opendirector_idle_claim: bool = Header(default=False),
         x_opendirector_page: str = Header(default='', max_length=64),
         x_opendirector_session: UUID | None = Header(default=None),
     ):
@@ -524,6 +593,12 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         session_str = str(x_opendirector_session) if x_opendirector_session else None
         pid_str = str(project_id)
 
+        def read_editing():
+            return projects.editing_snapshot(
+                project_id, session_str, report_idle=local_web and x_opendirector_idle_claim,
+                page_id=x_opendirector_page, handoff=local_web and x_opendirector_handoff,
+            )
+
         def frame(kind: str, data) -> str:
             return json.dumps({'type': kind, 'projectId': pid_str, 'data': data}, ensure_ascii=False) + '\n'
 
@@ -537,13 +612,13 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                 cursor = after
                 manifest_path, last_stat = initial_manifest
                 last_db_ver = probe_db_data_version(projects.local.database)
-                edit_state = (
-                    await run_in_threadpool(projects.editing_state, project_id, session_str)
-                    if session_str is not None else None
+                edit_state, edit_handoff = (
+                    await run_in_threadpool(read_editing) if session_str is not None else (None, None)
                 )
                 yield frame('bootstrap', {
                     'eventCursor': initial['currentCursor'],
                     'editSession': edit_state,
+                    **({'editHandoff': edit_handoff} if edit_handoff else {}),
                     'assistantRuns': hub.snapshot_assistant_runs(project_id),
                     'jobPhases': hub.snapshot_job_phases(project_id),
                     'jobActivity': hub.snapshot_job_activity(project_id),
@@ -552,6 +627,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                     yield frame('project_event', event.model_dump(mode='json'))
                     cursor = event.cursor
                 last_edit_state = edit_state
+                last_edit_handoff = edit_handoff
                 loop = asyncio.get_running_loop()
                 probe_at = loop.time() + 2.5
                 more = initial['hasMore']
@@ -596,7 +672,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                                 emitted = True
                     if edit_dirty and session_str is not None:
                         try:
-                            next_edit = await run_in_threadpool(projects.editing_state, project_id, session_str)
+                            next_edit, next_handoff = await run_in_threadpool(read_editing)
                         except (ProjectError, Timeout):
                             retry_edit = True
                         else:
@@ -605,6 +681,11 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                                 last_edit_state = next_edit
                                 yield frame('edit_session', next_edit)
                                 emitted = True
+                            if next_handoff != last_edit_handoff:
+                                last_edit_handoff = next_handoff
+                                if next_handoff is not None:
+                                    yield frame('edit_handoff', next_handoff)
+                                    emitted = True
                     if assistant_runs is not _UNSET:
                         yield frame('assistant_runs', assistant_runs)
                         emitted = True
@@ -681,8 +762,8 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         return assets.get(project_id, asset_id)
 
     @router.get('/projects/{project_id}/assets/{asset_id}/text')
-    def read_asset_text(project_id: UUID, asset_id: UUID):
-        return assets.read_text(project_id, asset_id)
+    def read_asset_text(project_id: UUID, asset_id: UUID, canvas: bool = False, csvPage: str | None = None):
+        return assets.read_text(project_id, asset_id, canvas=canvas, csv_page=csvPage)
 
     @router.get('/projects/{project_id}/assets/{asset_id}/thumbnail')
     def thumbnail(project_id: UUID, asset_id: UUID):

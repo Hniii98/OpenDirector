@@ -25,12 +25,15 @@ from opendirector.agent.memory import (
     MemoryTurnInput,
     build_turn_audit,
     config_mismatch,
+    confirm_observation,
     extract_turn,
     fold,
     memory_version,
     prepare_memory_context,
     promote,
     reconcile_assets,
+    reconcile_attribute_sources,
+    reconcile_feedback,
     record_observation,
     record_turn,
     record_validity,
@@ -44,6 +47,7 @@ from opendirector.domain.memory import (
     MemoryObservationEntry,
     MemoryRecord,
     MemoryScope,
+    MemoryState,
     ObservationRecordInput,
     config_fingerprint,
     content_hash,
@@ -83,7 +87,7 @@ def record(seq, kind='fact', status='active', text='note', subject=None, updated
             source='remember',
         ),),
         confidence=0.5,
-        source='test',
+        source='deterministic:v1:remember',
         createdAt='2026-01-01T00:00:00Z',
         updatedAt=updated,
     )
@@ -200,12 +204,12 @@ def check_memory_version_matches_canonical_json_hash():
             source='remember',
         ),),
         confidence=0.5,
-        source='test',
+        source='deterministic:v1:remember',
         createdAt='2026-01-01T00:00:00Z',
         updatedAt='2026-01-01T00:00:00Z',
     )
     payload = {
-        'renderer': 'opendirector:memory-render:v2',
+        'renderer': 'opendirector:memory-render:v3',
         'records': [{
             'id': '00000000-0000-0000-0000-000000000001',
             'seq': 2,
@@ -529,7 +533,8 @@ def check_prepare_memory_context_renders_media_cards_from_snapshot_and_fallback(
         asset_ref=AssetRef(assetId=asset_id, revision=2, fingerprint=fingerprint, kind='image'),
     ).model_copy(update={'summary': 'subject on left'}))
     versions, _ = store.read_versions()
-    baseline = prepare_memory_context(store, 'auto', references=[ref], assets=assets)
+    baseline = prepare_memory_context(
+        store, 'auto', references=[ref], assets=assets, config_fingerprint=FINGERPRINT)
     assert '- [card]' in baseline.prefix
     assert 'image/png 640x480 123B' in baseline.prefix
     assert '"status":"current"' in baseline.prefix
@@ -538,14 +543,18 @@ def check_prepare_memory_context_renders_media_cards_from_snapshot_and_fallback(
     assert not store.context_index_path.exists()
 
     index = fold(versions)
-    assert store.write_context_index(agent_memory.build_context_snapshot(index)) is True
+    snapshot = agent_memory.build_context_snapshot(
+        index, config_fingerprint=FINGERPRINT, assets=assets,
+        require_config=True, require_assets=True)
+    assert store.write_context_index(snapshot) is True
     assert store.read_context_index()['media']['complete'] is True
 
     def forbidden(self):
         raise AssertionError('snapshot path must not parse records')
 
     monkeypatch.setattr(MemoryStore, 'read_versions', forbidden)
-    cached = prepare_memory_context(MemoryStore(root), 'auto', references=[ref], assets=assets)
+    cached = prepare_memory_context(
+        MemoryStore(root), 'auto', references=[ref], assets=assets, config_fingerprint=FINGERPRINT)
     assert cached.prefix == baseline.prefix
     monkeypatch.undo()
 
@@ -554,7 +563,8 @@ def check_prepare_memory_context_renders_media_cards_from_snapshot_and_fallback(
     old['checksum'] = store._context_checksum(old)
     store.context_index_path.write_text(json.dumps(old), encoding='utf-8')
     old_raw = store.context_index_path.read_bytes()
-    fallback = prepare_memory_context(store, 'auto', references=[ref], assets=assets)
+    fallback = prepare_memory_context(
+        store, 'auto', references=[ref], assets=assets, config_fingerprint=FINGERPRINT)
     assert fallback.prefix == baseline.prefix
     assert store.context_index_path.read_bytes() == old_raw
 
@@ -572,9 +582,11 @@ def check_text_only_turns_keep_snapshot_fast_path_above_media_cap(tmp_path, monk
     root.mkdir()
     store = MemoryStore(root)
     records = []
+    assets = {}
     for index in range(257):
         asset_id = uuid4()
         fingerprint = 'sha256:' + f'{index:064x}'
+        assets[str(asset_id)] = _asset(asset_id, fingerprint)
         records.append(_asset_evidence(
             index + 1, text=f'observation {index}',
             asset_ref=AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image'),
@@ -582,12 +594,18 @@ def check_text_only_turns_keep_snapshot_fast_path_above_media_cap(tmp_path, monk
     store.replace_records(records)
     versions, _ = store.read_versions()
     index = fold(versions)
-    snapshot = agent_memory.build_context_snapshot(index)
+    snapshot = agent_memory.build_context_snapshot(
+        index, config_fingerprint=FINGERPRINT, assets=assets,
+        require_config=True, require_assets=True)
     assert snapshot['media']['complete'] is False
     assert store.write_context_index(snapshot) is True
 
-    expected = render_envelope(versions, [], max_bytes=ENVELOPE_HARD_BYTES - 2)
-    baseline = prepare_memory_context(MemoryStore(root), 'auto')
+    expected = render_envelope(
+        versions, [], max_bytes=ENVELOPE_HARD_BYTES - 2,
+        assets=assets, config_fingerprint=FINGERPRINT,
+        require_config=True, require_assets=True)
+    baseline = prepare_memory_context(
+        MemoryStore(root), 'auto', assets=assets, config_fingerprint=FINGERPRINT)
     assert baseline.prefix == expected.text
     assert baseline.snapshot_source == 'context-index'
     assert len(agent_memory._media_projection(index)['observations']) > 256
@@ -596,7 +614,8 @@ def check_text_only_turns_keep_snapshot_fast_path_above_media_cap(tmp_path, monk
         raise AssertionError('text-only snapshot path must not parse records')
 
     monkeypatch.setattr(MemoryStore, 'read_versions', forbidden)
-    cached = prepare_memory_context(MemoryStore(root), 'auto')
+    cached = prepare_memory_context(
+        MemoryStore(root), 'auto', assets=assets, config_fingerprint=FINGERPRINT)
     assert cached.prefix == expected.text
     assert cached.stats == baseline.stats
     assert cached.snapshot_source == 'context-index'
@@ -604,12 +623,51 @@ def check_text_only_turns_keep_snapshot_fast_path_above_media_cap(tmp_path, monk
 
     latest = records[-1].evidence[0].assetRef
     reference = _reference('Latest', latest.assetId, latest.fingerprint)
-    assets = {str(latest.assetId): _asset(latest.assetId, latest.fingerprint)}
     fallback = prepare_memory_context(
-        MemoryStore(root), 'auto', references=[reference], assets=assets)
+        MemoryStore(root), 'auto', references=[reference], assets=assets,
+        config_fingerprint=FINGERPRINT)
     assert '- [card]' in fallback.prefix
     assert '"status":"current"' in fallback.prefix
     assert fallback.snapshot_source == 'full-render'
+
+
+def test_prepare_memory_context_falls_back_when_asset_basis_changes(tmp_path):
+    from opendirector.domain.creation.assets import AssetRef
+
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + 'a' * 64
+    assets = {str(asset_id): _asset(asset_id, fingerprint)}
+    root = tmp_path / 'project'
+    root.mkdir()
+    store = MemoryStore(root)
+    store.append_record(record(1, kind='preference', text='keep framing'))
+    store.append_record(_asset_evidence(
+        2, text='observation with old asset',
+        asset_ref=AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image'),
+    ).model_copy(update={'summary': 'observation with old asset'}))
+    versions, _ = store.read_versions()
+    index = fold(versions)
+    snapshot = agent_memory.build_context_snapshot(
+        index, config_fingerprint=FINGERPRINT, assets=assets,
+        require_config=True, require_assets=True)
+    assert store.write_context_index(snapshot) is True
+    cached = prepare_memory_context(
+        store, 'auto', assets=assets, config_fingerprint=FINGERPRINT)
+    assert cached.snapshot_source == 'context-index'
+    assert 'keep framing' in cached.prefix
+    assert 'observation with old asset' in cached.prefix
+
+    changed = {str(asset_id): _asset(asset_id, 'sha256:' + 'b' * 64, revision=2)}
+    expected = render_envelope(
+        versions, [], max_bytes=ENVELOPE_HARD_BYTES - len(MEMORY_SEPARATOR.encode('utf-8')),
+        assets=changed, config_fingerprint=FINGERPRINT,
+        require_config=True, require_assets=True)
+    fallback = prepare_memory_context(
+        store, 'auto', assets=changed, config_fingerprint=FINGERPRINT)
+    assert fallback.snapshot_source == 'full-render'
+    assert fallback.prefix == expected.text
+    assert 'keep framing' in fallback.prefix
+    assert 'observation with old asset' not in fallback.prefix
 
 
 def test_media_snapshot_serialized_byte_cap_marks_incomplete(tmp_path):
@@ -681,12 +739,14 @@ def test_prepare_memory_context_reports_activation_counts_from_snapshot(tmp_path
         record(4, kind='observation', status='candidate', text='candidate observation'),
     ])
     versions, _ = store.read_versions()
-    snapshot = agent_memory.build_context_snapshot(fold(versions))
-    assert CONTEXT_INDEX_VERSION == 3
+    snapshot = agent_memory.build_context_snapshot(
+        fold(versions), config_fingerprint=FINGERPRINT,
+        require_config=True, require_assets=True)
+    assert CONTEXT_INDEX_VERSION == 4
     assert snapshot['active'] == 3
     assert snapshot['sections']['observations']['total'] == 3
     assert snapshot['activeObservations'] == 1
-    full = prepare_memory_context(store, 'auto')
+    full = prepare_memory_context(store, 'auto', config_fingerprint=FINGERPRINT)
     assert full.snapshot_source == 'full-render'
     assert full.active_observations == 1
     assert store.write_context_index(snapshot) is True
@@ -695,7 +755,7 @@ def test_prepare_memory_context_reports_activation_counts_from_snapshot(tmp_path
         raise AssertionError('snapshot path must not parse records')
 
     monkeypatch.setattr(MemoryStore, 'read_versions', forbidden)
-    cached = prepare_memory_context(MemoryStore(root), 'auto')
+    cached = prepare_memory_context(MemoryStore(root), 'auto', config_fingerprint=FINGERPRINT)
     assert cached.snapshot_source == 'context-index'
     assert cached.active_observations == full.active_observations == 1
     assert cached.prefix == full.prefix
@@ -710,6 +770,7 @@ def check_prepare_memory_context_shadow_records_metrics_without_prefix(tmp_path)
         store, 'shadow', references=[{'id': 'a1', 'name': 'shot.png'}],
         conversation_id='22222222-2222-2222-2222-222222222222',
         turn_id='33333333-3333-3333-3333-333333333333',
+        config_fingerprint=FINGERPRINT,
     )
     assert context.prefix == ''
     assert context.reserve == 0
@@ -739,6 +800,7 @@ def check_prepare_memory_context_auto_returns_bounded_prefix_and_reserve(tmp_pat
     context = prepare_memory_context(
         store, 'auto', references=[],
         conversation_id='22222222-2222-2222-2222-222222222222', turn_id=uuid4(),
+        config_fingerprint=FINGERPRINT,
     )
     assert context.prefix.startswith('<memory version="sha256:')
     assert context.prefix.endswith('</memory>')
@@ -763,6 +825,36 @@ def test_prepare_memory_context_does_not_wait_for_the_store_lock(tmp_path_factor
     check_prepare_memory_context_is_read_only_for_missing_off_or_corrupt_store(tmp_path)
     tmp_path = tmp_path_factory.mktemp('case')
     check_prepare_memory_context_respects_reference_lines_and_drops_to_fit(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prepare_memory_context_fails_closed_when_current_config_is_missing(tmp_path)
+
+
+def check_prepare_memory_context_fails_closed_when_current_config_is_missing(tmp_path):
+    root = tmp_path / 'project'
+    root.mkdir()
+    store = MemoryStore(root)
+    item = record(1, kind='preference', text='must not leak without current config')
+    store.append_record(item)
+    store.write_state(MemoryState(
+        seq=1,
+        version=agent_memory.memory_version([item]),
+        configFingerprint=FINGERPRINT,
+    ))
+    snapshot = agent_memory.build_context_snapshot(
+        fold([item]),
+        config_fingerprint=FINGERPRINT,
+        assets={},
+        project_id=PROJECT,
+        require_config=True,
+        require_assets=True,
+    )
+    assert store.write_context_index(snapshot)
+    before = store.context_index_path.read_bytes()
+    context = prepare_memory_context(store, 'auto', assets={}, project_id=PROJECT)
+    assert context.prefix == ''
+    assert context.version is None
+    assert context.stats.get('records') == 0
+    assert store.context_index_path.read_bytes() == before
 
 
 def check_prepare_memory_context_does_not_wait_for_the_store_lock(tmp_path):
@@ -775,6 +867,7 @@ def check_prepare_memory_context_does_not_wait_for_the_store_lock(tmp_path):
         context = prepare_memory_context(
             store, 'auto', references=[],
             conversation_id='22222222-2222-2222-2222-222222222222', turn_id=uuid4(),
+            config_fingerprint=FINGERPRINT,
         )
     finally:
         store.lock.release()
@@ -797,7 +890,7 @@ def check_prepare_memory_context_is_read_only_for_missing_off_or_corrupt_store(t
     corrupt = prepare_memory_context(store, 'auto')
     assert corrupt.prefix == '' and corrupt.reserve == 0 and corrupt.stats == {}
     store.records_path.write_bytes(original)
-    restored = prepare_memory_context(store, 'auto')
+    restored = prepare_memory_context(store, 'auto', config_fingerprint=FINGERPRINT)
     assert restored.prefix.startswith('<memory version=')
     assert store.records_path.read_bytes() == original
 
@@ -808,7 +901,8 @@ def check_prepare_memory_context_respects_reference_lines_and_drops_to_fit(tmp_p
     store = MemoryStore(root)
     for index in range(1, 25):
         store.append_record(record(index, kind='constraint', text=f'rule {index} ' + 'x' * 120))
-    context = prepare_memory_context(store, 'auto', references=[])
+    context = prepare_memory_context(
+        store, 'auto', references=[], config_fingerprint=FINGERPRINT)
     assert context.prefix
     assert context.reserve == len(json.dumps(
         context.prefix + MEMORY_SEPARATOR, ensure_ascii=False,
@@ -822,7 +916,8 @@ def check_prepare_memory_context_auto_reserve_covers_serialized_json_delta(tmp_p
     store.append_record(record(
         1, kind='preference', text='use "wide" shots\\take\nline', subject='model.image',
     ))
-    context = prepare_memory_context(store, 'auto', references=[])
+    context = prepare_memory_context(
+        store, 'auto', references=[], config_fingerprint=FINGERPRINT)
     messages = [{'role': 'user', 'content': 'keep the raw text "quoted"\\path\nnext'}]
     base = estimate_context(messages).bytes
     budget = base + context.reserve
@@ -903,7 +998,10 @@ def check_context_snapshot_rendering_matches_full_render():
         },
     }
     folded = fold(records)
-    snapshot = json.loads(json.dumps(agent_memory.build_context_snapshot(folded), ensure_ascii=False))
+    snapshot = json.loads(json.dumps(agent_memory.build_context_snapshot(
+        folded, config_fingerprint=FINGERPRINT, assets=assets,
+        require_config=True, require_assets=True,
+    ), ensure_ascii=False))
     references = [
         [],
         [{'asset': {'id': 'a1', 'name': 'shot.png'}, 'role': 'output', 'note': None}],
@@ -917,23 +1015,35 @@ def check_context_snapshot_rendering_matches_full_render():
         for max_bytes in (0, 100, 1000, 2048, 4094, 4096):
             expected = render_envelope(
                 records, refs, max_bytes=max_bytes, index=fold(records), assets=assets,
+                config_fingerprint=FINGERPRINT, require_config=True, require_assets=True,
             )
             actual = agent_memory.render_context_snapshot(
                 snapshot, refs, max_bytes=max_bytes, assets=assets,
+                config_fingerprint=FINGERPRINT, require_config=True, require_assets=True,
             )
             assert actual == expected
     truncated = json.loads(json.dumps(snapshot, ensure_ascii=False))
     lines = truncated['sections']['rules']['lines']
     truncated['sections']['rules']['lines'] = lines[:1]
-    assert agent_memory.render_context_snapshot(truncated, [], max_bytes=4096) is None
+    assert agent_memory.render_context_snapshot(
+        truncated, [], max_bytes=4096, assets=assets, config_fingerprint=FINGERPRINT,
+        require_config=True, require_assets=True) is None
     old_renderer = json.loads(json.dumps(snapshot, ensure_ascii=False))
     old_renderer['renderer'] = 'opendirector:memory-render:v1'
-    assert agent_memory.render_context_snapshot(old_renderer, [], max_bytes=4096) is None
+    assert agent_memory.render_context_snapshot(
+        old_renderer, [], max_bytes=4096, assets=assets, config_fingerprint=FINGERPRINT,
+        require_config=True, require_assets=True) is None
     incomplete = json.loads(json.dumps(snapshot, ensure_ascii=False))
     incomplete['media']['complete'] = False
-    text_only = agent_memory.render_context_snapshot(incomplete, [], max_bytes=4096)
-    assert text_only == agent_memory.render_context_snapshot(snapshot, [], max_bytes=4096)
-    assert agent_memory.render_context_snapshot(incomplete, references[2], max_bytes=4096) is None
+    text_only = agent_memory.render_context_snapshot(
+        incomplete, [], max_bytes=4096, assets=assets, config_fingerprint=FINGERPRINT,
+        require_config=True, require_assets=True)
+    assert text_only == agent_memory.render_context_snapshot(
+        snapshot, [], max_bytes=4096, assets=assets, config_fingerprint=FINGERPRINT,
+        require_config=True, require_assets=True)
+    assert agent_memory.render_context_snapshot(
+        incomplete, references[2], max_bytes=4096, assets=assets,
+        config_fingerprint=FINGERPRINT, require_config=True, require_assets=True) is None
 
 
 def check_prepare_memory_context_uses_snapshot_and_falls_back_safely(tmp_path, monkeypatch):
@@ -943,18 +1053,24 @@ def check_prepare_memory_context_uses_snapshot_and_falls_back_safely(tmp_path, m
     store.append_record(record(1, kind='preference', text='first rule'))
     store.append_record(record(2, kind='fact', text='first fact'))
     versions, _ = store.read_versions()
-    expected = render_envelope(versions, [{'id': 'a1'}], max_bytes=ENVELOPE_HARD_BYTES - 2)
-    baseline = prepare_memory_context(store, 'auto', references=[{'id': 'a1'}])
+    expected = render_envelope(
+        versions, [{'id': 'a1'}], max_bytes=ENVELOPE_HARD_BYTES - 2,
+        config_fingerprint=FINGERPRINT, require_config=True, require_assets=True)
+    baseline = prepare_memory_context(
+        store, 'auto', references=[{'id': 'a1'}], config_fingerprint=FINGERPRINT)
     assert baseline.prefix == expected.text
     assert not store.context_index_path.exists()
     index = fold(versions)
-    assert store.write_context_index(agent_memory.build_context_snapshot(index)) is True
+    snapshot = agent_memory.build_context_snapshot(
+        index, config_fingerprint=FINGERPRINT, require_config=True, require_assets=True)
+    assert store.write_context_index(snapshot) is True
 
     def forbidden(self):
         raise AssertionError('snapshot path must not parse records')
 
     monkeypatch.setattr(MemoryStore, 'read_versions', forbidden)
-    cached = prepare_memory_context(MemoryStore(root), 'auto', references=[{'id': 'a1'}])
+    cached = prepare_memory_context(
+        MemoryStore(root), 'auto', references=[{'id': 'a1'}], config_fingerprint=FINGERPRINT)
     assert cached.prefix == expected.text
     assert cached.stats['records'] == 2
     assert cached.stats['version'] == memory_version(index)
@@ -964,7 +1080,8 @@ def check_prepare_memory_context_uses_snapshot_and_falls_back_safely(tmp_path, m
     tampered = json.loads(raw_cache)
     tampered['sections']['rules']['lines'] = ['- [preference] tampered']
     store.context_index_path.write_text(json.dumps(tampered), encoding='utf-8')
-    fallback = prepare_memory_context(MemoryStore(root), 'auto', references=[{'id': 'a1'}])
+    fallback = prepare_memory_context(
+        MemoryStore(root), 'auto', references=[{'id': 'a1'}], config_fingerprint=FINGERPRINT)
     assert fallback.prefix == expected.text
     assert 'tampered' not in fallback.prefix
 
@@ -973,31 +1090,41 @@ def check_prepare_memory_context_uses_snapshot_and_falls_back_safely(tmp_path, m
         stream.write(json.dumps(record(3, kind='constraint', text='direct append').model_dump(mode='json'),
                               ensure_ascii=False) + '\n')
     updated_versions, _ = store.read_versions()
-    updated_expected = render_envelope(updated_versions, [{'id': 'a1'}], max_bytes=ENVELOPE_HARD_BYTES - 2)
-    stale = prepare_memory_context(MemoryStore(root), 'auto', references=[{'id': 'a1'}])
+    updated_expected = render_envelope(
+        updated_versions, [{'id': 'a1'}], max_bytes=ENVELOPE_HARD_BYTES - 2,
+        config_fingerprint=FINGERPRINT, require_config=True, require_assets=True)
+    stale = prepare_memory_context(
+        MemoryStore(root), 'auto', references=[{'id': 'a1'}], config_fingerprint=FINGERPRINT)
     assert stale.prefix == updated_expected.text
     assert 'direct append' in stale.prefix
     assert store.context_index_path.read_bytes() == raw_cache
 
     store.context_index_path.unlink()
     store.context_index_path.write_text('{broken', encoding='utf-8')
-    broken = prepare_memory_context(MemoryStore(root), 'auto', references=[{'id': 'a1'}])
+    broken = prepare_memory_context(
+        MemoryStore(root), 'auto', references=[{'id': 'a1'}], config_fingerprint=FINGERPRINT)
     assert broken.prefix == updated_expected.text
     store.context_index_path.unlink()
 
     outside = root / 'outside.json'
     outside.write_text('{"keep":true}', encoding='utf-8')
     store.context_index_path.symlink_to(outside)
-    symlinked = prepare_memory_context(MemoryStore(root), 'auto', references=[{'id': 'a1'}])
+    symlinked = prepare_memory_context(
+        MemoryStore(root), 'auto', references=[{'id': 'a1'}], config_fingerprint=FINGERPRINT)
     assert symlinked.prefix == updated_expected.text
-    assert store.write_context_index(agent_memory.build_context_snapshot(fold(updated_versions))) is False
+    assert store.write_context_index(agent_memory.build_context_snapshot(
+        fold(updated_versions), config_fingerprint=FINGERPRINT,
+        require_config=True, require_assets=True)) is False
     assert outside.read_text(encoding='utf-8') == '{"keep":true}'
     store.context_index_path.unlink()
 
     store.context_index_path.mkdir()
-    nonregular = prepare_memory_context(MemoryStore(root), 'auto', references=[{'id': 'a1'}])
+    nonregular = prepare_memory_context(
+        MemoryStore(root), 'auto', references=[{'id': 'a1'}], config_fingerprint=FINGERPRINT)
     assert nonregular.prefix == updated_expected.text
-    assert store.write_context_index(agent_memory.build_context_snapshot(fold(updated_versions))) is False
+    assert store.write_context_index(agent_memory.build_context_snapshot(
+        fold(updated_versions), config_fingerprint=FINGERPRINT,
+        require_config=True, require_assets=True)) is False
     store.context_index_path.rmdir()
 
 
@@ -1028,12 +1155,12 @@ def check_memory_version_matches_json_dumps_for_escaped_and_multi_evidence_recor
             ),
         ),
         confidence=0.5,
-        source='test',
+        source='deterministic:v1:remember',
         createdAt='2026-01-01T00:00:00Z',
         updatedAt='2026-01-01T00:00:00Z',
     )
     payload = {
-        'renderer': 'opendirector:memory-render:v2',
+        'renderer': 'opendirector:memory-render:v3',
         'records': [{
             'id': '00000000-0000-0000-0000-000000000002',
             'seq': 7,
@@ -1181,6 +1308,68 @@ def test_benchmark_cross_side_digest_mismatch_fails_despite_passing_local_checks
     mismatches = bench.compare_output_digests(mismatched, baseline)
     assert mismatches == ['render_cold_100']
     assert bench.result_errors(mismatched, baseline, mismatches) > 0
+    other_version = 'sha256:' + '2' * 64
+    version_only = SimpleNamespace(
+        text=first.text.replace(first.version, other_version),
+        version=other_version,
+        bytes=first.bytes,
+        sections=first.sections,
+        dropped=first.dropped,
+    )
+    assert bench._render_digest(version_only) == first_digest
+    card_a = SimpleNamespace(
+        text=f'<memory version="{first.version}">\n[references]\n- [card] {{"name":"a"}}\n</memory>',
+        version=first.version,
+        bytes=0,
+        sections=('references',),
+        dropped=0,
+    )
+    card_b = SimpleNamespace(
+        text=f'<memory version="{other_version}">\n[references]\n- [card] {{"name":"b"}}\n</memory>',
+        version=other_version,
+        bytes=0,
+        sections=('references',),
+        dropped=0,
+    )
+    assert bench._render_digest(card_a) != bench._render_digest(card_b)
+    reordered = SimpleNamespace(
+        text=first.text,
+        version=first.version,
+        bytes=first.bytes,
+        sections=('rules', *first.sections),
+        dropped=first.dropped,
+    )
+    assert bench._render_digest(reordered) != first_digest
+    def context(version, prefix, records):
+        return SimpleNamespace(
+            prefix=prefix,
+            reserve=12,
+            version=version,
+            stats={'bytes': len(prefix.encode('utf-8')), 'sections': ['rules'], 'dropped': 0,
+                   'records': records, 'version': version},
+            event={'type': 'auto_envelope', 'mode': 'auto', 'conversationId': None, 'turnId': None,
+                   'bytes': len(prefix.encode('utf-8')), 'sections': ['rules'], 'dropped': 0,
+                   'records': records, 'version': version, 'injected': True},
+        )
+    context_version_only = context(
+        other_version,
+        first.text.replace(first.version, other_version),
+        1,
+    )
+    context_original = context(first.version, first.text, 1)
+    assert bench._context_digest(context_version_only) == bench._context_digest(context_original)
+    assert bench._context_digest(context(first.version, first.text.replace('alpha', 'beta'), 1)) != (
+        bench._context_digest(context_original))
+    assert bench._context_digest(context(first.version, first.text, 2)) != bench._context_digest(context_original)
+    skewed = bench.merge_results([{**side(first_digest), 'rendererVersion': 'v3'}])
+    legacy = bench.merge_results([{**side(first_digest), 'rendererVersion': 'v2'}])
+    assert bench.renderer_version_skew(skewed, legacy) is True
+    assert bench.result_errors(skewed, legacy, []) == 0
+    changed = bench.merge_results([{**side(second_digest), 'rendererVersion': 'v3'}])
+    assert bench.result_errors(changed, legacy, ['render_cold_100']) > 0
+    assert bench.result_errors(
+        changed, legacy, ['render_cold_100'], expected_mismatches=('render_cold_100',),
+    ) == 0
     mixed = bench.merge_results([side(first_digest), side(second_digest)])
     assert mixed['digestErrors']
     assert bench.result_errors(mixed, baseline, []) > 0
@@ -1940,6 +2129,7 @@ def test_observation_input_validates_bounds_and_rejects_embedded_bytes():
         {'structured': {'bytes': 'A' * 128}},
         {'structured': {'lines': ['x' * 500 for _ in range(5)]}},
         {'structured': {'value': 'x' * 513}},
+        {'structured': {'k' * 513: 'v'}},
         {'structured': {'a': {'b': {'c': {'d': {'e': {'f': {'g': 1}}}}}}}},
     ]
     for changes in bad_values:
@@ -1952,6 +2142,34 @@ def test_observation_input_validates_bounds_and_rejects_embedded_bytes():
         )
     good = _observation(ref, structured={'summary': 'ok', 'scores': [1, 2.5, True, None]})
     assert good.structured['summary'] == 'ok'
+    boundary = _observation(ref, structured={'k' * 512: 'v'})
+    assert boundary.structured['k' * 512] == 'v'
+
+
+def test_record_turn_handles_max_length_structured_key(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = tmp_path / 'long-key'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + '8' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    key = 'k' * 512
+    record_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=TURN,
+        observation=_observation(ref, structured={key: 'warm'}),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:00Z',
+    )
+    result = record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=TURN,
+        message={'id': str(TURN), 'role': 'user', 'text': 'long key'},
+        reply={'status': 'complete'}, snapshot=snapshot(asset(asset_id, fingerprint)),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:01Z',
+    )
+    assert result['records'] == 0
+    assert store.read_versions()[0] == []
 
 
 def test_record_observation_writes_journal_only_and_advances_cursor(tmp_path, monkeypatch):
@@ -2056,6 +2274,7 @@ def test_single_turn_observation_with_current_reference_promotes_and_injects_nex
     assert len(store.read_versions()[0]) == 1
     context = prepare_memory_context(
         MemoryStore(root), 'auto', references=[reference, reference], assets=assets.assets,
+        config_fingerprint=FINGERPRINT, project_id=PROJECT,
     )
     cards = _card_payloads(context.prefix)
     assert len(cards) == 1
@@ -2443,6 +2662,7 @@ def test_observation_promotion_requires_repeat_reference_and_current_fingerprint
     assert len(store.read_versions()[0]) == 1
     context = prepare_memory_context(
         MemoryStore(root), 'auto', references=[reference], assets=assets.assets,
+        config_fingerprint=FINGERPRINT, project_id=PROJECT,
     )
     cards = _card_payloads(context.prefix)
     assert len(cards) == 1
@@ -2549,3 +2769,1523 @@ def test_observation_promotion_requires_repeat_reference_and_current_fingerprint
     assert revived['records'] == 0
     folded = fold(suppressed_store.read_versions()[0]).records[str(observation_record.id)]
     assert folded.status == 'suppressed'
+
+
+def _complete_turn(store, turn_id, *, conversation=CONVERSATION, at='2026-01-01T00:00:00Z'):
+    entries, _ = store.read_journal(conversation)
+    seq = max((item.seq for item in entries), default=0) + 1
+    store.append_journal_entry(conversation, MemoryJournalEntry(
+        id=uuid4(), seq=seq, at=at, conversationId=conversation,
+        turnId=turn_id, status='complete',
+    ))
+
+
+def test_confirm_observation_promotes_with_audit_and_stable_errors(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = tmp_path / 'confirm'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + '5' * 64
+    ref = AssetRef(assetId=asset_id, revision=2, fingerprint=fingerprint, kind='image')
+    assets = snapshot(asset(asset_id, fingerprint, revision=2))
+    recorded = record_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=TURN,
+        observation=_observation(ref), asset_name='shot.png',
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:00Z',
+    )
+    _complete_turn(store, TURN)
+    observation_id = UUID(recorded['observationId'])
+    missing_store = MemoryStore(tmp_path / 'missing')
+    with pytest.raises(ProjectError) as caught:
+        confirm_observation(
+            missing_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=TURN,
+            observation_id=observation_id, snapshot=assets, config_fingerprint=FINGERPRINT,
+        )
+    assert caught.value.code == 'observation_unknown'
+    with pytest.raises(ProjectError) as caught:
+        confirm_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=TURN,
+            observation_id=uuid4(), snapshot=assets, config_fingerprint=FINGERPRINT,
+        )
+    assert caught.value.code == 'observation_unknown'
+    confirm_turn = uuid4()
+    confirmed = confirm_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=confirm_turn,
+        observation_id=observation_id, snapshot=assets, config_fingerprint=FINGERPRINT,
+        now='2026-01-01T00:00:01Z',
+    )
+    assert confirmed['status'] == 'confirmed' and confirmed['confirmed'] is True
+    assert confirmed['idempotent'] is False
+    assert confirmed['recordStatus'] == 'active'
+    assert confirmed['source'] == 'deterministic:v1:observation-confirm'
+    assert confirmed['observationId'] == str(observation_id)
+    versions, corrupt = store.read_versions()
+    assert not corrupt and len(versions) == 1
+    record = versions[0]
+    assert record.kind == 'observation' and record.status == 'active'
+    assert record.source == 'deterministic:v1:observation-confirm'
+    assert [item.source for item in record.evidence] == [
+        'observation-record', 'observation-confirm',
+    ]
+    assert record.evidence[1].turnId == confirm_turn
+    assert record.evidence[0].observationId == observation_id
+    assert record.evidence[1].observationId == observation_id
+    context_data = MemoryStore(root).read_context_index()
+    assert context_data is not None
+    assert context_data['media']['observations'][f'{asset_id}|{fingerprint}'] == (
+        'composition: centered portrait'
+    )
+    events = [
+        json.loads(line)
+        for line in store.events_path.read_text(encoding='utf-8').splitlines()
+    ]
+    assert events[-1]['type'] == 'confirm'
+    assert events[-1]['recordId'] == str(record.id)
+    replay = confirm_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        observation_id=observation_id, snapshot=assets, config_fingerprint=FINGERPRINT,
+        now='2026-01-01T00:00:02Z',
+    )
+    assert replay['idempotent'] is True
+    assert replay['recordId'] == confirmed['recordId']
+    assert len(store.read_versions()[0]) == 1
+    same_turn = uuid4()
+    same_content = record_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=same_turn,
+        observation=_observation(ref), asset_name='shot.png',
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:02Z',
+    )
+    _complete_turn(store, same_turn, at='2026-01-01T00:00:02Z')
+    same_content_id = UUID(same_content['observationId'])
+    assert same_content_id != observation_id
+    same_confirmed = confirm_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        observation_id=same_content_id, snapshot=assets,
+        now='2026-01-01T00:00:03Z',
+    )
+    assert same_confirmed['idempotent'] is False
+    assert same_confirmed['observationId'] == str(same_content_id)
+    assert same_confirmed['recordId'] == confirmed['recordId']
+    latest = fold(store.read_versions()[0]).records[confirmed['recordId']]
+    assert {str(item.observationId) for item in latest.evidence} == {
+        str(observation_id), str(same_content_id),
+    }
+
+    second_turn = uuid4()
+    second = record_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=second_turn,
+        observation=_observation(ref, structured={'summary': 'wide shot'}),
+        asset_name='shot.png', config_fingerprint=FINGERPRINT,
+        now='2026-01-01T00:00:03Z',
+    )
+    _complete_turn(store, second_turn, at='2026-01-01T00:00:03Z')
+    second_id = UUID(second['observationId'])
+    for changed_snapshot, changed_config in [
+        (snapshot(asset(asset_id, 'sha256:' + '6' * 64, revision=2)), FINGERPRINT),
+        (snapshot(asset(asset_id, fingerprint, revision=3)), FINGERPRINT),
+        (snapshot(), FINGERPRINT),
+        (assets, OTHER_FINGERPRINT),
+    ]:
+        with pytest.raises(ProjectError) as caught:
+            confirm_observation(
+                store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+                observation_id=second_id, snapshot=changed_snapshot,
+                config_fingerprint=changed_config,
+            )
+        assert caught.value.code == 'observation_stale'
+    transition_record(store, PROJECT, record.id, 'suppressed')
+    with pytest.raises(ProjectError) as caught:
+        confirm_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+            observation_id=observation_id, snapshot=assets, config_fingerprint=FINGERPRINT,
+        )
+    assert caught.value.code == 'observation_suppressed'
+    tombstoned = transition_record(store, PROJECT, record.id, 'tombstone')
+    assert tombstoned[0].status == 'tombstone'
+    with pytest.raises(ProjectError) as caught:
+        confirm_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+            observation_id=observation_id, snapshot=assets, config_fingerprint=FINGERPRINT,
+        )
+    assert caught.value.code == 'observation_suppressed'
+
+
+def test_confirm_observation_rejects_rejected_feedback_without_writing(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = tmp_path / 'confirm-rejected'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + 'b' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    recorded = record_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=TURN,
+        observation=_observation(ref), config_fingerprint=FINGERPRINT,
+        now='2026-01-01T00:00:00Z',
+    )
+    _complete_turn(store, TURN)
+    snapshot = _real_feedback_snapshot(ref, turn=TURN, decision='rejected')
+    versions_before, _ = store.read_versions()
+    events_before = store.events_path.read_text(encoding='utf-8')
+    with pytest.raises(ProjectError) as caught:
+        confirm_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+            observation_id=UUID(recorded['observationId']), snapshot=snapshot,
+            config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:01Z',
+        )
+    assert caught.value.code == 'observation_suppressed'
+    with pytest.raises(ProjectError) as replay:
+        confirm_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+            observation_id=UUID(recorded['observationId']), snapshot=snapshot,
+            config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:02Z',
+        )
+    assert replay.value.code == 'observation_suppressed'
+    versions_after, corrupt = store.read_versions()
+    assert not corrupt and versions_after == versions_before
+    assert store.events_path.read_text(encoding='utf-8') == events_before
+
+
+def test_confirm_observation_requires_complete_turn_and_fresh_state_config(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = tmp_path / 'confirm-complete-turn'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + '2' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    assets = snapshot(asset(asset_id, fingerprint))
+    recorded = record_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=TURN,
+        observation=_observation(ref), config_fingerprint=FINGERPRINT,
+        now='2026-01-01T00:00:00Z',
+    )
+    observation_id = UUID(recorded['observationId'])
+    assert store.read_state().configFingerprint is None
+    with pytest.raises(ProjectError) as incomplete:
+        confirm_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION,
+            observation_id=observation_id, snapshot=assets,
+        )
+    assert incomplete.value.code == 'observation_stale'
+    assert store.read_versions()[0] == []
+    _complete_turn(store, TURN)
+    confirmed = confirm_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION,
+        observation_id=observation_id, snapshot=assets,
+        now='2026-01-01T00:00:01Z',
+    )
+    assert confirmed['confirmed'] is True and confirmed['recordStatus'] == 'active'
+    assert confirmed['record']['evidence'][1]['configFingerprint'] == FINGERPRINT
+
+
+def test_confirm_observation_reconciles_rejected_attribute_evidence(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = tmp_path / 'confirm-attribute-reconcile'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + '3' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    assets = snapshot(asset(asset_id, fingerprint))
+    first, second = uuid4(), uuid4()
+    for offset, (turn, pose) in enumerate([(first, 'standing'), (second, 'sitting')]):
+        record_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            observation=_observation(ref, structured={'lighting': 'warm', 'pose': pose}),
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:00Z',
+        )
+        record_turn(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            message={'id': str(turn), 'role': 'user', 'text': 'observe'},
+            reply={'status': 'complete'}, snapshot=assets,
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:01Z',
+        )
+    third_turn = uuid4()
+    recorded = record_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=third_turn,
+        observation=_observation(ref, structured={'summary': 'confirmed frame'}),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:01:00Z',
+    )
+    _complete_turn(store, third_turn, at='2026-01-01T00:01:00Z')
+    before = fold(store.read_versions()[0])
+    lighting = next(
+        item for item in before.records.values()
+        if item.subject.startswith(f'observation.attribute.{asset_id}.')
+        and item.text == 'lighting=warm'
+    )
+    assert lighting.status == 'active' and len(lighting.evidence) == 2
+    spec_id, result_id, other_result_id, job_id = uuid4(), uuid4(), uuid4(), uuid4()
+    rejected = _feedback_snapshot(
+        assets.assets,
+        specs=[SimpleNamespace(id=spec_id, currentResultId=other_result_id)],
+        results=[
+            SimpleNamespace(
+                id=result_id, specId=spec_id, jobId=job_id, asset=ref,
+                feedback=SimpleNamespace(decision='rejected'),
+            ),
+            SimpleNamespace(
+                id=other_result_id, specId=spec_id, jobId=uuid4(), asset=None,
+                feedback=SimpleNamespace(decision='adopted'),
+            ),
+        ],
+        jobs=[SimpleNamespace(id=job_id, agentRunId=first)],
+    )
+    confirmed = confirm_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION,
+        observation_id=UUID(recorded['observationId']), snapshot=rejected,
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:01:01Z',
+    )
+    assert confirmed['confirmed'] is True and confirmed['recordStatus'] == 'active'
+    after = fold(store.read_versions()[0])
+    lighting = after.records[str(lighting.id)]
+    assert lighting.status == 'candidate' and len(lighting.evidence) == 1
+    assert str(lighting.evidence[0].turnId) == str(second)
+
+
+def _feedback_snapshot(assets, *, specs=(), results=(), jobs=()):
+    return SimpleNamespace(
+        assets=list(assets), generationSpecs=list(specs),
+        results=list(results), jobs=list(jobs),
+    )
+
+
+def _real_feedback_snapshot(ref, *, turn, decision):
+    from opendirector.domain.creation import ProjectSnapshot
+    from opendirector.domain.creation.assets import Asset, AssetProvenance, MediaMetadata
+    from opendirector.domain.creation.generation import (
+        ImageExecution,
+        ImageGenerationSpec,
+        InputSnapshot,
+        Job,
+        ResultFeedback,
+        ResultVersion,
+    )
+    from opendirector.domain.creation.models import ModelSnapshot
+
+    model_id, spec_id, job_id, result_id = uuid4(), uuid4(), uuid4(), uuid4()
+    model = ModelSnapshot(
+        modelConfigId=model_id, kind='image', modelId='example',
+        url='https://models.example/v1', protocol='openai', connectionType='api',
+    )
+    draft = ImageGenerationSpec(
+        id=spec_id, projectId=PROJECT, kind='image', purpose='generation',
+        modelConfigId=model_id, prompt='feedback fixture',
+    )
+    input_snapshot = InputSnapshot(spec=draft, model=model)
+    fingerprint = input_snapshot.fingerprint()
+    job = Job(
+        id=job_id, projectId=PROJECT, inputSnapshot=input_snapshot, inputFingerprint=fingerprint,
+        execution=ImageExecution(kind='image', size='128x128'), status='succeeded',
+        phase='complete', recovery='done', asset=ref, agentRunId=turn, agentCallId='call-1',
+    )
+    output = Asset(
+        id=ref.assetId, projectId=PROJECT, kind=ref.kind, name='shot.png', fingerprint=ref.fingerprint,
+        path=f'assets/{ref.assetId}',
+        metadata=MediaMetadata(mimeType='image/png', size=100, width=128, height=128),
+        provenance=AssetProvenance(source='generated', jobId=job.id, inputFingerprint=fingerprint),
+    )
+    result = ResultVersion(
+        id=result_id, projectId=PROJECT, specId=spec_id, jobId=job.id, asset=ref,
+        inputFingerprint=fingerprint,
+        feedback=ResultFeedback(decision='adopted' if decision == 'adopted' else 'rejected'),
+    )
+    jobs, results = [job], [result]
+    current_id = result.id
+    if decision == 'rejected':
+        other_job_id, other_result_id = uuid4(), uuid4()
+        jobs.append(job.model_copy(update={
+            'id': other_job_id, 'agentRunId': None, 'agentCallId': None,
+        }))
+        results.append(result.model_copy(update={
+            'id': other_result_id, 'jobId': other_job_id, 'feedback': None,
+        }))
+        current_id = other_result_id
+    spec = draft.model_copy(update={'currentResultId': current_id})
+    return ProjectSnapshot(
+        project={'id': PROJECT, 'name': 'feedback fixture'},
+        assets=(output,), generationSpecs=(spec,), jobs=tuple(jobs), results=tuple(results),
+    )
+
+
+def test_feedback_reconciliation_uses_real_snapshot_models_and_keeps_tombstone_count(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + 'c' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    for decision, expected in [('adopted', 'active'), ('rejected', 'suppressed')]:
+        root = tmp_path / decision
+        root.mkdir()
+        store = MemoryStore(root)
+        turn = uuid4()
+        record_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            observation=_observation(ref), config_fingerprint=FINGERPRINT,
+            now='2026-01-01T00:00:00Z',
+        )
+        result = record_turn(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            message={'id': str(turn), 'role': 'user', 'text': decision},
+            reply={'status': 'complete'},
+            snapshot=_real_feedback_snapshot(ref, turn=turn, decision=decision),
+            config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:01Z',
+        )
+        assert result['records'] == 1 and result['tombstoned'] == 0
+        versions, corrupt = store.read_versions()
+        assert not corrupt and len(versions) == 1
+        assert versions[0].status == expected and versions[0].kind == 'observation'
+        events = [
+            json.loads(line)
+            for line in store.events_path.read_text(encoding='utf-8').splitlines()
+        ]
+        assert events[-1]['records'] == 1 and events[-1]['tombstoned'] == 0
+
+
+def test_adoption_and_rejection_facts_promote_or_suppress_observations(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + '7' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='video')
+    assets = snapshot(asset(asset_id, fingerprint, kind='video'))
+
+    adopted_root = tmp_path / 'adopted'
+    adopted_root.mkdir()
+    adopted_store = MemoryStore(adopted_root)
+    turn = uuid4()
+    spec_id, result_id, job_id = uuid4(), uuid4(), uuid4()
+    adopted_snapshot = _feedback_snapshot(
+        assets.assets,
+        specs=[SimpleNamespace(id=spec_id, currentResultId=result_id)],
+        results=[SimpleNamespace(
+            id=result_id, specId=spec_id, jobId=job_id, asset=ref,
+            feedback=SimpleNamespace(decision='adopted'),
+        )],
+        jobs=[SimpleNamespace(id=job_id, agentRunId=turn)],
+    )
+    record_observation(
+        adopted_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+        observation=_observation(ref), config_fingerprint=FINGERPRINT,
+        now='2026-01-01T00:00:00Z',
+    )
+    result = record_turn(
+        adopted_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+        message={'id': str(turn), 'role': 'user', 'text': 'adopt'},
+        reply={'status': 'complete'}, snapshot=adopted_snapshot,
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:01Z',
+    )
+    assert result['records'] == 1
+    promoted = adopted_store.read_versions()[0][0]
+    assert promoted.status == 'active' and promoted.kind == 'observation'
+    assert promoted.evidence[0].source == 'observation-record'
+
+    rejected_root = tmp_path / 'rejected'
+    rejected_root.mkdir()
+    rejected_store = MemoryStore(rejected_root)
+    rejected_turn = uuid4()
+    other_result_id = uuid4()
+    rejected_snapshot = _feedback_snapshot(
+        assets.assets,
+        specs=[SimpleNamespace(id=spec_id, currentResultId=other_result_id)],
+        results=[
+            SimpleNamespace(
+                id=result_id, specId=spec_id, jobId=job_id, asset=ref,
+                feedback=SimpleNamespace(decision='rejected'),
+            ),
+            SimpleNamespace(
+                id=other_result_id, specId=spec_id, jobId=uuid4(), asset=None,
+                feedback=SimpleNamespace(decision='adopted'),
+            ),
+        ],
+        jobs=[SimpleNamespace(id=job_id, agentRunId=rejected_turn)],
+    )
+    record_observation(
+        rejected_store, project_id=PROJECT, conversation_id=CONVERSATION,
+        turn_id=rejected_turn, observation=_observation(ref),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:00Z',
+    )
+    result = record_turn(
+        rejected_store, project_id=PROJECT, conversation_id=CONVERSATION,
+        turn_id=rejected_turn,
+        message={'id': str(rejected_turn), 'role': 'user', 'text': 'reject'},
+        reply={'status': 'complete'}, snapshot=rejected_snapshot,
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:01Z',
+    )
+    assert result['records'] == 1
+    suppressed = rejected_store.read_versions()[0][0]
+    assert suppressed.status == 'suppressed' and suppressed.kind == 'observation'
+    assert suppressed.evidence[0].source == 'observation-record'
+
+    suppress_root = tmp_path / 'suppress-existing'
+    suppress_root.mkdir()
+    suppress_store = MemoryStore(suppress_root)
+    first = uuid4()
+    reference = _reference('Hero', asset_id, fingerprint, kind='video')
+    record_observation(
+        suppress_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=first,
+        observation=_observation(ref), config_fingerprint=FINGERPRINT,
+        now='2026-01-01T00:00:00Z',
+    )
+    record_turn(
+        suppress_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=first,
+        message={'id': str(first), 'role': 'user', 'text': 'use'},
+        reply={'status': 'complete'}, snapshot=assets, refs=(reference,),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:01Z',
+    )
+    active = suppress_store.read_versions()[0][0]
+    assert active.status == 'active'
+    later = uuid4()
+    record_turn(
+        suppress_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=later,
+        message={'id': str(later), 'role': 'user', 'text': 'reject'},
+        reply={'status': 'complete'}, snapshot=_feedback_snapshot(
+            assets.assets,
+            specs=[SimpleNamespace(id=spec_id, currentResultId=other_result_id)],
+            results=[
+                SimpleNamespace(
+                    id=result_id, specId=spec_id, jobId=job_id, asset=ref,
+                    feedback=SimpleNamespace(decision='rejected'),
+                ),
+                SimpleNamespace(
+                    id=other_result_id, specId=spec_id, jobId=uuid4(), asset=None,
+                    feedback=SimpleNamespace(decision='adopted'),
+                ),
+            ],
+            jobs=[SimpleNamespace(id=job_id, agentRunId=first)],
+        ),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:02Z',
+    )
+    latest = fold(suppress_store.read_versions()[0]).records[str(active.id)]
+    assert latest.status == 'suppressed'
+    transition_record(suppress_store, PROJECT, active.id, 'tombstone')
+    record_turn(
+        suppress_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'adopt again'},
+        reply={'status': 'complete'}, snapshot=_feedback_snapshot(
+            assets.assets,
+            specs=[SimpleNamespace(id=spec_id, currentResultId=result_id)],
+            results=[SimpleNamespace(
+                id=result_id, specId=spec_id, jobId=job_id, asset=ref,
+                feedback=SimpleNamespace(decision='rejected'),
+            )],
+            jobs=[SimpleNamespace(id=job_id, agentRunId=first)],
+        ),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:03Z',
+    )
+    tombstone = fold(suppress_store.read_versions()[0]).records[str(active.id)]
+    assert tombstone.status == 'tombstone'
+    reconcile = reconcile_feedback(
+        fold(suppress_store.read_versions()[0]),
+        _feedback_snapshot(
+            assets.assets,
+            specs=[SimpleNamespace(id=spec_id, currentResultId=result_id)],
+            results=[SimpleNamespace(
+                id=result_id, specId=spec_id, jobId=job_id, asset=ref,
+                feedback=SimpleNamespace(decision='rejected'),
+            )],
+            jobs=[SimpleNamespace(id=job_id, agentRunId=first)],
+        ),
+    )
+    assert reconcile == []
+
+    winner_root = tmp_path / 'adoption-wins'
+    winner_root.mkdir()
+    winner_store = MemoryStore(winner_root)
+    winner_turn = uuid4()
+    stale_result_id = uuid4()
+    adopted_result_id = uuid4()
+    record_observation(
+        winner_store, project_id=PROJECT, conversation_id=CONVERSATION,
+        turn_id=winner_turn, observation=_observation(ref),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:00Z',
+    )
+    result = record_turn(
+        winner_store, project_id=PROJECT, conversation_id=CONVERSATION,
+        turn_id=winner_turn,
+        message={'id': str(winner_turn), 'role': 'user', 'text': 'adopt wins'},
+        reply={'status': 'complete'}, snapshot=_feedback_snapshot(
+            assets.assets,
+            specs=[SimpleNamespace(id=spec_id, currentResultId=adopted_result_id)],
+            results=[
+                SimpleNamespace(
+                    id=adopted_result_id, specId=spec_id, jobId=job_id, asset=ref,
+                    feedback=SimpleNamespace(decision='adopted'),
+                ),
+                SimpleNamespace(
+                    id=stale_result_id, specId=spec_id, jobId=job_id, asset=ref,
+                    feedback=SimpleNamespace(decision='rejected'),
+                ),
+            ],
+            jobs=[SimpleNamespace(id=job_id, agentRunId=winner_turn)],
+        ),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:01Z',
+    )
+    assert result['records'] == 1 and result['tombstoned'] == 0
+    assert winner_store.read_versions()[0][0].status == 'active'
+
+
+def test_cross_shot_attributes_promote_stably_and_preserve_conflicts(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = tmp_path / 'attributes'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + '8' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    assets = snapshot(asset(asset_id, fingerprint))
+    first, second, third = uuid4(), uuid4(), uuid4()
+    observations = [
+        (first, {'lighting': 'warm', 'pose': 'standing'}),
+        (second, {'lighting': 'warm', 'pose': 'sitting'}),
+    ]
+    for offset, (turn, structured) in enumerate(observations):
+        record_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            observation=_observation(ref, structured=structured),
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:00Z',
+        )
+        record_turn(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            message={'id': str(turn), 'role': 'user', 'text': 'observe'},
+            reply={'status': 'complete'}, snapshot=assets,
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:01Z',
+        )
+    folded = fold(store.read_versions()[0])
+    attributes = [
+        item for item in folded.records.values()
+        if item.subject.startswith(f'observation.attribute.{asset_id}.')
+    ]
+    assert len(attributes) == 3
+    lighting = next(item for item in attributes if item.text == 'lighting=warm')
+    assert lighting.status == 'active'
+    assert lighting.source == 'deterministic:v1:observation-attribute'
+    assert len(lighting.evidence) == 2
+    assert {item.turnId for item in lighting.evidence} == {first, second}
+    assert {item.source for item in lighting.evidence} == {'observation-attribute'}
+    poses = {item.text: item for item in attributes if item.text.startswith('pose=')}
+    assert set(poses) == {'pose=standing', 'pose=sitting'}
+    assert all(item.status == 'candidate' for item in poses.values())
+    assert all(len(item.evidence) == 1 for item in poses.values())
+    repeat = record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'no change'},
+        reply={'status': 'complete'}, snapshot=assets,
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:03Z',
+    )
+    assert repeat['records'] == 0
+    record_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=third,
+        observation=_observation(ref, structured={'lighting': 'warm', 'pose': 'standing'}),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:04Z',
+    )
+    record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=third,
+        message={'id': str(third), 'role': 'user', 'text': 'observe again'},
+        reply={'status': 'complete'}, snapshot=assets,
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:05Z',
+    )
+    folded = fold(store.read_versions()[0])
+    lighting = folded.records[str(lighting.id)]
+    assert lighting.status == 'active' and len(lighting.evidence) == 3
+    standing = next(
+        folded.records[str(item.id)] for item in poses.values() if item.text == 'pose=standing'
+    )
+    sitting = next(
+        folded.records[str(item.id)] for item in poses.values() if item.text == 'pose=sitting'
+    )
+    assert standing.status == 'candidate' and len(standing.evidence) == 2
+    assert {item.turnId for item in standing.evidence} == {first, third}
+    assert sitting.status == 'candidate' and len(sitting.evidence) == 1
+    transition_record(store, PROJECT, lighting.id, 'suppressed')
+    repeated = record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'no revival'},
+        reply={'status': 'complete'}, snapshot=assets,
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:06Z',
+    )
+    assert repeated['records'] == 0
+    assert fold(store.read_versions()[0]).records[str(lighting.id)].status == 'suppressed'
+    deleted = record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'delete asset'},
+        reply={'status': 'complete'}, snapshot=snapshot(),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:07Z',
+    )
+    assert deleted['tombstoned'] >= 2
+    folded = fold(store.read_versions()[0])
+    assert folded.records[str(standing.id)].status == 'tombstone'
+    assert folded.records[str(sitting.id)].status == 'tombstone'
+
+    stale_root = tmp_path / 'attributes-stale'
+    stale_root.mkdir()
+    stale_store = MemoryStore(stale_root)
+    for offset in range(2):
+        turn = uuid4()
+        record_observation(
+            stale_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            observation=_observation(ref, structured={'lighting': 'warm'}),
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:00Z',
+        )
+        record_turn(
+            stale_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            message={'id': str(turn), 'role': 'user', 'text': 'observe'},
+            reply={'status': 'complete'},
+            snapshot=snapshot(asset(asset_id, 'sha256:' + '9' * 64)),
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:01Z',
+        )
+    assert stale_store.read_versions()[0] == []
+
+    identical_root = tmp_path / 'attributes-identical'
+    identical_root.mkdir()
+    identical_store = MemoryStore(identical_root)
+    for offset in range(2):
+        turn = uuid4()
+        record_observation(
+            identical_store, project_id=PROJECT, conversation_id=CONVERSATION,
+            turn_id=turn, observation=_observation(ref, structured={'lighting': 'warm'}),
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:00Z',
+        )
+        record_turn(
+            identical_store, project_id=PROJECT, conversation_id=CONVERSATION,
+            turn_id=turn,
+            message={'id': str(turn), 'role': 'user', 'text': 'observe'},
+            reply={'status': 'complete'}, snapshot=assets,
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:01Z',
+        )
+    identical = fold(identical_store.read_versions()[0])
+    assert not [
+        item for item in identical.records.values()
+        if item.subject.startswith(f'observation.attribute.{asset_id}.')
+    ]
+    ordinary = next(
+        item for item in identical.records.values()
+        if item.subject.startswith(f'observation.{asset_id}.')
+    )
+    assert ordinary.status == 'active' and len(ordinary.evidence) == 2
+
+
+def test_attribute_canonical_value_identity_survives_text_collisions_and_reload(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = tmp_path / 'attribute-canonical-identity'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + '7' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    assets = snapshot(asset(asset_id, fingerprint))
+    first, second = uuid4(), uuid4()
+    observations = [
+        (first, {'enabled': True, 'label': 'a b'}),
+        (second, {'enabled': 'true', 'label': 'a  b'}),
+    ]
+    for offset, (turn, structured) in enumerate(observations):
+        record_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            observation=_observation(ref, structured=structured),
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:00Z',
+        )
+        record_turn(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            message={'id': str(turn), 'role': 'user', 'text': 'observe'},
+            reply={'status': 'complete'}, snapshot=assets,
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:01Z',
+        )
+    folded = fold(store.read_versions()[0])
+    attributes = [
+        item for item in folded.records.values()
+        if item.subject.startswith(f'observation.attribute.{asset_id}.')
+    ]
+    enabled = [item for item in attributes if item.text == 'enabled=true']
+    labels = [item for item in attributes if item.text == 'label=a b']
+    assert len(enabled) == 2 and len(labels) == 2
+    assert all(item.status == 'candidate' for item in attributes)
+    assert all(len(item.evidence) == 1 for item in attributes)
+    assert len({item.id for item in enabled}) == 2
+    assert len({item.subject for item in enabled}) == 2
+    assert len({item.evidence[0].attributeDigest for item in enabled}) == 2
+    assert all(len(item.evidence[0].attributeDigest) == 64 for item in attributes)
+    assert {str(item.evidence[0].turnId) for item in enabled} == {str(first), str(second)}
+    record_ids = {str(item.id) for item in attributes}
+    max_seq = max(item.seq for item in store.read_journal(CONVERSATION)[0])
+    for offset in range(205):
+        store.append_journal_entry(CONVERSATION, MemoryJournalEntry(
+            id=uuid4(), seq=max_seq + offset + 1, at='2026-01-01T00:10:00Z',
+            conversationId=CONVERSATION, turnId=uuid4(), status='complete',
+        ))
+    remaining, corrupt = store.read_journal(CONVERSATION)
+    assert not corrupt
+    observation_ids = {
+        str(item.id) for item in remaining if isinstance(item, MemoryObservationEntry)
+    }
+    assert not observation_ids
+    reloaded = MemoryStore(root)
+    idle = record_turn(
+        reloaded, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'after compaction'},
+        reply={'status': 'complete'}, snapshot=assets,
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:11:00Z',
+    )
+    assert idle['records'] == 0
+    compacted = fold(reloaded.read_versions()[0])
+    for identifier in record_ids:
+        record = compacted.records[identifier]
+        assert record.status == 'candidate' and len(record.evidence) == 1
+    compacted_enabled = [
+        record for record in compacted.records.values()
+        if record.subject.startswith(f'observation.attribute.{asset_id}.')
+        and record.text == 'enabled=true'
+    ]
+    assert len(compacted_enabled) == 2
+    assert len({
+        record.evidence[0].attributeDigest for record in compacted_enabled
+    }) == 2
+    assert all(record.status == 'candidate' for record in compacted_enabled)
+
+
+def test_attribute_canonical_collision_downgrades_active_conflict(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = tmp_path / 'attribute-canonical-conflict'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + '6' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    assets = snapshot(asset(asset_id, fingerprint))
+    turns = [uuid4() for _ in range(3)]
+    for offset, (turn, structured) in enumerate(zip(
+        turns,
+        [{'enabled': True}, {'enabled': True}, {'enabled': 'true'}],
+    )):
+        record_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            observation=_observation(ref, structured=structured),
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:00Z',
+        )
+        record_turn(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            message={'id': str(turn), 'role': 'user', 'text': 'observe'},
+            reply={'status': 'complete'}, snapshot=assets,
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:01Z',
+        )
+    folded = fold(store.read_versions()[0])
+    attributes = [
+        item for item in folded.records.values()
+        if item.subject.startswith(f'observation.attribute.{asset_id}.')
+    ]
+    assert len(attributes) == 2
+    assert all(item.text == 'enabled=true' for item in attributes)
+    assert all(item.status == 'candidate' for item in attributes)
+    assert len({item.id for item in attributes}) == 2
+    assert len({item.subject for item in attributes}) == 2
+    assert sorted(len(item.evidence) for item in attributes) == [1, 2]
+    assert {frozenset(str(evidence.turnId) for evidence in item.evidence) for item in attributes} == {
+        frozenset({str(turns[0]), str(turns[1])}),
+        frozenset({str(turns[2])}),
+    }
+
+
+def test_attribute_reconciliation_scopes_conflicts_to_asset_revision(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = tmp_path / 'attribute-revision-scope'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    old_fp = 'sha256:' + '3' * 64
+    current_fp = 'sha256:' + '4' * 64
+    old_ref = AssetRef(assetId=asset_id, revision=1, fingerprint=old_fp, kind='image')
+    current_ref = AssetRef(assetId=asset_id, revision=2, fingerprint=current_fp, kind='image')
+    old_turns = [uuid4(), uuid4()]
+    current_turns = [uuid4(), uuid4()]
+    for offset, (ref, fp, revision, turns, lighting, poses) in enumerate([
+        (old_ref, old_fp, 1, old_turns, 'cool', ('standing', 'sitting')),
+        (current_ref, current_fp, 2, current_turns, 'warm', ('left', 'right')),
+    ]):
+        assets = snapshot(asset(asset_id, fp, revision=revision))
+        for index, (turn, pose) in enumerate(zip(turns, poses)):
+            minute = offset * 2 + index
+            record_observation(
+                store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+                observation=_observation(
+                    ref, structured={'lighting': lighting, 'pose': pose},
+                ),
+                config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:{minute:02d}:00Z',
+            )
+            record_turn(
+                store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+                message={'id': str(turn), 'role': 'user', 'text': 'observe'},
+                reply={'status': 'complete'}, snapshot=assets,
+                config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:{minute:02d}:01Z',
+            )
+    versions = store.read_versions()[0]
+    folded = fold(versions)
+    attributes = {
+        item.text: item for item in folded.records.values()
+        if item.subject.startswith(f'observation.attribute.{asset_id}.')
+    }
+    assert {'lighting=cool', 'lighting=warm'} <= set(attributes)
+    assert attributes['lighting=warm'].status == 'active'
+    assert len(attributes['lighting=warm'].evidence) == 2
+    updates = reconcile_attribute_sources(
+        folded,
+        rejected_facts={(str(asset_id), old_fp, str(old_turns[0]))},
+        now='2026-01-01T00:10:00Z',
+    )
+    reconciled = fold([*versions, *updates])
+    warm = reconciled.records[str(attributes['lighting=warm'].id)]
+    cool = reconciled.records[str(attributes['lighting=cool'].id)]
+    assert warm.status == 'active'
+    assert len(warm.evidence) == 2
+    assert cool.status == 'candidate'
+    assert len(cool.evidence) == 1
+
+
+def test_attribute_reconciliation_scopes_conflicts_to_evidence_config(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    other = 'sha256:' + 'b' * 64
+    root = tmp_path / 'attribute-config-scope'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + 'd' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    assets = snapshot(asset(asset_id, fingerprint))
+    c1_turns = [uuid4() for _ in range(3)]
+    c2_turns = [uuid4(), uuid4()]
+    rows = [
+        (c1_turns[0], FINGERPRINT, {'lighting': 'cool', 'pose': 'standing'}),
+        (c1_turns[1], FINGERPRINT, {'lighting': 'cool', 'pose': 'standing'}),
+        (c1_turns[2], FINGERPRINT, {'lighting': 'cool', 'pose': 'sitting'}),
+        (c2_turns[0], other, {'lighting': 'warm', 'pose': 'left'}),
+        (c2_turns[1], other, {'lighting': 'warm', 'pose': 'right'}),
+    ]
+    for offset, (turn, config, structured) in enumerate(rows):
+        record_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            observation=_observation(ref, structured=structured),
+            config_fingerprint=config, now=f'2026-01-01T00:0{offset}:00Z',
+        )
+        record_turn(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            message={'id': str(turn), 'role': 'user', 'text': 'observe'},
+            reply={'status': 'complete'}, snapshot=assets,
+            config_fingerprint=config, now=f'2026-01-01T00:0{offset}:01Z',
+        )
+    folded = fold(store.read_versions()[0])
+    ordinary = next(
+        item for item in folded.records.values()
+        if item.subject.startswith(f'observation.{asset_id}.')
+        and not item.subject.startswith('observation.attribute.')
+        and item.text == 'composition: lighting=cool; pose=standing'
+    )
+    attributes = {
+        item.text: item for item in folded.records.values()
+        if item.subject.startswith(f'observation.attribute.{asset_id}.')
+        and item.text.startswith('lighting=')
+    }
+    assert attributes['lighting=cool'].status == 'candidate'
+    assert {item.configFingerprint for item in attributes['lighting=cool'].evidence} == {FINGERPRINT}
+    assert attributes['lighting=warm'].status == 'active'
+    assert len(attributes['lighting=warm'].evidence) == 2
+    assert {item.configFingerprint for item in attributes['lighting=warm'].evidence} == {other}
+    transition_record(store, PROJECT, ordinary.id, 'suppressed')
+    folded = fold(store.read_versions()[0])
+    warm = folded.records[str(attributes['lighting=warm'].id)]
+    cool = folded.records[str(attributes['lighting=cool'].id)]
+    assert warm.status == 'active'
+    assert len(warm.evidence) == 2
+    assert {item.configFingerprint for item in warm.evidence} == {other}
+    assert cool.status == 'candidate'
+    assert len(cool.evidence) == 1
+    assert str(cool.evidence[0].turnId) == str(c1_turns[2])
+
+
+def test_observation_config_return_replaces_evidence_and_is_idempotent(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    other = 'sha256:' + 'b' * 64
+    root = tmp_path / 'config-return'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + 'd' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    assets = snapshot(asset(asset_id, fingerprint))
+
+    def run_config(config, poses, minute_start):
+        for offset, pose in enumerate(poses):
+            turn = uuid4()
+            record_observation(
+                store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+                observation=_observation(ref, structured={'summary': 'centered portrait'}),
+                config_fingerprint=config, now=f'2026-01-01T00:{minute_start + offset:02d}:00Z',
+            )
+            record_observation(
+                store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+                observation=_observation(ref, purpose='lighting', structured={'lighting': 'warm', 'pose': pose}),
+                config_fingerprint=config, now=f'2026-01-01T00:{minute_start + offset:02d}:00Z',
+            )
+            record_turn(
+                store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+                message={'id': str(turn), 'role': 'user', 'text': 'observe'},
+                reply={'status': 'complete'}, snapshot=assets,
+                config_fingerprint=config, now=f'2026-01-01T00:{minute_start + offset:02d}:01Z',
+            )
+
+    def assert_records(config):
+        folded = fold(store.read_versions()[0])
+        ordinary = next(
+            item for item in folded.records.values()
+            if item.subject.startswith(f'observation.{asset_id}.')
+            and not item.subject.startswith('observation.attribute.')
+            and item.text == 'composition: centered portrait'
+        )
+        attribute = next(
+            item for item in folded.records.values()
+            if item.subject.startswith(f'observation.attribute.{asset_id}.')
+            and item.text == 'lighting=warm'
+        )
+        assert ordinary.status == 'active' and len(ordinary.evidence) == 2
+        assert {item.configFingerprint for item in ordinary.evidence} == {config}
+        assert attribute.status == 'active' and len(attribute.evidence) == 2
+        assert {item.configFingerprint for item in attribute.evidence} == {config}
+        return ordinary, attribute
+
+    run_config(FINGERPRINT, ['left', 'right'], 0)
+    assert_records(FINGERPRINT)
+    run_config(other, ['up', 'down'], 2)
+    assert_records(other)
+
+    record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'back to config A'},
+        reply={'status': 'complete'}, snapshot=assets,
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:04:00Z',
+    )
+    _, attribute = assert_records(FINGERPRINT)
+    raw = store.records_path.read_bytes()
+    version_count = len(store.read_versions()[0])
+    for offset in range(2):
+        idle = record_turn(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+            message={'id': str(uuid4()), 'role': 'user', 'text': 'idle'},
+            reply={'status': 'complete'}, snapshot=assets,
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:05:0{offset}Z',
+        )
+        assert idle['records'] == 0
+        versions, corrupt = store.read_versions()
+        assert not corrupt and len(versions) == version_count
+        assert store.records_path.read_bytes() == raw
+        assert fold(versions).records[str(attribute.id)].status == 'active'
+
+
+def test_rejected_result_filters_evidence_in_attributes_and_ordinary_records(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = tmp_path / 'rejected-attribute-evidence'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + 'c' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    assets = snapshot(asset(asset_id, fingerprint))
+    first, second = uuid4(), uuid4()
+    for offset, (turn, pose) in enumerate([(first, 'standing'), (second, 'sitting')]):
+        record_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            observation=_observation(ref, structured={'lighting': 'warm', 'pose': pose}),
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:00Z',
+        )
+        record_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            observation=_observation(ref, purpose='camera', structured={'shot': 'wide'}),
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:10Z',
+        )
+        record_turn(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            message={'id': str(turn), 'role': 'user', 'text': 'observe'},
+            reply={'status': 'complete'}, snapshot=assets,
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:01Z',
+        )
+    folded = fold(store.read_versions()[0])
+    ordinary = next(
+        item for item in folded.records.values()
+        if item.subject.startswith(f'observation.{asset_id}.')
+        and not item.subject.startswith('observation.attribute.')
+        and item.text == 'camera: shot=wide'
+    )
+    assert ordinary.status == 'active' and len(ordinary.evidence) == 2
+
+    def attribute(text):
+        return next(
+            item for item in folded.records.values()
+            if item.subject.startswith(f'observation.attribute.{asset_id}.')
+            and item.text == text
+        )
+
+    lighting = attribute('lighting=warm')
+    assert lighting.status == 'active' and len(lighting.evidence) == 2
+    spec_id, result_id, other_result_id, job_id = uuid4(), uuid4(), uuid4(), uuid4()
+    rejected = _feedback_snapshot(
+        assets.assets,
+        specs=[SimpleNamespace(id=spec_id, currentResultId=other_result_id)],
+        results=[
+            SimpleNamespace(
+                id=result_id, specId=spec_id, jobId=job_id, asset=ref,
+                feedback=SimpleNamespace(decision='rejected'),
+            ),
+            SimpleNamespace(
+                id=other_result_id, specId=spec_id, jobId=uuid4(), asset=None,
+                feedback=SimpleNamespace(decision='adopted'),
+            ),
+        ],
+        jobs=[SimpleNamespace(id=job_id, agentRunId=first)],
+    )
+    record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'reject first'},
+        reply={'status': 'complete'}, snapshot=rejected,
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:01:00Z',
+    )
+    folded = fold(store.read_versions()[0])
+    ordinary = folded.records[str(ordinary.id)]
+    assert ordinary.status == 'active' and len(ordinary.evidence) == 1
+    assert str(ordinary.evidence[0].turnId) == str(second)
+    lighting = folded.records[str(lighting.id)]
+    assert lighting.status == 'candidate' and len(lighting.evidence) == 1
+    assert str(lighting.evidence[0].turnId) == str(second)
+    assert lighting.evidence[0].source == 'observation-attribute'
+    assert folded.records[str(attribute('pose=standing').id)].status == 'suppressed'
+    sitting = folded.records[str(attribute('pose=sitting').id)]
+    assert sitting.status == 'candidate' and len(sitting.evidence) == 1
+    assert str(sitting.evidence[0].turnId) == str(second)
+
+
+def test_attribute_sources_suppress_tombstone_and_survive_reload_and_compaction(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = tmp_path / 'attribute-sources'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + 'd' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    assets = snapshot(asset(asset_id, fingerprint))
+    turns = [uuid4() for _ in range(8)]
+    a = {'lighting': 'warm', 'pose': 'standing'}
+    b = {'lighting': 'warm', 'pose': 'sitting'}
+    c = {'lighting': 'cool', 'pose': 'standing'}
+    d = {'lighting': 'cool', 'pose': 'sitting'}
+    for offset, (turn, structured) in enumerate(zip(turns, [a, a, b, b, c, c, d, d])):
+        record_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            observation=_observation(ref, structured=structured),
+            config_fingerprint=FINGERPRINT,
+            now=f'2026-01-01T00:0{offset}:00Z',
+        )
+        record_turn(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            message={'id': str(turn), 'role': 'user', 'text': 'observe'},
+            reply={'status': 'complete'}, snapshot=assets,
+            config_fingerprint=FINGERPRINT,
+            now=f'2026-01-01T00:0{offset}:01Z',
+        )
+    folded = fold(store.read_versions()[0])
+    ordinary = {
+        item.text: item for item in folded.records.values()
+        if item.subject.startswith(f'observation.{asset_id}.')
+        and not item.subject.startswith('observation.attribute.')
+    }
+    assert len(ordinary) == 4
+    assert all(item.status == 'active' for item in ordinary.values())
+    assert len({item.id for item in ordinary.values()}) == 4
+    attributes = {
+        item.text: item for item in folded.records.values()
+        if item.subject.startswith(f'observation.attribute.{asset_id}.')
+        and item.text.startswith('lighting=')
+    }
+    assert set(attributes) == {'lighting=warm', 'lighting=cool'}
+    assert attributes['lighting=warm'].status == 'candidate'
+    assert attributes['lighting=cool'].status == 'candidate'
+    warm_a = ordinary['composition: lighting=warm; pose=standing']
+    warm_b = ordinary['composition: lighting=warm; pose=sitting']
+    cool_c = ordinary['composition: lighting=cool; pose=standing']
+    cool_d = ordinary['composition: lighting=cool; pose=sitting']
+    max_seq = max(item.seq for item in store.read_journal(CONVERSATION)[0])
+    for offset in range(188):
+        store.append_journal_entry(CONVERSATION, MemoryJournalEntry(
+            id=uuid4(), seq=max_seq + offset + 1, at='2026-01-01T00:10:00Z',
+            conversationId=CONVERSATION, turnId=uuid4(), status='complete',
+        ))
+    remaining, corrupt = store.read_journal(CONVERSATION)
+    assert not corrupt
+    observation_ids = {
+        str(item.id) for item in remaining if isinstance(item, MemoryObservationEntry)
+    }
+    assert not ({str(item.observationId) for item in warm_a.evidence} & observation_ids)
+    assert {str(item.observationId) for item in warm_b.evidence} <= observation_ids
+    assert {str(item.observationId) for item in cool_c.evidence} <= observation_ids
+    assert {str(item.observationId) for item in cool_d.evidence} <= observation_ids
+    idle = record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'after compaction'},
+        reply={'status': 'complete'}, snapshot=assets,
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:11:00Z',
+    )
+    assert idle['records'] == 0
+    compacted = fold(store.read_versions()[0])
+    assert compacted.records[str(attributes['lighting=warm'].id)].status == 'candidate'
+    assert compacted.records[str(attributes['lighting=cool'].id)].status == 'candidate'
+    transition_record(store, PROJECT, warm_a.id, 'suppressed')
+    folded = fold(store.read_versions()[0])
+    warm_attr = folded.records[str(attributes['lighting=warm'].id)]
+    assert warm_attr.status == 'candidate'
+    assert {str(item.observationId) for item in warm_attr.evidence} == {
+        str(item.observationId) for item in warm_b.evidence
+    }
+    transition_record(store, PROJECT, warm_b.id, 'suppressed')
+    folded = fold(store.read_versions()[0])
+    assert folded.records[str(attributes['lighting=warm'].id)].status == 'suppressed'
+    assert folded.records[str(attributes['lighting=cool'].id)].status == 'candidate'
+    transition_record(store, PROJECT, cool_c.id, 'tombstone')
+    folded = fold(store.read_versions()[0])
+    cool_attr = folded.records[str(attributes['lighting=cool'].id)]
+    assert cool_attr.status == 'candidate'
+    assert {str(item.observationId) for item in cool_attr.evidence} == {
+        str(item.observationId) for item in cool_d.evidence
+    }
+    transition_record(store, PROJECT, cool_d.id, 'tombstone')
+    folded = fold(store.read_versions()[0])
+    assert folded.records[str(attributes['lighting=cool'].id)].status == 'tombstone'
+    reloaded = MemoryStore(root)
+    after_reload = record_turn(
+        reloaded, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'reload'},
+        reply={'status': 'complete'}, snapshot=assets,
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:12:00Z',
+    )
+    assert after_reload['records'] == 0 and after_reload['tombstoned'] == 0
+    folded = fold(reloaded.read_versions()[0])
+    assert folded.records[str(attributes['lighting=warm'].id)].status == 'suppressed'
+    assert folded.records[str(attributes['lighting=cool'].id)].status == 'tombstone'
+    assert folded.records[str(warm_a.id)].status == 'suppressed'
+    assert folded.records[str(warm_b.id)].status == 'suppressed'
+    assert folded.records[str(cool_c.id)].status == 'tombstone'
+    assert folded.records[str(cool_d.id)].status == 'tombstone'
+
+
+def test_attribute_source_denial_uses_legacy_fact_fallback_for_observation_id_evidence():
+    from opendirector.domain.creation.assets import AssetRef
+
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + 'a' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    legacy_turn = uuid4()
+    observation_id = uuid4()
+    legacy = MemoryRecord(
+        seq=1, id=uuid4(), projectId=PROJECT, kind='observation', status='suppressed',
+        subject=f'observation.{asset_id}.legacy',
+        text='composition: legacy', summary='composition: legacy',
+        evidence=(MemoryEvidence(
+            turnId=legacy_turn, conversationId=CONVERSATION, assetRef=ref,
+            configFingerprint=FINGERPRINT, source='observation-record',
+        ),),
+        confidence=0.8, source='deterministic:v1:observation:vision-model',
+        createdAt='2026-01-01T00:00:00Z', updatedAt='2026-01-01T00:00:00Z',
+    )
+    attribute_id = uuid4()
+    attribute = MemoryRecord(
+        seq=2, id=attribute_id, projectId=PROJECT, kind='observation', status='active',
+        subject=f'observation.attribute.{asset_id}.legacy',
+        text='lighting=warm', summary='lighting=warm',
+        evidence=(MemoryEvidence(
+            turnId=legacy_turn, conversationId=CONVERSATION, assetRef=ref,
+            configFingerprint=FINGERPRINT, source='observation-attribute',
+            observationId=observation_id, attributeKey='lighting',
+        ),),
+        confidence=0.8, source='deterministic:v1:observation-attribute',
+        createdAt='2026-01-01T00:00:00Z', updatedAt='2026-01-01T00:00:00Z',
+    )
+    updates = reconcile_attribute_sources(fold([legacy, attribute]), now='2026-01-01T00:00:01Z')
+    assert [item.id for item in updates] == [attribute_id]
+    assert updates[0].status == 'suppressed'
+
+
+def test_feedback_reconciliation_skips_mismatched_config_and_is_idempotent(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    other = 'sha256:' + 'e' * 64
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + 'f' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    turn = uuid4()
+    adopted = _real_feedback_snapshot(ref, turn=turn, decision='adopted')
+    for record_config, expected in [(other, 'candidate'), (FINGERPRINT, 'active')]:
+        root = tmp_path / record_config.split(':')[1][:4]
+        root.mkdir()
+        store = MemoryStore(root)
+        observation_id = uuid4()
+        draft = MemoryDraft(
+            project_id=PROJECT,
+            kind='observation',
+            subject=f'observation.{asset_id}.{observation_id.hex[:16]}',
+            text='composition: config fixture',
+            summary='composition: config fixture',
+            evidence=MemoryEvidence(
+                turnId=turn,
+                conversationId=CONVERSATION,
+                assetRef=ref,
+                configFingerprint=record_config,
+                source='observation-record',
+                observationId=observation_id,
+            ),
+            confidence=0.8,
+            source='deterministic:v1:observation:vision-model',
+            status='candidate',
+        )
+        created = promote(
+            [draft], fold([]), config_fingerprint=record_config,
+            now='2026-01-01T00:00:00Z',
+        )
+        assert len(created) == 1 and created[0].status == 'candidate'
+        store.append_record(created[0])
+        first = record_turn(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+            message={'id': str(uuid4()), 'role': 'user', 'text': 'reconcile'},
+            reply={'status': 'complete'}, snapshot=adopted,
+            config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:01Z',
+        )
+        versions, _ = store.read_versions()
+        latest = fold(versions).records[str(created[0].id)]
+        assert latest.status == expected
+        if expected == 'candidate':
+            assert first['records'] == 0 and len(versions) == 1
+            raw = store.records_path.read_bytes()
+            second = record_turn(
+                store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+                message={'id': str(uuid4()), 'role': 'user', 'text': 'still candidate'},
+                reply={'status': 'complete'}, snapshot=adopted,
+                config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:02Z',
+            )
+            assert second['records'] == 0
+            assert store.records_path.read_bytes() == raw
+            assert fold(store.read_versions()[0]).records[str(created[0].id)].status == 'candidate'
+        else:
+            assert first['records'] == 1 and len(versions) == 2
+            raw = store.records_path.read_bytes()
+            second = record_turn(
+                store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+                message={'id': str(uuid4()), 'role': 'user', 'text': 'stay active'},
+                reply={'status': 'complete'}, snapshot=adopted,
+                config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:02Z',
+            )
+            assert second['records'] == 0
+            assert store.records_path.read_bytes() == raw
+            assert fold(store.read_versions()[0]).records[str(created[0].id)].status == 'active'
+
+
+def test_attribute_derivation_ignores_stale_config_and_is_idempotent(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    other = 'sha256:' + 'b' * 64
+    root = tmp_path / 'attribute-config'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + 'd' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    assets = snapshot(asset(asset_id, fingerprint))
+    for offset, (turn, structured) in enumerate(zip(
+        [uuid4(), uuid4()],
+        [{'lighting': 'warm', 'pose': 'standing'}, {'lighting': 'warm', 'pose': 'sitting'}],
+    )):
+        record_observation(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            observation=_observation(ref, structured=structured),
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:00Z',
+        )
+        record_turn(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            message={'id': str(turn), 'role': 'user', 'text': 'observe'},
+            reply={'status': 'complete'}, snapshot=assets,
+            config_fingerprint=FINGERPRINT, now=f'2026-01-01T00:0{offset}:01Z',
+        )
+    folded = fold(store.read_versions()[0])
+    attribute = next(
+        item for item in folded.records.values()
+        if item.subject.startswith(f'observation.attribute.{asset_id}.')
+        and item.text == 'lighting=warm'
+    )
+    assert attribute.status == 'active'
+    assert {item.configFingerprint for item in attribute.evidence} == {FINGERPRINT}
+    new_turn = uuid4()
+    record_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=new_turn,
+        observation=_observation(ref, structured={'camera': 'closeup'}),
+        config_fingerprint=other, now='2026-01-01T00:01:00Z',
+    )
+    record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=new_turn,
+        message={'id': str(new_turn), 'role': 'user', 'text': 'new config'},
+        reply={'status': 'complete'}, snapshot=assets,
+        config_fingerprint=other, now='2026-01-01T00:01:01Z',
+    )
+    versions, corrupt = store.read_versions()
+    assert not corrupt
+    folded = fold(versions)
+    stale = folded.records[str(attribute.id)]
+    assert stale.status == 'candidate'
+    assert {item.configFingerprint for item in stale.evidence} == {FINGERPRINT}
+    assert not any(
+        item.status == 'active'
+        and item.subject.startswith(f'observation.attribute.{asset_id}.')
+        for item in folded.records.values()
+    )
+    raw = store.records_path.read_bytes()
+    version_count = len(versions)
+    for offset in range(2):
+        idle = record_turn(
+            store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+            message={'id': str(uuid4()), 'role': 'user', 'text': 'idle'},
+            reply={'status': 'complete'}, snapshot=assets,
+            config_fingerprint=other, now=f'2026-01-01T00:02:0{offset}Z',
+        )
+        assert idle['records'] == 0
+        assert store.records_path.read_bytes() == raw
+        versions_after, corrupt_after = store.read_versions()
+        assert not corrupt_after and len(versions_after) == version_count
+        assert fold(versions_after).records[str(attribute.id)].status == 'candidate'
+
+
+def test_record_validity_validates_every_evidence_asset_ref():
+    from opendirector.domain.creation.assets import AssetRef
+
+    current_id, stale_id = uuid4(), uuid4()
+    current_fp = 'sha256:' + '1' * 64
+    stale_fp = 'sha256:' + '2' * 64
+    assets = {
+        str(current_id): _asset(current_id, current_fp),
+        str(stale_id): _asset(stale_id, 'sha256:' + '3' * 64),
+    }
+    item = record(1, kind='observation', text='multi-asset observation')
+    evidence = (
+        MemoryEvidence(
+            turnId=uuid4(), conversationId=uuid4(), configFingerprint=FINGERPRINT,
+            source='remember',
+            assetRef=AssetRef(assetId=stale_id, revision=1, fingerprint=stale_fp, kind='image'),
+        ),
+        MemoryEvidence(
+            turnId=uuid4(), conversationId=uuid4(), configFingerprint=FINGERPRINT,
+            source='remember',
+            assetRef=AssetRef(assetId=current_id, revision=1, fingerprint=current_fp, kind='image'),
+        ),
+    )
+    multi = item.model_copy(update={'evidence': evidence})
+    assert record_validity(multi, assets) == 'stale'
+    assert record_validity(
+        multi.model_copy(update={
+            'evidence': (evidence[0], evidence[1].model_copy(update={
+                'assetRef': AssetRef(
+                    assetId=uuid4(), revision=1, fingerprint=current_fp, kind='image',
+                ),
+            })),
+        }),
+        assets,
+    ) == 'missing'
+
+
+def test_media_projection_tombstones_require_trusted_same_project_records():
+    from opendirector.domain.creation.assets import AssetRef
+
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + '4' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    trusted = _asset_evidence(
+        1, kind='fact', status='tombstone', text='deleted', asset_ref=ref,
+    )
+    foreign = trusted.model_copy(update={
+        'seq': 2, 'id': uuid4(), 'projectId': uuid4(),
+    })
+    untrusted = trusted.model_copy(update={
+        'seq': 3, 'id': uuid4(), 'source': 'assistant-tool-output',
+    })
+    references = [_reference('Deleted', asset_id, fingerprint)]
+    trusted_cards = _card_payloads(render_envelope(
+        [trusted], references, assets={}, project_id=PROJECT,
+    ).text)
+    assert trusted_cards[0]['status'] == 'tombstone'
+    for item in (foreign, untrusted):
+        cards = _card_payloads(render_envelope(
+            [item], references, assets={}, project_id=PROJECT,
+        ).text)
+        assert cards[0]['status'] == 'missing'
+
+
+def test_record_turn_and_transition_keep_asset_basis_snapshot_hits(tmp_path):
+    root = tmp_path / 'project'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    first_snapshot = snapshot(asset(asset_id, revision=1, fingerprint='sha256:' + '5' * 64))
+    record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=TURN,
+        message={'id': str(TURN), 'role': 'user', 'text': '记住：keep'},
+        reply={'status': 'complete', 'text': 'done'},
+        snapshot=first_snapshot, config_fingerprint=FINGERPRINT,
+    )
+    entry = next(item for item in store.read_versions()[0] if item.kind == 'fact')
+    transition_record(
+        store, PROJECT, entry.id, 'tombstone', snapshot=first_snapshot,
+    )
+    context = prepare_memory_context(
+        store, 'auto',
+        assets=agent_memory.asset_entries(first_snapshot),
+        config_fingerprint=FINGERPRINT,
+        project_id=PROJECT,
+    )
+    assert context.snapshot_source == 'context-index'
+    assert context.stats['records'] == 0
+
+    changed_snapshot = snapshot(
+        asset(asset_id, revision=2, fingerprint='sha256:' + '5' * 64),
+        asset(uuid4(), revision=1, fingerprint='sha256:' + '6' * 64, name='second.png'),
+    )
+    record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'no changes'},
+        reply={'status': 'complete', 'text': 'done'},
+        snapshot=changed_snapshot, config_fingerprint=FINGERPRINT,
+    )
+    refreshed = prepare_memory_context(
+        store, 'auto',
+        assets=agent_memory.asset_entries(changed_snapshot),
+        config_fingerprint=FINGERPRINT,
+        project_id=PROJECT,
+    )
+    assert refreshed.snapshot_source == 'context-index'

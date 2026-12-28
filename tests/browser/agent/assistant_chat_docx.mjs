@@ -12,9 +12,9 @@ const headers = {
   "X-OpenDirector-Session": crypto.randomUUID(),
   "Content-Type": "application/json",
 };
-async function api(path, body) {
+async function api(path, body, session) {
   const response = await fetch(base + "/api" + path, {
-    headers,
+    headers: session ? { ...headers, "X-OpenDirector-Session": session } : headers,
     ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
   });
   assert.ok(response.ok, `${response.status} ${await response.clone().text()}`);
@@ -53,9 +53,11 @@ const good = docx("爸，回家吧。");
 const decoy = docx("灯还亮着。");
 const browser = await launchBrowser();
 try {
-  const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 1000 } });
+  const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1440, height: 1000 } });
+  const page = await context.newPage();
   await page.addInitScript((id) => {
-    localStorage.setItem("opendirector.modelSetup.v1", "dismissed");
+    if (!localStorage.getItem("opendirector.modelSetup.v1"))
+      localStorage.setItem("opendirector.modelSetup.v1", "chat-ready");
     localStorage.setItem("opendirector.locale.v1", "zh-CN");
     localStorage.setItem("opendirector.lastUnifiedFilesystemProject", id);
   }, projectId);
@@ -243,10 +245,187 @@ try {
   assert.equal((await draft(1))[0].id, changed.id);
   await send(changed, "保留停顿");
 
+  const setup = () => page.evaluate(() => localStorage.getItem("opendirector.modelSetup.v1"));
+  await page.locator('.cw-workspace[data-workspace-mode="agent"]').waitFor();
   const project = await api(projectPath);
   assert.equal(project.canvasItems.length, 0, "chat document uploads do not create canvas items");
   assert.equal(project.editorDocuments.length, 0, "chat document uploads do not create timelines");
   assert.equal(project.jobs.length, 0, "chat document uploads do not create media tasks");
+  for (const [file, data, mime, expected] of [
+    ["留灯.docx", good, DOCX_MIME, "老林：爸，回家吧。"],
+    [name, sheet(4), type, "| 12 | 07 | 4 |"],
+    [csv, sounds("不能加速"), "text/csv", "| S03 | 07 | 07 | 不能加速 |"],
+  ]) {
+    await select(file, data, mime);
+    const before = await api(assistantPath);
+    const place = panel.getByRole("button", { name: /将原文放入画布/ });
+    await place.dblclick();
+    const snapshot = await until(() => api(projectPath),
+      s => s.canvasItems.some(item => item.title === file), file);
+    const item = snapshot.canvasItems.find(item => item.title === file);
+    assert.equal(item.kind, "text");
+    assert.ok(item.binding.manualText.includes(expected), item.binding.manualText);
+    await page.locator('.react-flow__node[data-id="' + item.id + '"].selected').waitFor();
+    await until(() => place.isEnabled(), Boolean, "place button available after receipt");
+    assert.equal(await setup(), "chat-ready", "text placement preserves first canvas setup");
+    await place.dispatchEvent("click", { detail: 2 });
+    const after = await api(assistantPath);
+    assert.deepEqual(after.assets, before.assets);
+    assert.equal(after.draft, before.draft);
+    assert.equal(after.messages.length, before.messages.length);
+    await removeLast(0);
+  }
+  assert.equal((await api(projectPath)).canvasItems.length, 3);
+  await select("留灯.docx", good);
+  const retry = panel.getByRole("button", { name: /将原文放入画布/ });
+  const commands = [];
+  let loseNext = false;
+  let delayed;
+  await page.route("**/commands", async route => {
+    const body = route.request().postDataJSON();
+    if (body.type !== "canvas.show") return route.continue();
+    commands.push(body);
+    if (loseNext) {
+      loseNext = false;
+      return route.abort();
+    }
+    if (delayed) {
+      await api(projectPath + "/commands", delayed, session);
+      delayed = undefined;
+    }
+    if (commands.length > 1) return route.continue();
+    const response = await route.fetch();
+    assert.equal((await response.json()).status, "applied");
+    await route.abort();
+  });
+  await page.route("**/receipts/*", route => route.abort(), { times: 1 });
+  await retry.click();
+  await alert.waitFor();
+  const committed = await api(projectPath);
+  assert.equal(committed.canvasItems.length, 4);
+  const source = committed.assets.find(asset => asset.id === selected.id);
+  const session = await page.evaluate(() => sessionStorage.getItem("opendirector.session.v1"));
+  const rename = async (asset, name) => {
+    const result = await api(projectPath + "/commands", {
+      projectId, commandId: crypto.randomUUID(), type: "asset.updateMetadata",
+      payload: { assetId: asset.id, name },
+      expectedVersions: [{ objectType: "asset", id: asset.id, revision: asset.revision }],
+    }, session);
+    assert.equal(result.status, "applied");
+    const updated = (await api(projectPath)).assets.find(a => a.id === asset.id);
+    assert.equal(updated.fingerprint, asset.fingerprint);
+    assert.equal(updated.revision, asset.revision + 1);
+    return updated;
+  };
+  let renamed = await rename(source, "留灯-改名.docx");
+  await page.reload();
+  await retry.click();
+  await until(() => retry.isEnabled(), Boolean, "placement retry settled");
+  assert.equal(commands.length, 1, "resolve the original receipt before creating another item");
+  assert.equal(await setup(), "chat-ready", "receipt recovery preserves first canvas setup");
+  assert.deepEqual((await api(projectPath)).canvasItems, committed.canvasItems);
+  await page.locator('.react-flow__node[data-id="' + commands[0].payload.item.id + '"].selected').waitFor();
+  await retry.click();
+  await until(() => api(projectPath), s => s.canvasItems.length === 5, "intentional second copy");
+  assert.notEqual(commands[1].commandId, commands[0].commandId);
+  assert.equal(commands[1].payload.item.title, renamed.name);
+  assert.equal(commands[1].expectedVersions[0].revision, renamed.revision);
+  loseNext = true;
+  await retry.click();
+  await alert.waitFor();
+  await page.reload();
+  await retry.click();
+  await until(() => api(projectPath), s => s.canvasItems.length === 6, "retry before delivery");
+  assert.deepEqual(commands[3], commands[2]);
+  const settle = () => until(() => retry.isEnabled(), Boolean, "placement settled");
+  await settle();
+  const savedDraft = await api(assistantPath);
+  for (const originalFirst of [true, false]) {
+    const count = (await api(projectPath)).canvasItems.length;
+    loseNext = true;
+    await retry.click();
+    await alert.waitFor();
+    const original = commands.at(-1);
+    const sent = commands.length;
+    renamed = await rename(renamed, originalFirst ? "留灯-二稿.docx" : "留灯-终稿.docx");
+    await page.reload();
+    if (originalFirst) delayed = original;
+    await retry.click();
+    await settle();
+    assert.equal(commands.length, sent + 1);
+    assert.deepEqual(commands.at(-1), original, "retry must preserve the entire pre-rename command");
+    if (!originalFirst) await api(projectPath + "/commands", original, session);
+    const rejected = await api(projectPath + "/receipts/" + original.commandId);
+    assert.equal(rejected.status, "rejected");
+    assert.equal(rejected.issues[0].code, "revision_conflict");
+    assert.equal((await api(projectPath)).canvasItems.length, count);
+    await alert.waitFor();
+    await retry.click();
+    await settle();
+    assert.equal(await alert.count(), 0);
+    const next = commands.at(-1);
+    assert.notEqual(next.commandId, original.commandId);
+    assert.equal(next.expectedVersions[0].revision, renamed.revision);
+    assert.equal(next.payload.item.title, renamed.name);
+    const created = (await api(projectPath)).canvasItems;
+    assert.equal(created.length, count + 1);
+    assert.equal(created.find(item => item.id === next.payload.item.id).binding.manualText, original.payload.item.binding.manualText);
+    assert.equal((await api(assistantPath)).draft, savedDraft.draft);
+  }
+
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const read = page.waitForRequest(r => r.url().endsWith("/text?canvas=true"));
+  await page.route("**/text?canvas=true", async route => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const count = commands.length;
+  const beforeTakeover = (await api(projectPath)).canvasItems;
+  await retry.click();
+  await read;
+  const peer = await context.newPage();
+  try {
+    await peer.goto(base + "/projects/" + projectId);
+    await peer.getByRole("button", { name: "在此编辑" }).click();
+    await page.locator('[data-edit-mode="preview"]').waitFor();
+    const response = page.waitForResponse(r => r.url().endsWith("/text?canvas=true"));
+    release();
+    await (await response).finished();
+    await page.getByRole("button", { name: "在此编辑" }).click();
+    await page.locator('[data-edit-mode="edit"]').waitFor();
+    await settle();
+    assert.equal(commands.length, count);
+    assert.deepEqual((await api(projectPath)).canvasItems, beforeTakeover);
+  } finally {
+    release();
+    await peer.close();
+  }
+  await retry.click();
+  await settle();
+  const item = commands.at(-1).payload.item;
+  const node = page.locator('.react-flow__node[data-id="' + item.id + '"]');
+  const open = () => node.locator(".cw-text-display").dblclick({ position: { x: 40, y: 40 } });
+  const edit = node.locator(".cw-text-editor");
+  const editedText = item.binding.manualText + "\n\n新增对白";
+  await open();
+  await edit.fill(editedText);
+  await edit.press("Escape");
+  const updated = await until(() => api(projectPath), state =>
+    state.canvasItems.find(i => i.id === item.id)?.binding.objectRef?.assetId, "edited text saved");
+  const assetId = updated.canvasItems.find(i => i.id === item.id).binding.objectRef.assetId;
+  const content = await fetch(base + "/api" + projectPath + "/assets/" + assetId + "/content", { headers });
+  assert.equal(content.status, 200);
+  assert.notEqual(assetId, source.id);
+  assert.equal(await content.text(), editedText);
+  await page.reload();
+  await retry.waitFor();
+  await page.getByTestId("workspace-mode-canvas").click();
+  await page.locator('.cw-workspace[data-workspace-mode="canvas"]').waitFor();
+  await open();
+  assert.equal(await edit.inputValue(), editedText);
+  assert.equal((await api(assistantPath)).draft, savedDraft.draft);
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify({
@@ -256,7 +435,12 @@ try {
       removableBeforeSend: true,
       sameNameDistinctFingerprints: true,
       turnReferencesUseSelectedAsset: true,
-      canvasTimelineJobsUnchanged: true,
+      uploadsAloneLeaveCanvasUnchanged: true,
+      placedEditableOriginals: true,
+      recoveredDocumentPlacementAfterReload: true,
+      preservedCommandAcrossRenameInBothOrders: true,
+      noWriteDuringTakeover: true,
+      editedCopySurvivedReload: true,
       corruptLocalizedRejected: true,
       nestedOverrideRejected: true,
       rejectedUploadsLeaveNoAsset: true,

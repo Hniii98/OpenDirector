@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import sysconfig
 import time
 import tomllib
 from typing import Literal
@@ -25,7 +26,11 @@ ETAG = r'^(W/)?"[a-zA-Z0-9_.:-]+"$'
 STABLE = re.compile(rf'{VERSION}\.{VERSION}\.{VERSION}')
 HOUR = 3_600_000
 MAX_BYTES = 16 * 1024 * 1024
-SUFFIX = {'macOS arm64': 'mac-arm64-adhoc.dmg', 'Windows x64': 'win-x64-unsigned.exe'}
+SUFFIX = {
+    'macOS arm64': 'mac-arm64-adhoc.dmg',
+    'Windows x64': 'win-x64-unsigned.exe',
+    'Windows arm64': 'win-arm64-unsigned.exe',
+}
 METHOD = {'desktop': 'download', 'source': 'source', 'editable': 'source', 'pip': 'pip', 'uv': 'uv'}
 
 
@@ -62,6 +67,12 @@ def _platform():
     system = platform.system()
     if system == 'Darwin':
         system = 'macOS'
+    if system == 'Windows':
+        plat = sysconfig.get_platform().lower()
+        if plat == 'win-arm64':
+            return 'Windows arm64'
+        if plat == 'win-amd64':
+            return 'Windows x64'
     machine = platform.machine().lower()
     arch = {'amd64': 'x64', 'x86_64': 'x64', 'aarch64': 'arm64'}.get(machine, machine)
     return f'{system} {arch}'

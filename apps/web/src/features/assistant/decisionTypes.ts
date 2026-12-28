@@ -49,6 +49,7 @@ export interface DecisionRecord {
   stage: string;
   planRevision: number;
   questions: DecisionQuestion[];
+  relatedVersions?: { objectType: string; id: string; revision: number; fingerprint?: string | null }[];
   status: DecisionStatus;
   answers?: DecisionAnswer[] | null;
   answerFingerprint?: string | null;
@@ -65,7 +66,15 @@ export interface PlanStep {
   operationId?: string;
 }
 
+export interface PlanAdjustment {
+  prompt: string;
+  steps: { kind: NonNullable<PlanStep["kind"]>; content: string }[];
+  retainStepIds: string[];
+  expectedTurnId?: string;
+}
+
 export interface PlanRecord {
+  relatedVersions?: DecisionRecord["relatedVersions"];
   revision: number;
   summary: string;
   steps: PlanStep[];
@@ -101,8 +110,11 @@ export interface DecisionTask {
   activeDecisionId?: string | null;
   pendingContinuationId?: string | null;
   segmentTurnIds: string[];
+  acceptedReceipts?: { callId: string; status: string; retryable?: boolean }[];
+  pendingWrites?: { callId: string }[];
   latestTurnId?: string;
   referencedAssetIds?: string[];
+  previousPlanInputs?: unknown[];
   error?: string | null;
   errorCode?: string | null;
 }

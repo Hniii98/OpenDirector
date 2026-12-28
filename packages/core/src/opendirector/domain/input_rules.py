@@ -116,14 +116,19 @@ def _adapter_rules(config):
         rules.update(profile='vllm-omni-moss-image', allowedKinds=['text'], maxImages=0)
         return rules
     if kind == 'image' and config.get('protocol') == 'comfyui':
-        if model == 'MiniMaxAI/MiniMax-H3-Image' and host == '127.0.0.1' and config.get('connectionType') == 'self_hosted':
-            rules.update(profile='comfyui-h3-image')
-            return rules
-        if model != 'OpenMOSS-Team/MOSS-Image-SFT' or host != '127.0.0.1' or config.get('connectionType') != 'self_hosted':
-            from .providers.local_models import local_error
+        from .providers.local_models import QWEN_COMFY_MAX_IMAGES, local_error
+        if host != '127.0.0.1' or config.get('connectionType') != 'self_hosted':
             raise local_error('local_model_recipe')
-        rules.update(profile='comfyui-moss-image', allowedKinds=['text'], maxImages=0,
-                     maxPromptCharacters=MOSS_IMAGE_PROMPT_CHARACTERS)
+        if model == 'MiniMaxAI/MiniMax-H3-Image':
+            rules.update(profile='comfyui-h3-image')
+        elif model == 'Qwen/Qwen-Image-2.1-Turbo':
+            rules.update(profile='comfyui-qwen-image', maxImages=QWEN_COMFY_MAX_IMAGES,
+                         imageBytes=30 * 1024 * 1024, requestBytes=64 * 1024 * 1024)
+        elif model == 'OpenMOSS-Team/MOSS-Image-SFT':
+            rules.update(profile='comfyui-moss-image', allowedKinds=['text'], maxImages=0,
+                         maxPromptCharacters=MOSS_IMAGE_PROMPT_CHARACTERS)
+        else:
+            raise local_error('local_model_recipe')
         return rules
     if is_moss_image(config):
         rules.update(profile='moss-image', allowedKinds=['text'], maxImages=0,
@@ -197,7 +202,7 @@ def _adapter_rules(config):
                      videoModes=['first_frame', 'reference'], frameRoles=list(KLING_MODELS[model]['frameRoles']),
                      aspectRatios=list(KLING_RATIOS))
         if model == PREVIEW:
-            rules.update(maxImages=2, videoModes=['first_frame'], aspectRatios=list(PREVIEW_RATIOS),
+            rules.update(maxImages=9, aspectRatios=list(PREVIEW_RATIOS),
                          maxPromptCharacters=52000, generateAudioOptions=[True], requestBytes=82 * 1024 * 1024)
         return rules
     if kind == 'video' and config.get('protocol') == 'minimax_video_v2':

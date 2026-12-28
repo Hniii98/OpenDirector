@@ -1304,7 +1304,9 @@ class Client:
     def open(self):
         if not self.live and not self.opened:
             if self.take_over:
-                self.request("POST", self.path("/edit-session"), headers={"X-OpenDirector-Persistent": "false"})
+                self.request("POST", self.path("/edit-session"), headers={
+                    "X-OpenDirector-Client-Kind": "cli", "X-OpenDirector-Persistent": "false",
+                })
             elif self.owns_session or self.request("GET", self.path("/edit-session"))["mode"] != "edit":
                 self.request("POST", self.path("/open"), headers={"X-OpenDirector-Client-Kind": "cli"})
             self.opened = True
@@ -1687,6 +1689,33 @@ def model_local(ctx: typer.Context, action: Literal['list', 'start', 'stop'] = '
          client.request('POST', '/api/local-models/control', json=arguments))
 
 
+def _managed_status(ctx, recipe):
+    client = ctx.obj
+    client.command = ctx.command_path
+    if client.live:
+        raise typer.BadParameter('Use model local in an agent session. / 在智能体会话中请使用 model local。')
+    status = client.request('GET', '/api/local-models')
+    status['runtime'].pop('directory', None)
+    if recipe is not None:
+        status['recipes'] = [item for item in status['recipes'] if item['id'] == recipe]
+        if not status['recipes']:
+            raise typer.BadParameter('Choose a recipe from model preflight. / 请从 model preflight 中选择配方。')
+        status['deployments'] = [item for item in status['deployments'] if item['recipeId'] == recipe]
+    return status
+
+
+@group('model').command('preflight', help='Inspect host hardware, runtime pins and download estimates. / 查看主机硬件、运行时版本和下载估算。')
+def model_preflight(ctx: typer.Context, recipe: str | None = None, json_output: JsonOutput = False):
+    status = _managed_status(ctx, recipe)
+    emit({key: status[key] for key in ('device', 'runtime', 'recipes')}, compact=json_output)
+
+
+@group('model').command('status', help='Read managed deployments and progress. / 查看托管部署及其进度。')
+def model_status(ctx: typer.Context, recipe: str | None = None, json_output: JsonOutput = False):
+    status = _managed_status(ctx, recipe)
+    emit({key: status[key] for key in ('revision', 'runtime', 'deployments')}, compact=json_output)
+
+
 @group('model').command('availability', help='Read model operation availability; optionally refresh declarations without running models.')
 def model_availability(ctx: typer.Context,
                        refresh: Annotated[bool, typer.Option(help='Query configured services using automatic-check preferences.')] = False,
@@ -1933,13 +1962,16 @@ def optimize_prompt(ctx: typer.Context,
 
 
 @group("asset").command("read", help="Read project text, DOCX, XLSX or CSV as JSON without downloading a file.")
-def asset_read(ctx: typer.Context, id: Annotated[UUID, typer.Option(help="Registered project asset ID.")]) -> None:
+def asset_read(ctx: typer.Context, id: Annotated[UUID, typer.Option(help="Registered project asset ID.")],
+               csv_page: Annotated[str | None, typer.Option(
+                   help="CSV only. Start with first, then pass nextCursor until null. Up to 100 records per page.")] = None) -> None:
     client = ctx.obj
     client.command = ctx.command_path
+    params = {"csvPage": csv_page} if csv_page is not None else {}
     if client.live:
-        value = _call_with_identity(client.call, "read", {"path": f"asset:{id}"}, identity=client.operation_id)
+        value = _call_with_identity(client.call, "read", {"path": f"asset:{id}", **params}, identity=client.operation_id)
     else:
-        value = client.request("GET", client.path(f"/assets/{id}/text"))
+        value = client.request("GET", client.path(f"/assets/{id}/text"), params=params)
     emit(value, compact=True)
 
 

@@ -299,6 +299,12 @@
       "note": "RFC #386 mode-switch timing in a production preview. Run alone on the target machine; prints first and warm samples for empty and twelve-image projects."
     },
     {
+      "file": "canvas/home_creation.mjs",
+      "previewSafe": true,
+      "lanes": ["gate"],
+      "note": "Browse Home, retry an unsent idea or text node, recover failed saves and resume a canvas after starting a blank project."
+    },
+    {
       "file": "canvas/workspace_modes.mjs",
       "fixture": true,
       "previewSafe": true,
@@ -321,7 +327,7 @@
       "file": "canvas/welcome_draft_preview.mjs",
       "previewSafe": true,
       "lanes": ["gate"],
-      "note": "Bilingual existing draft preview, explicit takeover, saved-model selection, real draft PUT and persisted result; revision and runtime readiness are fixtures."
+      "note": "Bilingual automatic editing after release, fresh profile, delayed and failed model catalog, return to settings, draft preview, takeover, reload and explicit setup. Real draft PUT with revision and runtime fixtures."
     },
     {
       "file": "canvas/first_run.mjs",
@@ -807,7 +813,14 @@
       "lanes": [
         "gate"
       ],
-      "note": "Reload retains ownership. A second window previews live changes and takes over immediately. Old writes are rejected even after the original window takes over again."
+      "note": "Reload retains ownership. A second window previews live changes and confirms a clean handoff before taking over. Old writes are rejected even after the original window takes over again."
+    },
+    {
+      "file": "canvas/session_handoff.mjs",
+      "lanes": [
+        "gate"
+      ],
+      "note": "Bilingual explicit handoff saves unsaved assistant drafts and canvas edits before transfer, rejects dragging and save failures while preserving both windows, recovers local drafts after reload and late 409 writes, and isolates browser partitions."
     },
     {
       "file": "canvas/canvas_notifications.mjs",
@@ -1058,6 +1071,13 @@
         "manual"
       ],
       "note": "Requires creation_server.py --workshop-fixture, FFmpeg and FFprobe. Models are explicit doubles."
+    },
+    {
+      "file": "canvas/created_node_focus_retry.mjs",
+      "lanes": [
+        "gate"
+      ],
+      "note": "Deterministic revision advance between helper read and command write verifies one rejected history.undo retries with fresh revision while preserving viewport, selection and focus."
     }
   ]
 }

@@ -579,6 +579,116 @@ def check_project_heartbeat_stops_when_the_stream_fails():
 TAG = "v0.2.0"
 SHA = "a" * 40
 DIGEST = "sha256:" + "b" * 64
+SOURCE_LABEL = "https://github.com/" + release.REPO
+AMD64_DIGEST = "sha256:" + "1" * 64
+ARM64_DIGEST = "sha256:" + "2" * 64
+HEALTHCHECK = {"Test": ["CMD", "python", "-c", "pass"], "Interval": 15000000000, "Timeout": 5000000000}
+BASE_CONFIG = {
+    "User": "director",
+    "WorkingDir": "/data",
+    "Entrypoint": None,
+    "Cmd": ["python", "-m", "opendirector_api.server", "--container"],
+    "Env": ["HOME=/data", "OPENDIRECTOR_ROOT=/data"],
+    "ExposedPorts": {"8000/tcp": {}},
+    "Volumes": {"/data": {}},
+    "StopSignal": "SIGTERM",
+    "StopTimeout": 10,
+    "Shell": ["/bin/sh", "-c"],
+    "OnBuild": [],
+    "ArgsEscaped": False,
+}
+SINGLE_MANIFEST = json.dumps({
+    "schemaVersion": 2,
+    "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+    "config": {"digest": "sha256:" + "3" * 64},
+    "layers": [],
+}).encode("utf-8")
+
+
+def _index_bytes(platform_digests, *, attestation=False):
+    manifests = [
+        {
+            "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+            "digest": digest_value,
+            "size": 1000,
+            "platform": dict(zip(("os", "architecture"), platform.split("/", 1))),
+        }
+        for platform, digest_value in platform_digests.items()
+    ]
+    if attestation:
+        manifests.append({
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:" + "9" * 64,
+            "size": 500,
+            "annotations": {"vnd.docker.reference.type": "attestation-manifest"},
+            "platform": {"os": "unknown", "architecture": "unknown"},
+        })
+    return json.dumps({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": manifests,
+    }).encode("utf-8")
+
+
+def _config_payload(*, revision=SHA, healthcheck=HEALTHCHECK, overrides=None):
+    config = {
+        **BASE_CONFIG,
+        "Labels": {
+            "org.opencontainers.image.revision": revision,
+            "org.opencontainers.image.source": SOURCE_LABEL,
+        },
+    }
+    if healthcheck is not None:
+        config["Healthcheck"] = healthcheck
+    if overrides:
+        config.update(overrides)
+    return config
+
+
+def _image_inspect(arch, layers, *, revision=SHA, healthcheck=HEALTHCHECK, overrides=None):
+    config = _config_payload(revision=revision, healthcheck=healthcheck, overrides=overrides)
+    return json.dumps([{"Id": "tested", "Os": "linux", "Architecture": arch, "Config": config, "RootFS": {"Layers": layers}}])
+
+
+def _write_oci_arch(layout, arch, layers, *, healthcheck=HEALTHCHECK, overrides=None):
+    blobs = layout / "blobs" / "sha256"
+    blobs.mkdir(parents=True, exist_ok=True)
+    inner = _config_payload(healthcheck=healthcheck, overrides=overrides)
+    inner.pop("Entrypoint", None)
+    cfg = json.dumps({"os": "linux", "architecture": arch, "config": inner, "rootfs": {"type": "layers", "diff_ids": layers}}).encode("utf-8")
+    cfg_digest = release.sha256_digest(cfg)
+    (blobs / cfg_digest.split(":", 1)[1]).write_bytes(cfg)
+    manifest = json.dumps({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+        "config": {"mediaType": "application/vnd.docker.container.image.v1+json", "digest": cfg_digest, "size": len(cfg)},
+        "layers": [],
+    }).encode("utf-8")
+    manifest_digest = release.sha256_digest(manifest)
+    (blobs / manifest_digest.split(":", 1)[1]).write_bytes(manifest)
+    index_path = layout / "index.json"
+    existing = json.loads(index_path.read_text(encoding="utf-8")) if index_path.is_file() else {
+        "schemaVersion": 2,
+        "manifests": [],
+    }
+    existing["manifests"] = [
+        item for item in existing["manifests"]
+        if (item.get("annotations") or {}).get("org.opencontainers.image.ref.name") != arch
+    ]
+    existing["manifests"].append({
+        "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+        "digest": manifest_digest,
+        "size": len(manifest),
+        "annotations": {"org.opencontainers.image.ref.name": arch},
+    })
+    (layout / "oci-layout").write_text(json.dumps({"imageLayoutVersion": "1.0.0"}), encoding="utf-8")
+    index_path.write_text(json.dumps(existing), encoding="utf-8")
+    return manifest_digest
+
+
+def _git_files_stub(compose_source, *, legacy=False):
+    script = 'IMAGE = "x"\n' if legacy else "RUNNERS = {'linux/amd64': 'ubuntu-latest', 'linux/arm64': 'ubuntu-24.04-arm'}\n"
+    return {"docker-compose.yml": compose_source, "scripts/ci/docker_release.py": script}
 
 
 def test_template_and_permissions():
@@ -588,91 +698,388 @@ def test_template_and_permissions():
     assert "build" not in service and "pull_policy" not in service
     assert service["read_only"] and service["ports"][0].startswith("127.0.0.1:")
     workflows = Path(".github/workflows")
-    smoke = yaml.safe_load((workflows / "docker-smoke.yml").read_text())
+    smoke = yaml.safe_load((workflows / "docker-smoke.yml").read_text(encoding="utf-8"))
     assert smoke["permissions"] == {"contents": "read"}
     assert "docker-compose.yml" in smoke[True]["pull_request"]["paths"]
-    publish = yaml.safe_load((workflows / "docker-release.yml").read_text())
-    assert set(publish[True]) == {"release", "workflow_dispatch"}
-    assert publish[True]["release"]["types"] == ["published"]
-    assert publish["jobs"]["publish"]["permissions"]["packages"] == "write"
-    assert "ThinkFlowLab/OpenDirector" in publish["jobs"]["publish"]["if"]
+    assert smoke["jobs"]["smoke"]["strategy"]["fail-fast"] is False
+    assert {(item["platform"], item["runner"]) for item in smoke["jobs"]["smoke"]["strategy"]["matrix"]["include"]} == {
+        ("linux/amd64", "ubuntu-latest"),
+        ("linux/arm64", "ubuntu-24.04-arm"),
+    }
+    publish_wf = yaml.safe_load((workflows / "docker-release.yml").read_text(encoding="utf-8"))
+    assert set(publish_wf[True]) == {"release", "workflow_dispatch"}
+    assert publish_wf[True]["release"]["types"] == ["published"]
+    assert publish_wf["concurrency"] == {"group": "docker-release-ghcr", "cancel-in-progress": False}
+    assert publish_wf["jobs"]["prepare"]["permissions"] == {"contents": "read", "packages": "read"}
+    assert "ThinkFlowLab/OpenDirector" in publish_wf["jobs"]["prepare"]["if"]
+    assert publish_wf["jobs"]["prepare"]["outputs"]["orchestrator_sha"] == "${{ steps.plan.outputs.orchestrator_sha }}"
+    assert publish_wf["jobs"]["prepare"]["steps"][0]["with"]["ref"] == "main"
+    build_job = publish_wf["jobs"]["build"]
+    assert build_job["needs"] == "prepare"
+    assert build_job["permissions"] == {"contents": "read", "packages": "read"}
+    assert build_job["steps"][0]["with"]["ref"] == "${{ needs.prepare.outputs.orchestrator_sha }}"
+    assert build_job["strategy"]["matrix"] == "${{ fromJson(needs.prepare.outputs.matrix) }}"
+    build_step = next(s for s in build_job["steps"] if s.get("name") == "Build and smoke test native image")
+    assert "${{" not in build_step["run"]
+    assert build_step["env"]["PLATFORM"] == "${{ matrix.platform }}"
+    assert build_step["env"]["EXISTING_DIGEST"] == "${{ matrix.existing_digest }}"
+    assert publish_wf["jobs"]["publish"]["needs"] == ["prepare", "build"]
+    assert publish_wf["jobs"]["publish"]["permissions"] == {"packages": "write", "contents": "write"}
+    assert publish_wf["jobs"]["publish"]["steps"][0]["with"]["ref"] == "${{ needs.prepare.outputs.orchestrator_sha }}"
+    assert "ThinkFlowLab/OpenDirector" in publish_wf["jobs"]["publish"]["if"]
+    assert "success()" in publish_wf["jobs"]["publish"]["if"]
+    smoke_script = Path("scripts/ci/docker_smoke.sh").read_text(encoding="utf-8")
+    assert "source=$readonly_volume,destination=/data,readonly" in smoke_script
+    assert "type=volume,destination=/data,readonly" not in smoke_script
     with pytest.raises(ValueError):
         release.template("v0.2.0/other")
 
 
+def test_verify_release_template_preserves_trailing_newline_from_real_git(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    download = tmp_path / "download"
+    repo.mkdir()
+    download.mkdir()
+    compose = Path("docker-compose.yml").read_bytes().decode("utf-8")
+    assert compose.endswith("\n") and "\r\n" not in compose
+    (repo / "docker-compose.yml").write_bytes(compose.encode("utf-8"))
+    env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
+           "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com"}
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "docker-compose.yml"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, env=env, check=True)
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    monkeypatch.chdir(repo)
+    pinned = release.template(TAG, source=compose)
+    monkeypatch.setattr(
+        release, "run",
+        lambda *args, **kwargs: (download / "docker-compose.yml").write_bytes(pinned.encode("utf-8")),
+    )
+    release.verify_release_template(TAG, revision, download)
+    for mutated in (pinned.rstrip("\n"), pinned.replace("\n", "\r\n")):
+        monkeypatch.setattr(
+            release, "run",
+            lambda *args, text=mutated, **kwargs: (download / "docker-compose.yml").write_bytes(text.encode("utf-8")),
+        )
+        with pytest.raises(ValueError, match="Release template differs"):
+            release.verify_release_template(TAG, revision, download)
+
+
 def test_registry_errors_are_not_missing_tags(monkeypatch):
-    def fail(*args, **kwargs):
-        return subprocess.CompletedProcess(args, 1, stderr=b"access denied")
-    monkeypatch.setattr(subprocess, "run", fail)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 1, stderr=b"access denied"))
     with pytest.raises(RuntimeError, match="access denied"):
         release.digest("example.invalid/app:v1")
 
 
+def test_supported_platforms_and_manifest_parsing(monkeypatch):
+    monkeypatch.setattr(
+        release, "git_file",
+        lambda rev, path: "RUNNERS = {'linux/amd64': 'ubuntu-latest', 'linux/arm64': 'ubuntu-24.04-arm'}\n",
+    )
+    assert release.supported_platforms(SHA) == ("linux/amd64", "linux/arm64")
+    monkeypatch.setattr(release, "git_file", lambda rev, path: 'IMAGE = "ghcr.io/thinkflowlab/opendirector"\n')
+    assert release.supported_platforms(SHA) == ("linux/amd64",)
+
+    assert release.manifest_platforms(
+        release.IMAGE + "@sha256:x", _index_bytes({"linux/amd64": AMD64_DIGEST, "linux/arm64": ARM64_DIGEST}),
+    ) == {"linux/amd64": AMD64_DIGEST, "linux/arm64": ARM64_DIGEST}
+    assert release.manifest_platforms(
+        release.IMAGE + "@sha256:x", _index_bytes({"linux/amd64": AMD64_DIGEST}, attestation=True),
+    ) == {"linux/amd64": AMD64_DIGEST}
+    with pytest.raises(ValueError, match="Invalid manifest index entry"):
+        release.manifest_platforms(release.IMAGE + "@sha256:x", _index_bytes({"linux/amd64": "sha256:not-hex"}))
+    monkeypatch.setattr(release, "output", lambda *a: json.dumps({"os": "linux", "architecture": "amd64"}))
+    assert release.manifest_platforms(release.IMAGE + "@sha256:x", SINGLE_MANIFEST) == {
+        "linux/amd64": release.sha256_digest(SINGLE_MANIFEST),
+    }
+
+
+def test_prepare_and_build(tmp_path_factory):
+    compose_source = Path("docker-compose.yml").read_bytes().decode("utf-8")
+    prepare_cases = [
+        ("multi-fresh", False, None),
+        ("multi-recovery", False, _index_bytes({"linux/amd64": AMD64_DIGEST, "linux/arm64": ARM64_DIGEST})),
+        ("legacy-fresh", True, None),
+        ("legacy-index", True, _index_bytes({"linux/amd64": AMD64_DIGEST}, attestation=True)),
+        ("legacy-single", True, SINGLE_MANIFEST),
+        ("multi-missing-arm64", False, _index_bytes({"linux/amd64": AMD64_DIGEST}, attestation=True)),
+    ]
+    for case, is_legacy, raw in prepare_cases:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp(case)
+            git_files = _git_files_stub(compose_source, legacy=is_legacy)
+            before = release.sha256_digest(raw) if raw is not None else ""
+
+            orchestrator_sha = "f" * 40
+            run_calls = []
+
+            def output(*args):
+                if args == ("git", "rev-parse", "HEAD"):
+                    return orchestrator_sha
+                if args[:2] == ("git", "rev-parse"):
+                    return SHA
+                if args[0] == "gh":
+                    body = f"<!-- docker-digest: {before} -->" if before and case != "multi-missing-arm64" else ""
+                    return json.dumps({"id": 12, "tag_name": TAG, "draft": False, "prerelease": False, "body": body})
+                if args[:3] == ("skopeo", "inspect", "--config"):
+                    return json.dumps({"os": "linux", "architecture": "amd64"})
+                raise AssertionError(args)
+
+            def run(*args, **kwargs):
+                run_calls.append(args)
+                if args[:3] == ("gh", "release", "download"):
+                    (tmp_path / "docker-compose.yml").write_bytes(
+                        release.template(TAG, source=compose_source).encode("utf-8"),
+                    )
+
+            monkeypatch.setattr(release, "git_file", lambda rev, path: git_files[path])
+            monkeypatch.setattr(release, "output", output)
+            monkeypatch.setattr(release, "run", run)
+            monkeypatch.setattr(release, "inspect_raw", lambda ref, anonymous=False: raw if ref.endswith(TAG) else None)
+            if case == "multi-missing-arm64":
+                with pytest.raises(ValueError, match="platforms mismatch"):
+                    release.prepare(TAG, tmp_path)
+                continue
+            plan = release.prepare(TAG, tmp_path)
+            assert set(plan) == {"orchestrator_sha", "revision", "before", "release_id", "recorded", "matrix"}
+            assert (plan["orchestrator_sha"], plan["revision"], plan["before"], plan["release_id"]) == (
+                orchestrator_sha, SHA, before, "12",
+            )
+            assert ("git", "merge-base", "--is-ancestor", SHA, "HEAD") in run_calls
+            assert plan["recorded"] == (before if before else "")
+            rows = plan["matrix"]["include"]
+            expected_runners = ["ubuntu-latest"] if is_legacy else ["ubuntu-latest", "ubuntu-24.04-arm"]
+            assert [r["runner"] for r in rows] == expected_runners
+            if case == "multi-recovery":
+                assert [r["existing_digest"] for r in rows] == [AMD64_DIGEST, ARM64_DIGEST]
+            elif case == "legacy-single":
+                assert rows[0]["existing_digest"] == before
+            elif case == "legacy-index":
+                assert rows[0]["existing_digest"] == AMD64_DIGEST
+            else:
+                assert all(r["existing_digest"] == "" for r in rows)
+
+    for case in ["fresh-arm64", "recovery-amd64", "smoke-failure", "wrong-revision", "wrong-arch", "missing-healthcheck"]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp(case)
+            platform = "linux/arm64" if case == "fresh-arm64" else "linux/amd64"
+            arch = platform.split("/", 1)[1]
+            existing = "sha256:" + "5" * 64 if case == "recovery-amd64" else None
+            src, out = tmp_path / "src", tmp_path / "out"
+            src.mkdir()
+            calls = []
+
+            def run_build(*args, **kwargs):
+                calls.append((args, kwargs.get("cwd")))
+                if args[0] == "env" and case == "smoke-failure":
+                    raise ValueError("smoke failed")
+                if args[:2] == ("docker", "save"):
+                    Path(args[3]).write_bytes(b"tar")
+
+            monkeypatch.setattr(
+                release, "output",
+                lambda *a: _image_inspect(
+                    "arm64" if case == "wrong-arch" else arch,
+                    [f"sha256:layer-{arch}"],
+                    revision="wrong" if case == "wrong-revision" else SHA,
+                    healthcheck=None if case == "missing-healthcheck" else HEALTHCHECK,
+                ),
+            )
+            monkeypatch.setattr(release, "run", run_build)
+            if case in {"smoke-failure", "wrong-revision", "wrong-arch", "missing-healthcheck"}:
+                with pytest.raises(ValueError):
+                    release.build(TAG, platform, SHA, src, out, existing_digest=existing)
+                assert not (out / f"receipt-{arch}.json").exists()
+                continue
+            receipt = release.build(TAG, platform, SHA, src, out, existing_digest=existing)
+            assert receipt == {
+                "platform": platform,
+                "revision": SHA,
+                "rootfs_layers": [f"sha256:layer-{arch}"],
+                "runtime_config": release._runtime_config(_config_payload()),
+                "existing_digest": existing,
+            }
+            assert (out / f"image-{arch}.tar").is_file() == (existing is None)
+            assert any(c[:3] == ("docker", "pull", "--platform") for c, _ in calls) == (existing is not None)
+            smoke_calls = [(c, cwd) for c, cwd in calls if c[0] == "env"]
+            assert smoke_calls == [(
+                ("env", "-u", "GH_TOKEN", f"OPENDIRECTOR_IMAGE=opendirector:release-test-{arch}",
+                 "bash", str(Path("scripts/ci/docker_smoke.sh").resolve())),
+                src,
+            )]
+
+
 def test_publication(tmp_path_factory):
+    compose_source = Path("docker-compose.yml").read_bytes().decode("utf-8")
+    layers_by_arch = {"amd64": ["sha256:" + "c" * 64], "arm64": ["sha256:" + "d" * 64]}
     for case in [
-        "stable", "draft", "prerelease", "older", "interrupted", "mismatch", "smoke-failure", "wrong-source",
+        "stable", "draft", "prerelease", "older", "interrupted", "idempotent-rerun",
+        "legacy-recovery", "mismatch", "replaced-during-build", "digest-removed-during-build",
+        "digest-removed-during-verify", "tag-changed-during-pull",
+        "missing-receipt", "tampered-layers", "dropped-healthcheck",
+        "tampered-archive-user", "tampered-archive-cmd", "tampered-archive-stopsignal",
+        "tampered-pulled-user", "tampered-pulled-cmd", "tampered-pulled-stopsignal", "anon-mismatch",
     ]:
         with pytest.MonkeyPatch.context() as monkeypatch:
-            tmp_path = tmp_path_factory.mktemp('case')
-            check_publication(monkeypatch, tmp_path, case)
+            tmp_path = tmp_path_factory.mktemp(case)
+            artifacts, work = tmp_path / "artifacts", tmp_path / "work"
+            artifacts.mkdir()
+            work.mkdir()
+            is_legacy = case == "legacy-recovery"
+            is_recovery = case in {
+                "interrupted", "idempotent-rerun", "legacy-recovery", "mismatch",
+                "digest-removed-during-build", "digest-removed-during-verify",
+            }
+            platforms = ("linux/amd64",) if is_legacy else ("linux/amd64", "linux/arm64")
+            arch_digests = {"linux/amd64": AMD64_DIGEST, "linux/arm64": ARM64_DIGEST}
+            ref = release.IMAGE + ":" + TAG
+            registry = {}
+            before = None
+            if is_recovery:
+                raw = _index_bytes(
+                    {"linux/amd64": AMD64_DIGEST} if is_legacy else arch_digests, attestation=is_legacy,
+                )
+                before = release.sha256_digest(raw)
+                registry[ref] = registry[release.IMAGE + "@" + before] = raw
+            for platform in platforms:
+                arch = platform.split("/", 1)[1]
+                if case == "missing-receipt" and arch == "arm64":
+                    continue
+                (artifacts / f"receipt-{arch}.json").write_text(json.dumps({
+                    "platform": platform,
+                    "revision": SHA,
+                    "rootfs_layers": layers_by_arch[arch],
+                    "runtime_config": release._runtime_config(_config_payload()),
+                    "existing_digest": arch_digests[platform] if is_recovery else None,
+                }), encoding="utf-8")
+                if not is_recovery:
+                    (artifacts / f"image-{arch}.tar").write_bytes(b"tar")
 
+            body = "Maintainer edit during smoke"
+            if case == "mismatch":
+                body = "<!-- docker-digest: different -->"
+            elif case in {"idempotent-rerun", "digest-removed-during-verify"}:
+                body = f"Existing notes\n<!-- docker-digest: {before} -->\n"
+            current = {
+                "id": 13 if case == "replaced-during-build" else 12, "tag_name": TAG, "draft": case == "draft",
+                "prerelease": case == "prerelease", "body": body,
+            }
+            initial_recorded = before if case in {"idempotent-rerun", "digest-removed-during-build"} else None
+            versions = [current, dict(current, tag_name="v0.10.0" if case == "older" else "v0.1.9")]
+            git_files = _git_files_stub(compose_source, legacy=is_legacy)
+            calls, pulled_platforms, anon_targets = [], [], []
+            digest_to_platform = {d: p for p, d in arch_digests.items()}
 
-def check_publication(monkeypatch, tmp_path, case):
-    calls = []
-    current = {"id": 12, "tag_name": TAG, "draft": case == "draft", "prerelease": case == "prerelease", "body": ""}
-    if case == "mismatch":
-        current["body"] = "<!-- docker-digest: different -->"
-    versions = [current, dict(current, tag_name="v0.10.0" if case == "older" else "v0.1.9")]
-    asset = {"download_count": 0}
-    registry = {}
-    ref = release.IMAGE + ":" + TAG
-    if case in {"interrupted", "mismatch", "wrong-source"}:
-        registry[ref] = DIGEST
+            def inspect_raw(target, *, anonymous=False):
+                if anonymous:
+                    anon_targets.append(target)
+                raw_value = registry.get(target)
+                if anonymous and case == "anon-mismatch" and raw_value is not None:
+                    return b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}'
+                return raw_value
 
-    def output(*args):
-        if args[0] == "gh":
-            if "--paginate" in args:
-                return json.dumps([versions])
-            asset["download_count"] += 1
-            return json.dumps(dict(current, assets=[asset]))
-        if args[0] == "git":
-            return SHA
-        if "--format" in args:
-            return "tested"
-        labels = {"org.opencontainers.image.revision": "different" if case == "wrong-source" else SHA}
-        return json.dumps([{"Config": {"Labels": labels}, "Os": "linux", "Architecture": "amd64", "Id": "tested"}])
+            def output(*args):
+                if args[0] == "gh":
+                    return json.dumps([versions]) if "--paginate" in args else json.dumps(current)
+                if args[:3] == ("docker", "image", "inspect"):
+                    arch = digest_to_platform[args[3].split("@", 1)[1]].split("/", 1)[1]
+                    overrides = None
+                    if arch == "arm64" and case == "tampered-pulled-user":
+                        overrides = {"User": "root"}
+                    elif arch == "arm64" and case == "tampered-pulled-cmd":
+                        overrides = {"Cmd": ["sh"]}
+                    elif arch == "arm64" and case == "tampered-pulled-stopsignal":
+                        overrides = {"StopSignal": "SIGKILL"}
+                    return _image_inspect(arch, layers_by_arch[arch], overrides=overrides)
+                raise AssertionError(args)
 
-    def run(*args):
-        calls.append(args)
-        if args[:3] == ("gh", "release", "download"):
-            (tmp_path / "docker-compose.yml").write_text(release.template(TAG))
-        if args[0] == "env" and case == "smoke-failure":
-            raise ValueError("smoke failed")
-        if args[0] == "env":
-            current["body"] = "Maintainer edit during smoke"
-        if "PATCH" in args:
-            assert args[5].endswith("/releases/12")
-            current.update(json.loads(Path(args[-1]).read_text()))
-        if args[:2] == ("docker", "push"):
-            registry[ref] = DIGEST
-        if args[0] == "skopeo":
-            assert args[-2] == "docker://" + release.IMAGE + "@" + DIGEST
-            registry[release.IMAGE + ":latest"] = DIGEST
+            def run(*args, **kwargs):
+                calls.append(args)
+                if args[:3] == ("gh", "release", "download"):
+                    (work / "docker-compose.yml").write_bytes(
+                        release.template(TAG, source=compose_source).encode("utf-8"),
+                    )
+                elif args[:2] == ("skopeo", "copy") and args[-1].startswith("oci:"):
+                    assert args[2:4] == ("--format", "v2s2")
+                    layout_str, arch = args[-1][len("oci:"):].rsplit(":", 1)
+                    layers = ["sha256:tampered"] if case == "tampered-layers" and arch == "arm64" else layers_by_arch[arch]
+                    hc = None if case == "dropped-healthcheck" and arch == "arm64" else HEALTHCHECK
+                    overrides = None
+                    if arch == "arm64" and case == "tampered-archive-user":
+                        overrides = {"User": "root"}
+                    elif arch == "arm64" and case == "tampered-archive-cmd":
+                        overrides = {"Cmd": ["sh"]}
+                    elif arch == "arm64" and case == "tampered-archive-stopsignal":
+                        overrides = {"StopSignal": "SIGKILL"}
+                    digest_to_platform[
+                        _write_oci_arch(Path(layout_str), arch, layers, healthcheck=hc, overrides=overrides)
+                    ] = f"linux/{arch}"
+                elif args[:2] == ("skopeo", "copy") and args[-1] == "docker://" + ref:
+                    layout_str, ref_name = args[-2][len("oci:"):].rsplit(":", 1)
+                    layout_dir = Path(layout_str)
+                    entry = next(
+                        item for item in json.loads((layout_dir / "index.json").read_text(encoding="utf-8"))["manifests"]
+                        if (item.get("annotations") or {}).get("org.opencontainers.image.ref.name") == ref_name
+                    )
+                    blob = (layout_dir / "blobs" / "sha256" / entry["digest"].split(":", 1)[1]).read_bytes()
+                    registry[ref] = registry[release.IMAGE + "@" + entry["digest"]] = blob
+                elif args[:2] == ("skopeo", "copy") and args[-1] == "docker://" + release.IMAGE + ":latest":
+                    registry[release.IMAGE + ":latest"] = registry[args[-2][len("docker://"):]]
+                elif args[:2] == ("docker", "--config"):
+                    pulled_platforms.append(args[args.index("--platform") + 1])
+                    if case == "digest-removed-during-verify":
+                        current["body"] = "Notes edited without digest marker"
+                    elif case == "tag-changed-during-pull":
+                        registry[ref] = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}'
+                elif "PATCH" in args:
+                    current.update(json.loads(Path(args[-1]).read_text(encoding="utf-8")))
 
-    monkeypatch.setattr(release, "digest", registry.get)
-    monkeypatch.setattr(release, "output", output)
-    monkeypatch.setattr(release, "run", run)
-    if case in {"draft", "mismatch", "smoke-failure", "wrong-source"}:
-        with pytest.raises(ValueError):
-            release.publish(TAG, tmp_path)
-        assert not any(c[:2] in {("docker", "push"), ("skopeo", "copy")} for c in calls)
-        return
-    release.publish(TAG, tmp_path)
-    assert (("docker", "push", ref) in calls) == (case != "interrupted")
-    assert (release.IMAGE + ":latest" in registry) == (case in {"stable", "interrupted"})
-    assert current["body"].startswith("Maintainer edit during smoke\n\n### Docker")
-    assert DIGEST in current["body"]
-    assert any(c[:2] == ("docker", "--config") for c in calls)
+            monkeypatch.setattr(release, "git_file", lambda rev, path: git_files[path])
+            monkeypatch.setattr(release, "inspect_raw", inspect_raw)
+            monkeypatch.setattr(release, "output", output)
+            monkeypatch.setattr(release, "run", run)
+
+            if case in {
+                "draft", "mismatch", "replaced-during-build", "digest-removed-during-build",
+                "digest-removed-during-verify", "tag-changed-during-pull",
+                "missing-receipt", "tampered-layers", "dropped-healthcheck",
+                "tampered-archive-user", "tampered-archive-cmd", "tampered-archive-stopsignal",
+                "tampered-pulled-user", "tampered-pulled-cmd", "tampered-pulled-stopsignal", "anon-mismatch",
+            }:
+                with pytest.raises(ValueError):
+                    release.publish(
+                        TAG, SHA, artifacts, work,
+                        before=before, release_id=12, initial_recorded=initial_recorded,
+                    )
+                if case in {
+                    "replaced-during-build", "digest-removed-during-build",
+                    "tampered-layers", "dropped-healthcheck",
+                    "tampered-archive-user", "tampered-archive-cmd", "tampered-archive-stopsignal",
+                }:
+                    assert not any(c[:2] == ("skopeo", "copy") and c[-1].startswith("docker://") for c in calls)
+                assert not any("PATCH" in c for c in calls)
+                assert release.IMAGE + ":latest" not in registry
+                continue
+
+            release.publish(
+                TAG, SHA, artifacts, work,
+                before=before, release_id=12, initial_recorded=initial_recorded,
+            )
+            assert any(c[:2] == ("skopeo", "copy") and c[-1] == "docker://" + ref for c in calls) == (not is_recovery)
+            assert (release.IMAGE + ":latest" in registry) == (
+                case in {"stable", "interrupted", "idempotent-rerun", "legacy-recovery"}
+            )
+            assert pulled_platforms == list(platforms)
+            assert anon_targets == [ref, ref]
+            final_digest = release.sha256_digest(registry[ref])
+            assert final_digest in current["body"]
+            if is_recovery:
+                assert final_digest == before
+            if case == "idempotent-rerun":
+                assert not any("PATCH" in c for c in calls)
+            else:
+                heading = "### Docker (linux/amd64)\n" if is_legacy else "### Docker (linux/amd64, linux/arm64)\n"
+                assert heading in current["body"]
 
 
 def test_notes_conflict_and_recovery(tmp_path_factory):

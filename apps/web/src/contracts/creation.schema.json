@@ -17845,6 +17845,952 @@
         "title": "SelectionPipelineScope",
         "type": "object"
       },
+      "SkillCopyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "operationId": {
+            "description": "Idempotency key for this copy operation.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "name": {
+            "description": "New user skill name for the copied entry.",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "name"
+        ],
+        "title": "SkillCopyRequest",
+        "type": "object"
+      },
+      "SkillDeleteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "operationId": {
+            "description": "Idempotency key for this delete operation.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "description": "Current version required for deletion.",
+            "minimum": 1,
+            "title": "Expectedversion",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operationId",
+          "expectedVersion"
+        ],
+        "title": "SkillDeleteRequest",
+        "type": "object"
+      },
+      "SkillDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Stable skill identity for this source layer.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "source": {
+            "description": "Library source category exposed by the management API.",
+            "enum": [
+              "builtin",
+              "user",
+              "project"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "layer": {
+            "description": "Concrete discovery layer for this skill.",
+            "enum": [
+              "builtin",
+              "user",
+              "project",
+              "workspace"
+            ],
+            "title": "Layer",
+            "type": "string"
+          },
+          "state": {
+            "default": "active",
+            "description": "Whether this entry is active or deleted.",
+            "enum": [
+              "active",
+              "deleted"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "name": {
+            "description": "Normalized skill display name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "description": "Skill summary from metadata.",
+            "title": "Description",
+            "type": "string"
+          },
+          "version": {
+            "description": "Selected immutable version number.",
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "createdAt": {
+            "description": "Creation timestamp of the selected version.",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "documentFingerprint": {
+            "description": "Stable fingerprint of normalized skill content.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Documentfingerprint",
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/$defs/SkillMetadata",
+            "description": "Normalized metadata parsed from SKILL.md frontmatter."
+          },
+          "document": {
+            "description": "Normalized SKILL.md text.",
+            "title": "Document",
+            "type": "string"
+          },
+          "resources": {
+            "default": [],
+            "description": "Normalized resource contents for this version.",
+            "items": {
+              "$ref": "#/$defs/SkillResourceContent"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "readOnly": {
+            "description": "Whether this skill comes from a read-only discovery layer.",
+            "title": "Readonly",
+            "type": "boolean"
+          },
+          "shadowedSources": {
+            "default": [],
+            "description": "Lower-priority source categories hidden by this entry.",
+            "items": {
+              "enum": [
+                "builtin",
+                "user",
+                "project"
+              ],
+              "type": "string"
+            },
+            "title": "Shadowedsources",
+            "type": "array"
+          },
+          "shadowedLayers": {
+            "default": [],
+            "description": "Lower-priority layers hidden by this entry.",
+            "items": {
+              "enum": [
+                "builtin",
+                "user",
+                "project",
+                "workspace"
+              ],
+              "type": "string"
+            },
+            "title": "Shadowedlayers",
+            "type": "array"
+          },
+          "versions": {
+            "default": [],
+            "description": "Available immutable version numbers for this entry.",
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "title": "Versions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "layer",
+          "name",
+          "description",
+          "version",
+          "createdAt",
+          "documentFingerprint",
+          "metadata",
+          "document",
+          "readOnly"
+        ],
+        "title": "SkillDetail",
+        "type": "object"
+      },
+      "SkillDocumentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "Skill document text or encoded archive content.",
+            "title": "Content",
+            "type": "string"
+          },
+          "encoding": {
+            "default": "utf8",
+            "description": "Decode mode for content: raw UTF-8 text or base64 bytes.",
+            "enum": [
+              "utf8",
+              "base64"
+            ],
+            "title": "Encoding",
+            "type": "string"
+          },
+          "format": {
+            "default": "auto",
+            "description": "Input document format; auto detects ZIP archives by magic bytes.",
+            "enum": [
+              "auto",
+              "text",
+              "zip"
+            ],
+            "title": "Format",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "title": "SkillDocumentRequest",
+        "type": "object"
+      },
+      "SkillEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Stable user skill identity.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "description": "Canonical user skill name.",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "state": {
+            "default": "active",
+            "description": "Active or deleted user library entry state.",
+            "enum": [
+              "active",
+              "deleted"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "createdAt": {
+            "description": "Creation timestamp of this skill entry.",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "Last mutation timestamp of this skill entry.",
+            "title": "Updatedat",
+            "type": "string"
+          },
+          "deletedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Deletion timestamp when the entry is no longer active.",
+            "title": "Deletedat"
+          },
+          "versions": {
+            "description": "Append-only immutable version history.",
+            "items": {
+              "$ref": "#/$defs/SkillVersionRecord"
+            },
+            "minItems": 1,
+            "title": "Versions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "createdAt",
+          "updatedAt",
+          "versions"
+        ],
+        "title": "SkillEntry",
+        "type": "object"
+      },
+      "SkillImportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "Skill document text or encoded archive content.",
+            "title": "Content",
+            "type": "string"
+          },
+          "encoding": {
+            "default": "utf8",
+            "description": "Decode mode for content: raw UTF-8 text or base64 bytes.",
+            "enum": [
+              "utf8",
+              "base64"
+            ],
+            "title": "Encoding",
+            "type": "string"
+          },
+          "format": {
+            "default": "auto",
+            "description": "Input document format; auto detects ZIP archives by magic bytes.",
+            "enum": [
+              "auto",
+              "text",
+              "zip"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "operationId": {
+            "description": "Idempotency key for this import or update.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "skillId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Existing user skill ID when explicitly updating a skill.",
+            "title": "Skillid"
+          },
+          "expectedVersion": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Current version required for an explicit update.",
+            "title": "Expectedversion"
+          }
+        },
+        "required": [
+          "content",
+          "operationId"
+        ],
+        "title": "SkillImportRequest",
+        "type": "object"
+      },
+      "SkillIndex": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "const": 1,
+            "default": 1,
+            "description": "Skill library index format version.",
+            "title": "Version",
+            "type": "integer"
+          },
+          "revision": {
+            "default": 1,
+            "description": "Monotonic revision of the skill library index.",
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "entries": {
+            "additionalProperties": {
+              "$ref": "#/$defs/SkillEntry"
+            },
+            "description": "User skill entries, including deleted identities.",
+            "propertyNames": {
+              "format": "uuid"
+            },
+            "title": "Entries",
+            "type": "object"
+          },
+          "operations": {
+            "additionalProperties": {
+              "$ref": "#/$defs/SkillOperationRecord"
+            },
+            "description": "Durable operationId receipts committed with writes.",
+            "title": "Operations",
+            "type": "object"
+          }
+        },
+        "title": "SkillIndex",
+        "type": "object"
+      },
+      "SkillList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "default": [],
+            "description": "Effective skill entries ordered by name then ID.",
+            "items": {
+              "$ref": "#/$defs/SkillSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Opaque cursor for the next page, or null on the final page.",
+            "title": "Nextcursor"
+          }
+        },
+        "title": "SkillList",
+        "type": "object"
+      },
+      "SkillMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Normalized skill display name.",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "description": "Skill summary from SKILL.md frontmatter.",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Description",
+            "type": "string"
+          },
+          "requiredTools": {
+            "default": [],
+            "description": "Declared tool names kept as metadata only.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 128,
+            "title": "Requiredtools",
+            "type": "array"
+          },
+          "extra": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "description": "Additional frontmatter fields preserved on export.",
+            "title": "Extra",
+            "type": "object"
+          }
+        },
+        "required": [
+          "name",
+          "description"
+        ],
+        "title": "SkillMetadata",
+        "type": "object"
+      },
+      "SkillMutationReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "operationId": {
+            "description": "Idempotency key that produced this receipt.",
+            "title": "Operationid",
+            "type": "string"
+          },
+          "action": {
+            "description": "Mutation action recorded by this receipt.",
+            "enum": [
+              "create",
+              "update",
+              "copy",
+              "delete"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "skillId": {
+            "description": "Stable skill identity affected by the mutation.",
+            "format": "uuid",
+            "title": "Skillid",
+            "type": "string"
+          },
+          "version": {
+            "description": "Immutable version produced or deleted by the mutation.",
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "state": {
+            "description": "State of the skill entry after the mutation.",
+            "enum": [
+              "active",
+              "deleted"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "item": {
+            "$ref": "#/$defs/SkillSummary",
+            "description": "Summary of the skill entry after the mutation."
+          }
+        },
+        "required": [
+          "operationId",
+          "action",
+          "skillId",
+          "version",
+          "state",
+          "item"
+        ],
+        "title": "SkillMutationReceipt",
+        "type": "object"
+      },
+      "SkillOperationRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "operationId": {
+            "description": "Client-supplied mutation idempotency key.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "action": {
+            "description": "Mutation kind associated with this receipt.",
+            "enum": [
+              "create",
+              "update",
+              "copy",
+              "delete"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "requestFingerprint": {
+            "description": "Canonical fingerprint of the original mutation request.",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Requestfingerprint",
+            "type": "string"
+          },
+          "response": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "description": "Original successful response replayed for an identical request.",
+            "title": "Response",
+            "type": "object"
+          },
+          "createdAt": {
+            "description": "Commit timestamp of the stored receipt.",
+            "title": "Createdat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "action",
+          "requestFingerprint",
+          "response",
+          "createdAt"
+        ],
+        "title": "SkillOperationRecord",
+        "type": "object"
+      },
+      "SkillPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "Skill document text or encoded archive content.",
+            "title": "Content",
+            "type": "string"
+          },
+          "encoding": {
+            "default": "utf8",
+            "description": "Decode mode for content: raw UTF-8 text or base64 bytes.",
+            "enum": [
+              "utf8",
+              "base64"
+            ],
+            "title": "Encoding",
+            "type": "string"
+          },
+          "format": {
+            "default": "auto",
+            "description": "Input document format; auto detects ZIP archives by magic bytes.",
+            "enum": [
+              "auto",
+              "text",
+              "zip"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "projectId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional project ID for project skill layer matches.",
+            "title": "Projectid"
+          },
+          "skillId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional existing skill ID being considered as an update target.",
+            "title": "Skillid"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "title": "SkillPreviewRequest",
+        "type": "object"
+      },
+      "SkillPreviewResult": {
+        "additionalProperties": false,
+        "properties": {
+          "metadata": {
+            "$ref": "#/$defs/SkillMetadata",
+            "description": "Normalized metadata parsed from the uploaded document."
+          },
+          "document": {
+            "description": "Normalized SKILL.md text.",
+            "title": "Document",
+            "type": "string"
+          },
+          "documentFingerprint": {
+            "description": "Stable fingerprint of normalized skill content.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Documentfingerprint",
+            "type": "string"
+          },
+          "resources": {
+            "default": [],
+            "description": "Normalized resource manifest.",
+            "items": {
+              "$ref": "#/$defs/SkillResource"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "matches": {
+            "default": [],
+            "description": "Same-name skills across discovery layers, including shadowed entries.",
+            "items": {
+              "$ref": "#/$defs/SkillSummary"
+            },
+            "title": "Matches",
+            "type": "array"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SkillSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Existing user skill named by the preview request, if present."
+          }
+        },
+        "required": [
+          "metadata",
+          "document",
+          "documentFingerprint"
+        ],
+        "title": "SkillPreviewResult",
+        "type": "object"
+      },
+      "SkillResource": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "POSIX path relative to the skill root.",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "digest": {
+            "description": "SHA-256 hex digest of the stored resource bytes.",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "size": {
+            "description": "Resource size in bytes.",
+            "minimum": 0,
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "digest",
+          "size"
+        ],
+        "title": "SkillResource",
+        "type": "object"
+      },
+      "SkillResourceContent": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "POSIX path relative to the skill root.",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "digest": {
+            "description": "SHA-256 hex digest of the stored resource bytes.",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "size": {
+            "description": "Resource size in bytes.",
+            "minimum": 0,
+            "title": "Size",
+            "type": "integer"
+          },
+          "content": {
+            "description": "Resource text content.",
+            "title": "Content",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "digest",
+          "size",
+          "content"
+        ],
+        "title": "SkillResourceContent",
+        "type": "object"
+      },
+      "SkillSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Stable skill identity for this source layer.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "source": {
+            "description": "Library source category exposed by the management API.",
+            "enum": [
+              "builtin",
+              "user",
+              "project"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "layer": {
+            "description": "Concrete discovery layer, distinguishing project and workspace overlays.",
+            "enum": [
+              "builtin",
+              "user",
+              "project",
+              "workspace"
+            ],
+            "title": "Layer",
+            "type": "string"
+          },
+          "state": {
+            "default": "active",
+            "description": "Whether this entry is active or deleted.",
+            "enum": [
+              "active",
+              "deleted"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "name": {
+            "description": "Normalized skill display name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "description": "Skill summary from metadata.",
+            "title": "Description",
+            "type": "string"
+          },
+          "version": {
+            "description": "Current or selected immutable version number.",
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "documentFingerprint": {
+            "description": "Stable fingerprint of normalized skill content.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Documentfingerprint",
+            "type": "string"
+          },
+          "readOnly": {
+            "description": "Whether this skill comes from a read-only discovery layer.",
+            "title": "Readonly",
+            "type": "boolean"
+          },
+          "effective": {
+            "default": true,
+            "description": "Whether this entry is the effective winner after source precedence.",
+            "title": "Effective",
+            "type": "boolean"
+          },
+          "shadowedSources": {
+            "default": [],
+            "description": "Lower-priority source categories hidden by this entry.",
+            "items": {
+              "enum": [
+                "builtin",
+                "user",
+                "project"
+              ],
+              "type": "string"
+            },
+            "title": "Shadowedsources",
+            "type": "array"
+          },
+          "shadowedLayers": {
+            "default": [],
+            "description": "Lower-priority layers hidden by this entry.",
+            "items": {
+              "enum": [
+                "builtin",
+                "user",
+                "project",
+                "workspace"
+              ],
+              "type": "string"
+            },
+            "title": "Shadowedlayers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "layer",
+          "name",
+          "description",
+          "version",
+          "documentFingerprint",
+          "readOnly"
+        ],
+        "title": "SkillSummary",
+        "type": "object"
+      },
+      "SkillVersionRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "Immutable version number of this skill entry.",
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "createdAt": {
+            "description": "Creation timestamp of this immutable version.",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "documentFingerprint": {
+            "description": "Stable fingerprint of normalized SKILL.md and resources.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Documentfingerprint",
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/$defs/SkillMetadata",
+            "description": "Normalized metadata parsed from SKILL.md frontmatter."
+          },
+          "document": {
+            "description": "SHA-256 blob identity of normalized SKILL.md bytes.",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Document",
+            "type": "string"
+          },
+          "resources": {
+            "default": [],
+            "description": "Immutable resource manifest stored for this version.",
+            "items": {
+              "$ref": "#/$defs/SkillResource"
+            },
+            "title": "Resources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "version",
+          "createdAt",
+          "documentFingerprint",
+          "metadata",
+          "document"
+        ],
+        "title": "SkillVersionRecord",
+        "type": "object"
+      },
       "SpecCreateCommand": {
         "additionalProperties": false,
         "description": "Create a generation configuration without submitting a job.",
@@ -42558,6 +43504,989 @@
           "itemIds"
         ],
         "title": "SelectionPipelineScope",
+        "type": "object"
+      },
+      "SkillCopyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "operationId": {
+            "description": "Idempotency key for this copy operation.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "name": {
+            "description": "New user skill name for the copied entry.",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "name"
+        ],
+        "title": "SkillCopyRequest",
+        "type": "object"
+      },
+      "SkillDeleteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "operationId": {
+            "description": "Idempotency key for this delete operation.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "description": "Current version required for deletion.",
+            "minimum": 1,
+            "title": "Expectedversion",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operationId",
+          "expectedVersion"
+        ],
+        "title": "SkillDeleteRequest",
+        "type": "object"
+      },
+      "SkillDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Stable skill identity for this source layer.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "source": {
+            "description": "Library source category exposed by the management API.",
+            "enum": [
+              "builtin",
+              "user",
+              "project"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "layer": {
+            "description": "Concrete discovery layer for this skill.",
+            "enum": [
+              "builtin",
+              "user",
+              "project",
+              "workspace"
+            ],
+            "title": "Layer",
+            "type": "string"
+          },
+          "state": {
+            "default": "active",
+            "description": "Whether this entry is active or deleted.",
+            "enum": [
+              "active",
+              "deleted"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "name": {
+            "description": "Normalized skill display name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "description": "Skill summary from metadata.",
+            "title": "Description",
+            "type": "string"
+          },
+          "version": {
+            "description": "Selected immutable version number.",
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "createdAt": {
+            "description": "Creation timestamp of the selected version.",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "documentFingerprint": {
+            "description": "Stable fingerprint of normalized skill content.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Documentfingerprint",
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/$defs/SkillMetadata",
+            "description": "Normalized metadata parsed from SKILL.md frontmatter."
+          },
+          "document": {
+            "description": "Normalized SKILL.md text.",
+            "title": "Document",
+            "type": "string"
+          },
+          "resources": {
+            "default": [],
+            "description": "Normalized resource contents for this version.",
+            "items": {
+              "$ref": "#/$defs/SkillResourceContent"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "readOnly": {
+            "description": "Whether this skill comes from a read-only discovery layer.",
+            "title": "Readonly",
+            "type": "boolean"
+          },
+          "shadowedSources": {
+            "default": [],
+            "description": "Lower-priority source categories hidden by this entry.",
+            "items": {
+              "enum": [
+                "builtin",
+                "user",
+                "project"
+              ],
+              "type": "string"
+            },
+            "title": "Shadowedsources",
+            "type": "array"
+          },
+          "shadowedLayers": {
+            "default": [],
+            "description": "Lower-priority layers hidden by this entry.",
+            "items": {
+              "enum": [
+                "builtin",
+                "user",
+                "project",
+                "workspace"
+              ],
+              "type": "string"
+            },
+            "title": "Shadowedlayers",
+            "type": "array"
+          },
+          "versions": {
+            "default": [],
+            "description": "Available immutable version numbers for this entry.",
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "title": "Versions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "layer",
+          "state",
+          "name",
+          "description",
+          "version",
+          "createdAt",
+          "documentFingerprint",
+          "metadata",
+          "document",
+          "resources",
+          "readOnly",
+          "shadowedSources",
+          "shadowedLayers",
+          "versions"
+        ],
+        "title": "SkillDetail",
+        "type": "object"
+      },
+      "SkillDocumentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "Skill document text or encoded archive content.",
+            "title": "Content",
+            "type": "string"
+          },
+          "encoding": {
+            "default": "utf8",
+            "description": "Decode mode for content: raw UTF-8 text or base64 bytes.",
+            "enum": [
+              "utf8",
+              "base64"
+            ],
+            "title": "Encoding",
+            "type": "string"
+          },
+          "format": {
+            "default": "auto",
+            "description": "Input document format; auto detects ZIP archives by magic bytes.",
+            "enum": [
+              "auto",
+              "text",
+              "zip"
+            ],
+            "title": "Format",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "encoding",
+          "format"
+        ],
+        "title": "SkillDocumentRequest",
+        "type": "object"
+      },
+      "SkillEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Stable user skill identity.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "description": "Canonical user skill name.",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "state": {
+            "default": "active",
+            "description": "Active or deleted user library entry state.",
+            "enum": [
+              "active",
+              "deleted"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "createdAt": {
+            "description": "Creation timestamp of this skill entry.",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "Last mutation timestamp of this skill entry.",
+            "title": "Updatedat",
+            "type": "string"
+          },
+          "deletedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Deletion timestamp when the entry is no longer active.",
+            "title": "Deletedat"
+          },
+          "versions": {
+            "description": "Append-only immutable version history.",
+            "items": {
+              "$ref": "#/$defs/SkillVersionRecord"
+            },
+            "minItems": 1,
+            "title": "Versions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "state",
+          "createdAt",
+          "updatedAt",
+          "deletedAt",
+          "versions"
+        ],
+        "title": "SkillEntry",
+        "type": "object"
+      },
+      "SkillImportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "Skill document text or encoded archive content.",
+            "title": "Content",
+            "type": "string"
+          },
+          "encoding": {
+            "default": "utf8",
+            "description": "Decode mode for content: raw UTF-8 text or base64 bytes.",
+            "enum": [
+              "utf8",
+              "base64"
+            ],
+            "title": "Encoding",
+            "type": "string"
+          },
+          "format": {
+            "default": "auto",
+            "description": "Input document format; auto detects ZIP archives by magic bytes.",
+            "enum": [
+              "auto",
+              "text",
+              "zip"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "operationId": {
+            "description": "Idempotency key for this import or update.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "skillId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Existing user skill ID when explicitly updating a skill.",
+            "title": "Skillid"
+          },
+          "expectedVersion": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Current version required for an explicit update.",
+            "title": "Expectedversion"
+          }
+        },
+        "required": [
+          "content",
+          "encoding",
+          "format",
+          "operationId",
+          "skillId",
+          "expectedVersion"
+        ],
+        "title": "SkillImportRequest",
+        "type": "object"
+      },
+      "SkillIndex": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "const": 1,
+            "default": 1,
+            "description": "Skill library index format version.",
+            "title": "Version",
+            "type": "integer"
+          },
+          "revision": {
+            "default": 1,
+            "description": "Monotonic revision of the skill library index.",
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "entries": {
+            "additionalProperties": {
+              "$ref": "#/$defs/SkillEntry"
+            },
+            "description": "User skill entries, including deleted identities.",
+            "propertyNames": {
+              "format": "uuid"
+            },
+            "title": "Entries",
+            "type": "object"
+          },
+          "operations": {
+            "additionalProperties": {
+              "$ref": "#/$defs/SkillOperationRecord"
+            },
+            "description": "Durable operationId receipts committed with writes.",
+            "title": "Operations",
+            "type": "object"
+          }
+        },
+        "required": [
+          "version",
+          "revision",
+          "entries",
+          "operations"
+        ],
+        "title": "SkillIndex",
+        "type": "object"
+      },
+      "SkillList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "default": [],
+            "description": "Effective skill entries ordered by name then ID.",
+            "items": {
+              "$ref": "#/$defs/SkillSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Opaque cursor for the next page, or null on the final page.",
+            "title": "Nextcursor"
+          }
+        },
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "title": "SkillList",
+        "type": "object"
+      },
+      "SkillMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Normalized skill display name.",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "description": "Skill summary from SKILL.md frontmatter.",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Description",
+            "type": "string"
+          },
+          "requiredTools": {
+            "default": [],
+            "description": "Declared tool names kept as metadata only.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 128,
+            "title": "Requiredtools",
+            "type": "array"
+          },
+          "extra": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "description": "Additional frontmatter fields preserved on export.",
+            "title": "Extra",
+            "type": "object"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "requiredTools",
+          "extra"
+        ],
+        "title": "SkillMetadata",
+        "type": "object"
+      },
+      "SkillMutationReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "operationId": {
+            "description": "Idempotency key that produced this receipt.",
+            "title": "Operationid",
+            "type": "string"
+          },
+          "action": {
+            "description": "Mutation action recorded by this receipt.",
+            "enum": [
+              "create",
+              "update",
+              "copy",
+              "delete"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "skillId": {
+            "description": "Stable skill identity affected by the mutation.",
+            "format": "uuid",
+            "title": "Skillid",
+            "type": "string"
+          },
+          "version": {
+            "description": "Immutable version produced or deleted by the mutation.",
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "state": {
+            "description": "State of the skill entry after the mutation.",
+            "enum": [
+              "active",
+              "deleted"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "item": {
+            "$ref": "#/$defs/SkillSummary",
+            "description": "Summary of the skill entry after the mutation."
+          }
+        },
+        "required": [
+          "operationId",
+          "action",
+          "skillId",
+          "version",
+          "state",
+          "item"
+        ],
+        "title": "SkillMutationReceipt",
+        "type": "object"
+      },
+      "SkillOperationRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "operationId": {
+            "description": "Client-supplied mutation idempotency key.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "action": {
+            "description": "Mutation kind associated with this receipt.",
+            "enum": [
+              "create",
+              "update",
+              "copy",
+              "delete"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "requestFingerprint": {
+            "description": "Canonical fingerprint of the original mutation request.",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Requestfingerprint",
+            "type": "string"
+          },
+          "response": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "description": "Original successful response replayed for an identical request.",
+            "title": "Response",
+            "type": "object"
+          },
+          "createdAt": {
+            "description": "Commit timestamp of the stored receipt.",
+            "title": "Createdat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "action",
+          "requestFingerprint",
+          "response",
+          "createdAt"
+        ],
+        "title": "SkillOperationRecord",
+        "type": "object"
+      },
+      "SkillPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "Skill document text or encoded archive content.",
+            "title": "Content",
+            "type": "string"
+          },
+          "encoding": {
+            "default": "utf8",
+            "description": "Decode mode for content: raw UTF-8 text or base64 bytes.",
+            "enum": [
+              "utf8",
+              "base64"
+            ],
+            "title": "Encoding",
+            "type": "string"
+          },
+          "format": {
+            "default": "auto",
+            "description": "Input document format; auto detects ZIP archives by magic bytes.",
+            "enum": [
+              "auto",
+              "text",
+              "zip"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "projectId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional project ID for project skill layer matches.",
+            "title": "Projectid"
+          },
+          "skillId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional existing skill ID being considered as an update target.",
+            "title": "Skillid"
+          }
+        },
+        "required": [
+          "content",
+          "encoding",
+          "format",
+          "projectId",
+          "skillId"
+        ],
+        "title": "SkillPreviewRequest",
+        "type": "object"
+      },
+      "SkillPreviewResult": {
+        "additionalProperties": false,
+        "properties": {
+          "metadata": {
+            "$ref": "#/$defs/SkillMetadata",
+            "description": "Normalized metadata parsed from the uploaded document."
+          },
+          "document": {
+            "description": "Normalized SKILL.md text.",
+            "title": "Document",
+            "type": "string"
+          },
+          "documentFingerprint": {
+            "description": "Stable fingerprint of normalized skill content.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Documentfingerprint",
+            "type": "string"
+          },
+          "resources": {
+            "default": [],
+            "description": "Normalized resource manifest.",
+            "items": {
+              "$ref": "#/$defs/SkillResource"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "matches": {
+            "default": [],
+            "description": "Same-name skills across discovery layers, including shadowed entries.",
+            "items": {
+              "$ref": "#/$defs/SkillSummary"
+            },
+            "title": "Matches",
+            "type": "array"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SkillSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Existing user skill named by the preview request, if present."
+          }
+        },
+        "required": [
+          "metadata",
+          "document",
+          "documentFingerprint",
+          "resources",
+          "matches",
+          "target"
+        ],
+        "title": "SkillPreviewResult",
+        "type": "object"
+      },
+      "SkillResource": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "POSIX path relative to the skill root.",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "digest": {
+            "description": "SHA-256 hex digest of the stored resource bytes.",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "size": {
+            "description": "Resource size in bytes.",
+            "minimum": 0,
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "digest",
+          "size"
+        ],
+        "title": "SkillResource",
+        "type": "object"
+      },
+      "SkillResourceContent": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "POSIX path relative to the skill root.",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "digest": {
+            "description": "SHA-256 hex digest of the stored resource bytes.",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "size": {
+            "description": "Resource size in bytes.",
+            "minimum": 0,
+            "title": "Size",
+            "type": "integer"
+          },
+          "content": {
+            "description": "Resource text content.",
+            "title": "Content",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "digest",
+          "size",
+          "content"
+        ],
+        "title": "SkillResourceContent",
+        "type": "object"
+      },
+      "SkillSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Stable skill identity for this source layer.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "source": {
+            "description": "Library source category exposed by the management API.",
+            "enum": [
+              "builtin",
+              "user",
+              "project"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "layer": {
+            "description": "Concrete discovery layer, distinguishing project and workspace overlays.",
+            "enum": [
+              "builtin",
+              "user",
+              "project",
+              "workspace"
+            ],
+            "title": "Layer",
+            "type": "string"
+          },
+          "state": {
+            "default": "active",
+            "description": "Whether this entry is active or deleted.",
+            "enum": [
+              "active",
+              "deleted"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "name": {
+            "description": "Normalized skill display name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "description": "Skill summary from metadata.",
+            "title": "Description",
+            "type": "string"
+          },
+          "version": {
+            "description": "Current or selected immutable version number.",
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "documentFingerprint": {
+            "description": "Stable fingerprint of normalized skill content.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Documentfingerprint",
+            "type": "string"
+          },
+          "readOnly": {
+            "description": "Whether this skill comes from a read-only discovery layer.",
+            "title": "Readonly",
+            "type": "boolean"
+          },
+          "effective": {
+            "default": true,
+            "description": "Whether this entry is the effective winner after source precedence.",
+            "title": "Effective",
+            "type": "boolean"
+          },
+          "shadowedSources": {
+            "default": [],
+            "description": "Lower-priority source categories hidden by this entry.",
+            "items": {
+              "enum": [
+                "builtin",
+                "user",
+                "project"
+              ],
+              "type": "string"
+            },
+            "title": "Shadowedsources",
+            "type": "array"
+          },
+          "shadowedLayers": {
+            "default": [],
+            "description": "Lower-priority layers hidden by this entry.",
+            "items": {
+              "enum": [
+                "builtin",
+                "user",
+                "project",
+                "workspace"
+              ],
+              "type": "string"
+            },
+            "title": "Shadowedlayers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "layer",
+          "state",
+          "name",
+          "description",
+          "version",
+          "documentFingerprint",
+          "readOnly",
+          "effective",
+          "shadowedSources",
+          "shadowedLayers"
+        ],
+        "title": "SkillSummary",
+        "type": "object"
+      },
+      "SkillVersionRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "Immutable version number of this skill entry.",
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "createdAt": {
+            "description": "Creation timestamp of this immutable version.",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "documentFingerprint": {
+            "description": "Stable fingerprint of normalized SKILL.md and resources.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Documentfingerprint",
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/$defs/SkillMetadata",
+            "description": "Normalized metadata parsed from SKILL.md frontmatter."
+          },
+          "document": {
+            "description": "SHA-256 blob identity of normalized SKILL.md bytes.",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Document",
+            "type": "string"
+          },
+          "resources": {
+            "default": [],
+            "description": "Immutable resource manifest stored for this version.",
+            "items": {
+              "$ref": "#/$defs/SkillResource"
+            },
+            "title": "Resources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "version",
+          "createdAt",
+          "documentFingerprint",
+          "metadata",
+          "document",
+          "resources"
+        ],
+        "title": "SkillVersionRecord",
         "type": "object"
       },
       "SpecCreateCommand": {

@@ -12,7 +12,8 @@ function target(snapshot: UpdateSnapshot | undefined, kind: string, version?: st
   if (kind !== "download" || snapshot.installation !== "desktop" || snapshot.upgradeMethod !== "download" ||
       snapshot.status !== "available" || version !== snapshot.compatible) return;
   const suffix = snapshot.platform === "macOS arm64" ? "mac-arm64-adhoc.dmg"
-    : snapshot.platform === "Windows x64" ? "win-x64-unsigned.exe" : null;
+    : snapshot.platform === "Windows x64" ? "win-x64-unsigned.exe"
+    : snapshot.platform === "Windows arm64" ? "win-arm64-unsigned.exe" : null;
   if (suffix && snapshot.downloadUrl === `${releases}/download/v${version}/OpenDirector-v${version}-${suffix}`) {
     return snapshot.downloadUrl;
   }

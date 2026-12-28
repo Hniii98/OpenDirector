@@ -1,6 +1,7 @@
 """Read the main body of a verified Word document without extracting attachments."""
 import json
 import re
+from typing import NamedTuple
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 import zlib
@@ -59,13 +60,10 @@ def _heading_level(paragraph):
 
 
 def _paragraphs(parent, positions=None):
-    parts = []
     extra_lines = 0
     for number, paragraph in enumerate(parent.findall(W + 'p'), 1):
-        if number > 1:
-            parts.append('\n')
+        parts = []
         first_line = number + extra_lines
-        start = len(parts)
         for item in _paragraph_items(paragraph):
             if item.tag == W + 'drawing' and positions is not None and _is_picture(item):
                 positions.setdefault('imageAnchors', []).append(
@@ -74,20 +72,29 @@ def _paragraphs(parent, positions=None):
                 part = (item.text or '') if item.tag == W + 't' else BREAKS[item.tag]
                 parts.append(part)
                 extra_lines += part.count('\n')
-        if positions is not None and (level := _heading_level(paragraph)) and any(p.strip() for p in parts[start:]):
+        if positions is not None and (level := _heading_level(paragraph)) and any(p.strip() for p in parts):
             positions.setdefault('headings', []).append({'level': level, 'paragraph': number, 'textLine': first_line})
-    return ''.join(parts)
+        yield ''.join(parts)
 
 
 def _table_rows(table):
     unsupported = {W + name for name in ('gridSpan', 'vMerge', 'hMerge', 'gridBefore', 'gridAfter', 'sdt', 'customXml')}
     if table.find('.//' + W + 'tbl') is not None or any(node.tag in unsupported for node in table.iter()):
         return None
-    rows = [[_paragraphs(cell) for cell in row.findall(W + 'tc')] for row in table.findall(W + 'tr')]
+    rows = [['\n'.join(_paragraphs(cell)) for cell in row.findall(W + 'tc')] for row in table.findall(W + 'tr')]
     return rows if rows and all(rows) else None
 
 
+class DocxProjection(NamedTuple):
+    content: dict
+    paragraphs: tuple[str, ...]
+
+
 def read_docx(stream, size):
+    return read_docx_projection(stream, size).content
+
+
+def read_docx_projection(stream, size) -> DocxProjection:
     if size > DOCX_MAX_BYTES:
         raise ProjectError(contract_text('docx_size_limit'), 413, code='docx_size_limit')
     try:
@@ -108,14 +115,15 @@ def read_docx(stream, size):
         raise ProjectError(contract_text('docx_invalid'), 422, code='docx_invalid') from error
 
     positions = {}
-    text = _paragraphs(body, positions)
+    paragraphs = tuple(_paragraphs(body, positions))
+    text = '\n'.join(paragraphs)
     tables = []
-    paragraphs = 0
+    count = 0
     for block in body:
         if block.tag == W + 'p':
-            paragraphs += 1
+            count += 1
         elif block.tag == W + 'tbl':
-            tables.append({'afterParagraph': paragraphs, 'rows': _table_rows(block)})
+            tables.append({'afterParagraph': count, 'rows': _table_rows(block)})
     if not text.strip() and not any(cell.strip() for table in tables for row in table['rows'] or [] for cell in row):
         raise ProjectError(contract_text('docx_empty'), 422, code='docx_empty')
     result = {'text': text, 'skippedTables': sum(table['rows'] is None for table in tables)}
@@ -125,4 +133,4 @@ def read_docx(stream, size):
     output = json.dumps(result, ensure_ascii=False) if tables or positions else text
     if len(output.encode('utf-8')) > 65536:
         raise ProjectError(contract_text('docx_text_limit'), 413, code='docx_text_limit')
-    return result
+    return DocxProjection(result, paragraphs)

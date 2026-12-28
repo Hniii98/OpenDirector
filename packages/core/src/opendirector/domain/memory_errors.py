@@ -18,6 +18,18 @@ OBSERVATION_MESSAGES = {
         '观察必须引用当前工程中精确匹配的素材版本（AssetRef 已过期、不存在或类型不符）。',
         'An observation must reference the exact asset revision in this project. The AssetRef is stale, missing, or has the wrong kind.',
     ),
+    'observation_unknown': (
+        '没有找到当前会话中对应的媒体观察记录。',
+        'The media observation was not found in the current conversation.',
+    ),
+    'observation_stale': (
+        '媒体观察引用的素材版本或模型配置已过期，无法确认。',
+        'The media observation references a stale asset revision or model configuration and cannot be confirmed.',
+    ),
+    'observation_suppressed': (
+        '该媒体观察已被用户删除或抑制，无法恢复。',
+        'This media observation was deleted or suppressed by the user and cannot be restored.',
+    ),
 }
 
 

@@ -42,7 +42,7 @@ export const models = {
 
   "models.localH3.title": "Local H3 runtime",
   "models.localH3.hint": "Run MiniMax H3 on this machine: ComfyUI engine with ModelScope weights, offline after install.",
-  "models.localH3.gpu": "Requires Windows x64 and an NVIDIA GPU; 8 GB of VRAM runs the lite tier",
+  "models.localH3.gpu": "Requires Windows (x64 or ARM64) and an NVIDIA GPU; 8 GB of VRAM runs the lite tier",
   "models.localH3.size": "About {size} of weights",
   "models.localH3.license": "I understand and accept the ComfyUI (GPL-3.0) and MiniMax H3 community licenses",
   "models.localH3.blockerInstalling": "Installation is in progress. Download is available again when it finishes.",
@@ -382,7 +382,8 @@ export const models = {
   "models.service.museSummary": "Muse Video 2.0 · Text, references, editing and extension",
   "models.service.museReferences": "A prompt is required (up to 32,000 characters). Output is 720p for 4–30 seconds. Use up to 20 images, 5 videos and 5 audio clips as references. Edits and extensions require a source video. Edits accept additional images only. Extensions accept all reference types.",
   "models.service.higgsfieldNote": "Enter KEY_ID:KEY_SECRET from Higgsfield Open.",
-  "models.service.klingOfficialPreviewReferences": "Use text or a first frame with an optional last frame. Finalize 480p drafts within 14 days for a separate charge.",
+  "models.service.klingOfficialPreviewSummary": "Kling 4.5 Preview · Text, frames or 1–9 reference images",
+  "models.service.klingOfficialPreviewReferences": "In reference mode, use @ to describe each image’s role. Leave the frame slots empty. Finalize 480p drafts within 14 days for a separate charge.",
   "models.service.klingPreviewSummary": "Kling 4.5 Preview · Text or first/last frames",
   "models.service.klingPreviewReferences": "480p drafts and 1080p finals are billed separately. The first frame sets the aspect ratio. The last frame and image prompt are optional. No audio switch.",
   "models.service.higgsfieldSummary": "Text-to-video / first-last frames / image, video and audio references",

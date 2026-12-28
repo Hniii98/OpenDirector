@@ -1,6 +1,7 @@
 /** Remote creation changes only the viewport; no paid generation. */
 import assert from "node:assert/strict";
 import { launchBrowser } from "../engine.mjs";
+import { sendWorkspaceCommand } from "../support/workspaceCommand.mjs";
 const base = process.env.CREATION_WEB_URL ?? "http://127.0.0.1:5179";
 const api = process.env.CREATION_API_URL ?? "http://127.0.0.1:8019";
 const headers = { "X-OpenDirector-Request": "1", "Content-Type": "application/json" };
@@ -96,20 +97,16 @@ try {
   // Restoring an existing identity must not be mistaken for remote creation,
   // including when it arrives through the event stream rather than UI undo.
   const read = () => call(`/api/creation/projects/${projectId}`);
-  const send = async (type, payload, itemId) => {
-    const expectedVersions = [];
-    if (itemId) {
-      const item = (await read()).canvasItems.find((item) => item.id === itemId);
-      assert.ok(item, `${type} requires existing canvas item ${itemId}`);
-      expectedVersions.push({ objectType: 'canvas_item', id: item.id, revision: item.revision });
-    }
-    const receipt = await call(`/api/creation/projects/${projectId}/commands`, {
-      commandId: crypto.randomUUID(), projectId, type, payload,
-      expectedVersions,
-    });
-    assert.equal(receipt.status, 'applied', `${type} receipt issues: ${JSON.stringify(receipt.issues)}`);
-    return receipt;
+  const waitForWorkspaceSaveIdle = async () => {
+    const saved = page.locator('.cw-save-status .saved');
+    await saved.waitFor({ state: 'attached' });
+    await page.evaluate(() => new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await saved.waitFor({ state: 'attached' });
   };
+  const send = (type, payload, itemId) => sendWorkspaceCommand({
+    projectId, type, payload, itemId, call, readProject: read, waitSaveIdle: waitForWorkspaceSaveIdle,
+  });
   const shown = (id) => page.locator(`.react-flow__node[data-id="${id}"]`);
   const selection = () => page.locator('.react-flow__node.selected').evaluateAll((nodes) => nodes.map((node) => node.dataset.id).sort());
   const assertViewRetained = async (before, selected, message) => {

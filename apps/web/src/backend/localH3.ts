@@ -1,5 +1,6 @@
 /** Local MiniMax H3 runtime (managed ComfyUI + ModelScope weights). */
 import { json, request } from "./api.ts";
+import { localRecipePath, type InstallationSpace, type LocalDeployment } from "./localModels.ts";
 
 export interface LocalH3InstallProgress {
   step?: string;
@@ -40,41 +41,6 @@ export interface LocalH3Check {
   required: string;
 }
 
-export interface LocalH3SpaceVolume {
-  volume: string;
-  freeBytes: number;
-  newDownloadBytes: number;
-  longTermBytes: number;
-  installPeakBytes: number;
-  cachedBytes: number;
-  deficitBytes: number;
-}
-
-export interface LocalH3SpaceRuntime {
-  ready: boolean;
-  state: "ready" | "partial" | "missing";
-  cachedBytes: number;
-  remainingDownloadBytes: number;
-  reserveBytes: number;
-  longTermBytes: number;
-}
-
-export interface LocalH3SpacePlan {
-  capabilities: string[];
-  installedCapabilities: string[];
-  verifiedArtifacts: string[];
-  runtime: LocalH3SpaceRuntime;
-  volumes: LocalH3SpaceVolume[];
-  totals: {
-    newDownloadBytes: number;
-    longTermBytes: number;
-    installPeakBytes: number;
-    cachedBytes: number;
-    deficitBytes: number;
-  };
-  ok: boolean;
-}
-
 export interface LocalH3Hardware {
   gpuProbe: "available" | "unknown" | "empty";
   ok: boolean;
@@ -94,7 +60,7 @@ export interface LocalH3Hardware {
     diskBytes: number;
   };
   checks: LocalH3Check[];
-  space: LocalH3SpacePlan;
+  space: InstallationSpace;
 }
 
 export interface LocalH3Artifact {
@@ -129,40 +95,44 @@ export interface LocalH3Status {
   };
 }
 
-export function localH3Catalog() {
-  return request<LocalH3Catalog>("/local-h3/catalog");
+export interface LocalH3Setup {
+  catalog: LocalH3Catalog;
+  status: LocalH3Status;
 }
 
-export function localH3Hardware(capabilities: string[]) {
+export function localH3Setup(recipeId: string) {
+  return request<LocalH3Setup>(`${localRecipePath(recipeId)}/setup`, { cache: "no-store" });
+}
+
+export function localH3Hardware(recipeId: string, capabilities: string[]) {
   return request<LocalH3Hardware>(
-    `/local-h3/hardware?capabilities=${encodeURIComponent(capabilities.join(","))}`,
+    `${localRecipePath(recipeId)}/hardware?capabilities=${encodeURIComponent(capabilities.join(","))}`,
+    { cache: "no-store" },
   );
 }
 
-export function localH3Status(capabilities: string[] = []) {
-  const query = capabilities.length ? `?capabilities=${capabilities.join(",")}` : "";
-  return request<LocalH3Status>(`/local-h3/status${query}`);
-}
-
-export function installLocalH3(acceptLicense: boolean, capabilities: string[]) {
-  return request<{ started: boolean }>(
-    "/local-h3/install",
-    json("POST", { acceptLicense, capabilities }),
+export function installLocalH3(recipeId: string, acceptLicense: boolean, capabilities: string[]) {
+  return request<{ deployment: LocalDeployment | null }>(
+    `${localRecipePath(recipeId)}/actions`,
+    json("POST", { action: "deploy", acceptLicense, capabilities }),
   );
 }
 
-export function uninstallLocalH3(params: {
+export function uninstallLocalH3(recipeId: string, params: {
   capabilities?: string[];
   models?: boolean;
   framework?: boolean;
 }) {
-  return request<LocalH3Status>("/local-h3/uninstall", json("POST", params));
+  return request<{ deployment: LocalDeployment | null }>(
+    `${localRecipePath(recipeId)}/actions`,
+    json("POST", { action: "remove", deploymentId: recipeId, ...params }),
+  );
 }
 
-export function setLocalH3Root(path: string, move = true) {
-  return request<LocalH3Status>("/local-h3/root", json("PUT", { path, move }));
+export function setLocalH3Root(recipeId: string, path: string, move = true) {
+  return request<LocalH3Status>(`${localRecipePath(recipeId)}/root`, json("PUT", { path, move }));
 }
 
-export function pickLocalH3Folder() {
-  return request<{ path: string | null }>("/local-h3/pick-folder", json("POST", {}));
+export function pickLocalH3Folder(recipeId: string) {
+  return request<{ path: string | null }>(`${localRecipePath(recipeId)}/pick-folder`, json("POST", {}));
 }

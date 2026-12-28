@@ -1470,16 +1470,19 @@ test("Model Resolution — config", () => {
   }
 });
 
-test("Kling preview keeps text ratios in its only video mode", () => {
+test("Kling Preview keeps the selected ratio in text and reference modes", () => {
   const model = config("video", "kling-4.5-preview", {
     protocol: "kling_video", connectionType: "api", authMode: "bearer",
-    inputRules: { profile: "kling-official", allowedKinds: ["text", "image"], maxImages: 2,
-      maxVideos: 0, maxAudios: 0, videoModes: ["first_frame"], aspectRatios: ["16:9", "3:4"] },
+    inputRules: { profile: "kling-official", allowedKinds: ["text", "image"], maxImages: 9,
+      maxVideos: 0, maxAudios: 0, videoModes: ["first_frame", "reference"], aspectRatios: ["16:9", "3:4"] },
   });
   const settings = serviceGenerationSettings({ ...generationDefaults("video"), modelConfigId: model.id,
     videoMode: "first-last", aspectRatio: "3:4" }, model);
   assert.deepEqual(backendAspectRatios(settings, model), ["auto", "16:9", "3:4"]);
   assert.equal(settings.aspectRatio, "3:4");
+  const reference = serviceGenerationSettings({ ...settings, videoMode: "reference" }, model);
+  assert.equal(reference.videoMode, "reference");
+  assert.equal(reference.aspectRatio, "3:4");
 });
 
 // Model Storage

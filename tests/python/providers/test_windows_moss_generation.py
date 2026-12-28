@@ -23,9 +23,9 @@ from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.integrations.chat_completions import chat_payload
 from opendirector.integrations.generation_errors import provider_failure
 from opendirector.integrations.model_adapters import OpenAISpeech, ZhipuSpeech, adapter_for
-from opendirector.local_h3 import moss
-from opendirector.local_h3.client import ComfyUIClient
-from opendirector.local_h3.moss import MODEL_ID, RECIPE_ID
+from opendirector.local_comfyui.models import moss
+from opendirector.local_comfyui.client import ComfyUIClient
+from opendirector.local_comfyui.models.moss import MODEL_ID, RECIPE_ID
 from PIL import Image
 from test_creation_generation_service import anyio_backend  # noqa: F401
 
@@ -293,7 +293,7 @@ def test_comfy_moss_queue_timeout_preserves_history_confirmation(tmp_path, monke
     manager = CreationGeneration(store, configs)
     published = []
     manager.publish_activity = lambda pid, jid, activity: published.append(activity)
-    import opendirector.local_h3.client as client_module
+    import opendirector.local_comfyui.client as client_module
     clock = [0]
     monkeypatch.setattr(client_module, '_now_ms', lambda: clock[0])
     history_calls = queue_calls = 0

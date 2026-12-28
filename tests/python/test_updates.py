@@ -103,22 +103,29 @@ def check_non_desktop_uses_stable_release_without_installers(tmp_path, feed):
 
 
 def test_desktop_only_offers_exact_uploaded_asset(tmp_path_factory):
-    for target, expected in [('Windows x64', 'available'), ('macOS arm64', 'pending'),
-                                                  ('Windows arm64', 'pending')]:
+    for target, expected, asset_index in [
+        ('Windows x64', 'available', 2), ('Windows arm64', 'available', 4),
+        ('macOS arm64', 'pending', None), ('Linux x64', 'pending', None),
+    ]:
         with pytest.MonkeyPatch.context() as monkeypatch:
             feed = make_feed_case(monkeypatch)
-            tmp_path = tmp_path_factory.mktemp('case')
-            check_desktop_only_offers_exact_uploaded_asset(tmp_path, feed, monkeypatch, target, expected)
+            check_desktop_only_offers_exact_uploaded_asset(tmp_path_factory.mktemp('case'), feed, monkeypatch, target, expected, asset_index)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        feed = make_feed_case(monkeypatch)
+        monkeypatch.setattr(updates, '_platform', lambda: 'Windows arm64')
+        feed[0].append(httpx.Response(200, json=[dict(RELEASES[0], assets=RELEASES[0]['assets'][:4])]))
+        result = asyncio.run(updates.Updates(tmp_path_factory.mktemp('case'), desktop=True).check())
+        assert result['status'] == 'pending' and result['downloadUrl'] is None
 
 
-def check_desktop_only_offers_exact_uploaded_asset(tmp_path, feed, monkeypatch, target, expected):
+def check_desktop_only_offers_exact_uploaded_asset(tmp_path, feed, monkeypatch, target, expected, asset_index):
     monkeypatch.setattr(updates, '_platform', lambda: target)
     latest = deepcopy(RELEASES[0])
     latest['assets'][0]['browser_download_url'] += '?redirect=bad'
     feed[0].append(httpx.Response(200, json=[latest]))
     result = asyncio.run(updates.Updates(tmp_path, desktop=True).check())
     assert result['status'] == expected
-    assert result['downloadUrl'] == (latest['assets'][2]['browser_download_url'] if expected == 'available' else None)
+    assert result['downloadUrl'] == (latest['assets'][asset_index]['browser_download_url'] if asset_index is not None else None)
 
 
 def test_retry_window_survives_restart(tmp_path_factory):
@@ -226,3 +233,12 @@ def test_checkout_without_metadata(tmp_path, monkeypatch):
     monkeypatch.setattr(updates.metadata, 'distribution', missing)
     state = updates.Updates(tmp_path).snapshot()
     assert (state['installation'], state['current'], state['upgradeMethod']) == ('source', '0.1.4', 'source')
+
+
+def test_windows_platform_tracks_interpreter_abi(monkeypatch):
+    monkeypatch.setattr(updates.platform, 'system', lambda: 'Windows')
+    monkeypatch.setattr(updates.platform, 'machine', lambda: 'ARM64')
+    monkeypatch.setattr(updates.sysconfig, 'get_platform', lambda: 'win-amd64')
+    assert updates._platform() == 'Windows x64'
+    monkeypatch.setattr(updates.sysconfig, 'get_platform', lambda: 'win-arm64')
+    assert updates._platform() == 'Windows arm64'

@@ -15,6 +15,7 @@ process.env[windows ? 'USERPROFILE' : 'HOME'] = home
 const bin = join(home, '.local', 'bin')
 await mkdir(bin, { recursive: true })
 const stub = join(bin, windows ? 'uv.exe' : 'uv')
+const stubRm = { maxRetries: 10, retryDelay: 100 }
 await copyFile(windows ? join(process.env.SystemRoot, 'System32', 'where.exe') : '/usr/bin/false', stub)
 const hostPath = process.env.PATH
 if (windows) process.env.PATH = join(process.env.SystemRoot, 'System32')
@@ -54,12 +55,12 @@ async function request(action, input) {
   assert.equal(response.status, 200, action + ': ' + result.error)
   return result
 }
-async function waitForVersion(state) {
+async function waitForVersion(state, reload) {
   const deadline = Date.now() + 30000
   while (state.install.checking) {
     assert.ok(Date.now() < deadline, 'Version lookup did not finish')
     await new Promise((resolve) => setTimeout(resolve, 250))
-    state = await request()
+    state = await reload()
   }
   return state.install
 }
@@ -75,8 +76,9 @@ try {
   const recovered = await reopened.status()
   assert.equal(recovered.localError, 'installFailed')
   assert.equal(recovered.revision, failed.revision)
-  assert.equal((await waitForVersion(failed)).latest, undefined)
-  await rm(stub)
+  assert.equal((await waitForVersion(failed, request)).latest, undefined)
+  await waitForVersion(recovered, () => reopened.status())
+  await rm(stub, stubRm)
   const { privateTool } = await import(pathToFileURL(resolve(process.argv[2], 'runtime-tools.js')))
   const root = join(home, 'opendirector-connector')
   assert.equal(await privateTool(root, 'uv', false), undefined)
@@ -131,10 +133,10 @@ try {
   const initial = await (
     await route.fetch(new Request('http://localhost/api/dsh-opendirector/target?refresh'))
   ).json()
-  const install = await waitForVersion(initial)
+  const install = await waitForVersion(initial, request)
   assert.equal('opendirector==' + install.latest, expected)
   if (windows) {
-    await rm(stub)
+    await rm(stub, stubRm)
     assert.equal(await privateTool(root, 'uv', false), undefined)
   }
   const projectId = crypto.randomUUID()

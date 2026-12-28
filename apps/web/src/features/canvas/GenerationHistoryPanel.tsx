@@ -75,28 +75,7 @@ export function GenerationHistoryPanel({
     cancelled: t("generation.history.cancelled"),
     interrupted: t("generation.history.interrupted"),
   };
-  const taskActions = (job: GenerationJob) =>
-    authoritative && !job.tool
-      ? {
-          recover:
-            !!job.taskId &&
-            ["interrupted", "failed", "cancelled"].includes(job.status) &&
-            job.serviceTask?.resumeAllowed === true &&
-            [
-              "remote",
-              "download",
-              "local",
-              ...(job.serviceTask.cancelRequested ? [] : ["submit"]),
-            ].includes(job.serviceTask.recovery ?? "") &&
-            job.serviceTask.remoteCancellation !== "confirmed",
-          cancel:
-            !!job.taskId &&
-            (job.status === "running" ||
-              (!!job.serviceTask?.externalTaskId &&
-                job.serviceTask.recovery === "remote" &&
-                job.serviceTask.remoteCancellation !== "confirmed")),
-        }
-      : generationTaskActions(job);
+  const taskActions = (job: GenerationJob) => generationTaskActions(job, authoritative);
   return (
     <>
       <p className="cw-panel-note">
@@ -166,9 +145,11 @@ export function GenerationHistoryPanel({
                 ? t("generation.history.localStopped")
                 : job.tool && job.status === "interrupted"
                   ? t("generation.history.toolInterrupted")
-                  : labels[job.status]}
+                  : job.videoIssue?.title ?? labels[job.status]}
           </small>
-          {job.message && <small>{job.message}</small>}
+          {job.videoIssue
+            ? <small>{job.videoIssue.detail}</small>
+            : job.message && <small>{job.message}</small>}
           {job.generationSource && (
             <small>
               {t("generation.history.source", { source: job.generationSource.label })}
@@ -229,10 +210,14 @@ export function GenerationHistoryPanel({
             )}
             {onTaskAction && taskActions(job).recover && (
               <button
-                disabled={pending.includes(job.id)}
+                disabled={readOnly || pending.includes(job.id)}
                 onClick={() => void taskAction(job, "recover")}
               >
-                {t(job.videoLimitExceeded ? "settings.generatedVideoLimitResume" : "generation.history.query")}
+                {t(job.videoLimitExceeded
+                  ? "settings.generatedVideoLimitResume"
+                  : job.videoIssue?.kind === "download"
+                    ? "generation.videoIssue.resumeDownload"
+                    : "generation.history.query")}
               </button>
             )}
             {onTaskAction && taskActions(job).cancel && (

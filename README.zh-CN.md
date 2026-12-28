@@ -86,6 +86,13 @@ OpenDirector 的创作框架（Creative Harness）通过本地 Project Host 连�
 
 ## 最新动态 🔥
 
+- [2026/12/27] 我们发布了 [v0.1.11](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.11)，可以先确认计划再执行，在画布上直接做动效，并原生支持 Windows ARM64。
+  - 💬 **先定计划，再动手**：在「询问」模式下回答 Agent 的问题，改好计划，确认后再开始执行。
+  - ✨ **画布动效**：直接在画布上制作、预览和调整动效，再到改版后的动效编辑器里精修。
+  - 🗣️ **角色保持一致**：为每个角色保存默认音色，通过可灵官方 API 使用 Kling 4.5 Preview 时，最多可加九张参考图。
+  - 🖼️ **本地图片模型**：在配备 NVIDIA 显卡的 Windows 电脑上运行 Qwen-Image-2.1-Turbo（仅限非商用），或试用实验性的 MiniMax-H3-Image。
+  - 📦 **原生支持 ARM64**：可在 NVIDIA RTX Spark 上安装 Windows ARM64 桌面版，或在 NVIDIA DGX Spark 上运行 Linux ARM64 Docker 镜像。
+  - 🔌 **接入 MCP 客户端**：在兼容的本地 Agent 中添加 `opendirector mcp`，让它直接操作你的工程。
 - [2026/12/21] 我们发布了 [v0.1.9](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.9)，带来更强的视频生成、编辑和本地创作能力。
   - 🎬 **前沿视频模型**：用 HappyWan、Kling 4.5 Preview、Muse Video 2、Seedance 2.6 生成镜头，用 HappyWan 优速版生成 4K HDR 视频。
   - 🎭 **角色替换工坊**：自动拆分镜头，选中要替换的人物，其他镜头保留原片。
@@ -122,6 +129,7 @@ https://github.com/user-attachments/assets/2a22030b-fb9b-4043-95cc-1ba88c377fb0
 ## 核心能力
 
 - 在对话或画布中使用内置助手或外部 Agent。
+- 在对话中上传 DOCX、XLSX 或 CSV 后，点击 **将原文放入画布**，即可把可读正文和表格复制到可编辑文本节点。Excel 只读取可见工作表和公式已有的计算结果。单张表格超过 12,000 个单元格（含补齐的空格和表头）时，请先拆分。此操作不会发送消息或调用模型。为支持重试，当前标签页会在会话存储中暂存提取的原文和放置参数，放置成功或服务端明确拒绝后清除。
 - 用已接入的模型生成文字、图片、音频和视频。可以把已有素材用作参考，复用图片预设，或从生成历史里对比版本。
 - 编辑图片、视频和音频，或在 Motion Studio 里制作声明式动效。
 - 在时间线上编排片段和字幕，在本地导出 MP4。
@@ -146,7 +154,7 @@ https://github.com/user-attachments/assets/11babc03-e35c-40e7-b5f6-7d476b6bf11a
 
 ### 安装桌面版
 
-[下载 macOS（Apple 芯片）或 Windows（x64）安装包](https://thinkflowlab.github.io/OpenDirector/zh-cn/#download)，安装后打开 OpenDirector。
+[下载 macOS（Apple 芯片）或 Windows（x64 或 ARM64）安装包](https://thinkflowlab.github.io/OpenDirector/zh-cn/#download)，安装后打开 OpenDirector。
 
 首次打开时提示“无法验证”或“已损坏”？请按 [macOS 首次打开指南](docs/guides/installation.zh-CN.md#macos-first-launch)核对安装包并处理对应提示。
 
@@ -162,7 +170,7 @@ https://github.com/user-attachments/assets/11babc03-e35c-40e7-b5f6-7d476b6bf11a
 
 #### 用 pip 安装
 
-需要 Python **3.11+**，支持 macOS 15+（Apple 芯片）、Windows x64 和 Linux x64（glibc 2.35+）。
+需要 Python **3.11+**，支持 macOS 15+（Apple 芯片）、Windows（x64 或 ARM64）和 Linux x64（glibc 2.35+）。
 
 ```sh
 python -m pip install opendirector

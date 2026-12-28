@@ -86,6 +86,13 @@ OpenDirector’s creative harness connects the app and CLI to a local Project Ho
 
 ## News 🔥
 
+- [2026/12/27] We released [v0.1.11](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.11) with plans you can confirm first, motion on the canvas, and native Windows ARM64 support.
+  - 💬 **Plan first, then run**. In Ask mode, answer the Agent's questions, revise its plan, and confirm it before work starts.
+  - ✨ **Motion on the canvas**. Create, preview, and adjust motion graphics in place, then fine-tune them in the redesigned studio.
+  - 🗣️ **Consistent characters**. Save a default voice for each character, and guide Kling 4.5 Preview with up to nine reference images through the official Kling API.
+  - 🖼️ **Local image models**. Run Qwen-Image-2.1-Turbo (non-commercial license) or the experimental MiniMax-H3-Image on Windows with an NVIDIA GPU.
+  - 📦 **Native on ARM64**. Install the Windows ARM64 desktop app on NVIDIA RTX Spark or run the Linux ARM64 Docker image on NVIDIA DGX Spark.
+  - 🔌 **MCP clients**. Add `opendirector mcp` to a compatible local agent so it can work on your projects.
 - [2026/12/21] We released [v0.1.9](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.9) with new ways to generate, edit, and create videos locally.
   - 🎬 **Video models**. Generate shots with HappyWan, Kling 4.5 Preview, Muse Video 2, or Seedance 2.6. Use HappyWan Prime for 4K HDR.
   - 🎭 **Character Replacement Workshop**. Detect cuts automatically, replace a character in selected shots, and keep the rest of the footage.
@@ -122,6 +129,7 @@ The demo shows Chat and Canvas, model connections, and local MP4 export.
 ## What you can do
 
 - Use the built-in assistant or an external agent to create in Chat or Canvas.
+- Attach a DOCX, XLSX or CSV in Chat and choose **Place original on canvas** to copy readable text and tables into an editable node. Only visible worksheets and saved formula values are included. Split tables over 12,000 cells (including padding and headers) before placing them. This action never sends a message or runs a model. Until placement succeeds or the server rejects it, the current tab keeps the extracted text and placement details in session storage for retries.
 - Generate text, images, audio, and video with the models you connect. Reuse assets as references and compare versions in the generation history. Image presets store settings you want to use again.
 - Edit images, video, and audio. Create declarative motion graphics in Motion Studio.
 - Arrange clips and captions on the timeline and export an MP4 locally.
@@ -146,7 +154,7 @@ https://github.com/user-attachments/assets/11babc03-e35c-40e7-b5f6-7d476b6bf11a
 
 ### Install the desktop app
 
-[Download the installer](https://thinkflowlab.github.io/OpenDirector/en/#download) for macOS (Apple Silicon) or Windows (x64). Install the app, then open OpenDirector.
+[Download the installer](https://thinkflowlab.github.io/OpenDirector/en/#download) for macOS (Apple Silicon) or Windows (x64 or ARM64). Install the app, then open OpenDirector.
 
 If macOS can’t verify OpenDirector or says it’s damaged, follow the [macOS first-launch guide](docs/guides/installation.md#macos-first-launch) to check the installer and identify the alert.
 
@@ -162,7 +170,7 @@ Install and start OpenDirector using https://github.com/ThinkFlowLab/OpenDirecto
 
 #### Install with pip
 
-Use Python **3.11+** on macOS 15+ (Apple Silicon), Windows x64, or Linux x64 (glibc 2.35+).
+Use Python **3.11+** on macOS 15+ (Apple Silicon), Windows (x64 or ARM64), or Linux x64 (glibc 2.35+).
 
 ```sh
 python -m pip install opendirector

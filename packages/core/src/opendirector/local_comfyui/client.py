@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from opendirector.local_h3.errors import LocalH3Error
+from opendirector.local_comfyui.errors import ComfyUIError
 from opendirector.ports.execution import report_generation_activity
 
 VIDEO_SUFFIXES = ('.mp4', '.webm', '.mkv', '.mov')
@@ -49,7 +49,7 @@ class ComfyUIClient:
                                          files={'image': (filename, data, 'application/octet-stream')},
                                          data={'overwrite': 'true'}, headers=self._headers())
             if response.status_code >= 400:
-                raise LocalH3Error('local_h3_prompt', detail=response.text[:300])
+                raise ComfyUIError('local_h3_prompt', detail=response.text[:300])
             value = response.json()
             subfolder = value.get('subfolder') or ''
             name = value.get('name') or filename
@@ -64,12 +64,12 @@ class ComfyUIClient:
                     detail = json.dumps(response.json().get('node_errors') or response.json())[:400]
                 except (ValueError, AttributeError):
                     detail = response.text[:400]
-                raise LocalH3Error('local_h3_prompt', detail=detail)
+                raise ComfyUIError('local_h3_prompt', detail=detail)
             value = response.json()
             confirmed_at = _now_ms()
             prompt_id = value.get('prompt_id') if isinstance(value, dict) else None
             if not isinstance(prompt_id, str) or not prompt_id:
-                raise LocalH3Error('local_h3_prompt', detail='missing prompt_id')
+                raise ComfyUIError('local_h3_prompt', detail='missing prompt_id')
             report_generation_activity(confirmed_at=confirmed_at)
             return prompt_id
 
@@ -83,7 +83,7 @@ class ComfyUIClient:
                 value = {}
             if not isinstance(value, dict):
                 report_generation_activity(clear_stage=True, confirmed=False)
-                raise LocalH3Error('local_h3_generation', detail='malformed history response')
+                raise ComfyUIError('local_h3_generation', detail='malformed history response')
             report_generation_activity(confirmed_at=confirmed_at)
             return value.get(prompt_id)
 
@@ -125,13 +125,13 @@ class ComfyUIClient:
             if entry:
                 status = entry.get('status') or {}
                 if status.get('status_str') == 'error':
-                    raise LocalH3Error('local_h3_generation', detail=_error_text(status))
+                    raise ComfyUIError('local_h3_generation', detail=_error_text(status))
                 if status.get('completed'):
                     report_generation_activity(clear_stage=True, confirmed=False)
                     return entry
             await self.queue_stage(prompt_id)
             await asyncio.sleep(poll)
-        raise LocalH3Error('local_h3_generation', detail='timeout')
+        raise ComfyUIError('local_h3_generation', detail='timeout')
 
     async def view(self, filename: str, subfolder: str = '', folder: str = 'output') -> bytes:
         async with self._session() as client:
@@ -150,7 +150,7 @@ class ComfyUIClient:
         async with self._session() as client:
             response = await client.post(f'{self.base_url}/api/jobs/{prompt_id}/cancel', headers=self._headers())
             if response.status_code >= 400:
-                raise LocalH3Error('local_h3_generation', detail=response.text[:300])
+                raise ComfyUIError('local_h3_generation', detail=response.text[:300])
             return bool((response.json() or {}).get('cancelled'))
 
 

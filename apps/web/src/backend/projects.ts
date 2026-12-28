@@ -1,4 +1,4 @@
-import { getEditingState, installEditingState } from "./editSession.ts";
+import { getEditingState, idleClaimHeaders, installEditingState } from "./editSession.ts";
 import {
   ApiError,
   errorMessage,
@@ -149,18 +149,18 @@ function activateBackendProject<T>(
   });
 }
 
-function openEditingProject(projectId: string) {
-  return request(`/creation/projects/${projectId}/open`, {
+async function openEditingProject(projectId: string) {
+  await request(`/creation/projects/${projectId}/open`, {
     method: "POST",
-    headers: { "X-OpenDirector-Persistent": "true" },
+    headers: { ...idleClaimHeaders, "X-OpenDirector-Persistent": "true" },
   });
+  installEditingState(projectId, { mode: "edit" });
 }
 
 export function openBackendProject(documentId: string, _title: string) {
   const id = backendProjectId(documentId);
   return activateBackendProject(id, async () => {
     await openEditingProject(id);
-    installEditingState(id, { mode: "edit" });
     return id;
   });
 }
@@ -209,7 +209,6 @@ export function restoreReleasedProject(documentId: string) {
     if (active !== null) return;
     try {
       await openEditingProject(id);
-      installEditingState(id, { mode: "edit" });
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) return;
       installEditingState(id, { mode: "preview" });

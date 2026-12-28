@@ -1,4 +1,4 @@
-import type { LocalH3SpacePlan } from "../../backend/localH3.ts";
+import type { InstallationSpace } from "../../backend/localModels.ts";
 import { formatGiB, spaceHasActivePlan } from "../../backend/localH3Space.ts";
 import { useT } from "../../i18n/I18nProvider.tsx";
 
@@ -11,7 +11,7 @@ export function DeploymentSpacePlan({
   disabled = false,
   showRecheck = true,
 }: {
-  plan: LocalH3SpacePlan | null | undefined;
+  plan: InstallationSpace | null | undefined;
   pending?: boolean;
   error?: boolean;
   errorMessage?: string;

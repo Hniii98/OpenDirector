@@ -37,6 +37,10 @@ jobs:
   # environment drift that only shows when the environment, not a PR, changes.
   gate-parity:
     if: github.event_name != 'schedule' || github.repository == 'ThinkFlowLab/OpenDirector'
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     uses: ./.github/workflows/release-checks.yml
 
   # Lane 2: classify Python-suite failures as flaky or real (one rerun of the

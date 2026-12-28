@@ -1,6 +1,9 @@
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 
+const setupMs = Number(process.argv[4]) * 1000;
+const launchMs = Number(process.argv[5]) * 1000;
+assert.ok([setupMs, launchMs].every(ms => Number.isFinite(ms) && ms > 0));
 const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
 const browser = await chromium.launch(process.platform === 'win32' ? { channel: 'msedge' } : {});
 const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 960 } });
@@ -29,8 +32,14 @@ try {
   await dialog.getByRole('button', { name: 'Download and start' }).click();
   const accepted = await action;
   assert.ok(accepted.ok(), await accepted.text());
+  const launching = dialog.getByText('Overall setup · Stage 3 of 3', { exact: true });
   const result = dialog.getByRole('button', { name: /^(Done|Retry)$/ });
-  await result.waitFor({ timeout: 900000 });
+  console.time('MOSS setup');
+  await launching.or(result).first().waitFor({ timeout: setupMs });
+  console.timeEnd('MOSS setup');
+  console.time('MOSS launch');
+  await result.waitFor({ timeout: launchMs });
+  console.timeEnd('MOSS launch');
   assert.equal((await result.innerText()).trim(), 'Done');
   await result.click();
   await card.getByText('Running', { exact: true }).waitFor();

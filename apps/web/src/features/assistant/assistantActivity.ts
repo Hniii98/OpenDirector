@@ -2,6 +2,48 @@ import type { ChatMessage, ChatTool } from "../../backend/chat.ts";
 import type { Translate } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/types.ts";
 import { defaultTranslate } from "./assistantTranslate.ts";
+import type { DecisionRecord, DecisionTask } from "./decisionTypes.ts";
+
+export function planWriteCalls(task: DecisionTask) {
+  return new Map(task.acceptedReceipts?.filter((receipt) =>
+    !receipt.retryable && ["applied", "accepted", "noop"].includes(receipt.status),
+  ).map((receipt) => [receipt.callId, receipt.status]));
+}
+
+export function hasPlanWrites(task: DecisionTask): boolean {
+  return Boolean(
+    task.plan?.steps.some((step) => (step.kind ?? "write") === "write" && step.status === "completed") ||
+    planWriteCalls(task).size,
+  );
+}
+
+export function canReviewPlan(task: DecisionTask): boolean {
+  return task.mode === "ask" || !!task.planOnly || task.stage === "waiting_confirmation" ||
+    !!task.executionContinuationId ||
+    (task.stage === "status_unknown" && !!task.pendingContinuationId &&
+      !!task.plan?.steps.some(step => step.status === "completed")) ||
+    ((task.stage === "answer_saved" || task.stage === "status_unknown") && hasPlanWrites(task));
+}
+
+export function shouldShowPlanConfirmation(
+  task: DecisionTask | null | undefined,
+  turnId: string | undefined,
+  decisionStatus?: DecisionRecord["status"],
+): boolean {
+  return Boolean(
+    task?.plan &&
+      turnId &&
+      task.plan.updatedAtTurnId === turnId &&
+      canReviewPlan(task) &&
+      (!decisionStatus ||
+        (task.stage === "answer_saved" && hasPlanWrites(task) &&
+          (decisionStatus === "answer_saved" || decisionStatus === "resume_failed")) ||
+        (decisionStatus === "status_unknown" &&
+          (task.stage === "status_unknown" || task.plan.modelAuthored === false)) ||
+        decisionStatus === "completed" ||
+        decisionStatus === "invalidated"),
+  );
+}
 
 const TOOL_NAMES: Readonly<Partial<Record<string, MessageKey>>> = {
   voice_list: "voiceLibrary.tool.list",
@@ -22,6 +64,13 @@ const TOOL_NAMES: Readonly<Partial<Record<string, MessageKey>>> = {
   bash: "assistant.tool.bash",
   web_search: "assistant.tool.web_search",
   web_fetch: "assistant.tool.web_fetch",
+  ask_user: "assistant.tool.ask_user",
+  update_plan: "assistant.tool.update_plan",
+  complete_step: "assistant.tool.complete_step",
+  "opendirector ask-user": "assistant.tool.ask_user",
+  "opendirector plan save": "assistant.tool.update_plan",
+  "opendirector plan complete-step": "assistant.tool.complete_step",
+  "opendirector asset write-text": "assistant.tool.save_text_asset",
 };
 
 export function toolLabel(

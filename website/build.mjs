@@ -97,8 +97,12 @@ export function renderDownloadPage(template, installers, locale = "en-US") {
   const page = pages[locale];
   const options = [];
   const notes = new Map();
-  for (const [system, format] of [["mac", "DMG"], ["windows", "EXE"]]) {
-    const name = `${icons[system]}<span>${escapeHtml(copy[system])}</span>`;
+  for (const [system, format, iconName] of [
+    ["mac", "DMG", "mac"],
+    ["windows", "EXE", "windows"],
+    ["windowsArm64", "EXE", "windows"],
+  ]) {
+    const name = `${icons[iconName]}<span>${escapeHtml(copy[system])}</span>`;
     const installer = installers[system];
     if (!installer) {
       const unavailable = `<small>${escapeHtml(copy.unavailable)}</small>`;
@@ -109,7 +113,7 @@ export function renderDownloadPage(template, installers, locale = "en-US") {
     const detail = `${escapeHtml(installer.version)} · ${format}${test}`;
     const href = escapeHtml(installer.url);
     options.push(`<li><a data-system="${system}" href="${href}">${name}<small>${detail}</small></a></li>`);
-    notes.set(installer.notes, system);
+    if (!notes.has(installer.notes)) notes.set(installer.notes, system);
   }
 
   const releaseNotes = [];

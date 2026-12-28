@@ -241,6 +241,47 @@ test("Canvas Rebase — rebaseCanvasDocument flags same-group conflicts and reso
   }
 });
 
+test("Canvas Rebase — an unacknowledged replacement matches the server copy of the same asset", () => {
+  const placeholder = makeNode("n1", {}, { mediaRole: "generation" });
+  const media = {
+    backendAssetId: "asset-1", src: "opendirector-asset://proj-1/asset-1", mediaRole: "asset",
+    assetState: "ready", byteSize: 122, mimeType: "image/png", media: { width: 64, height: 64 },
+  };
+  const server = {
+    ...media, media: { ...media.media, durationSeconds: undefined }, generationProvenance: { source: "upload" },
+  };
+  const rebase = (remote: Record<string, unknown>) => rebaseCanvasDocument(
+    makeDoc([placeholder]), makeDoc([makeNode("n1", {}, media)]), makeDoc([makeNode("n1", {}, remote)]));
+
+  const same = rebase(server);
+  assert.deepEqual(same.conflicts, []);
+  assert.deepEqual(same.merged.nodes[0]!.data.generationProvenance, { source: "upload" });
+
+  const other = rebase({ ...server, backendAssetId: "asset-2", src: "opendirector-asset://proj-1/asset-2" });
+  assert.deepEqual(other.conflicts.map(({ groups }) => groups), [["media"]]);
+
+  const bound = { ...server, backendAssetId: "asset-0", src: "opendirector-asset://proj-1/asset-0" };
+  const groupsFor = (mine: Record<string, unknown>, theirs: Record<string, unknown>) => rebaseCanvasDocument(
+    makeDoc([makeNode("n1", {}, bound)]), makeDoc([makeNode("n1", {}, mine)]), makeDoc([makeNode("n1", {}, theirs)]),
+  ).conflicts.map(({ groups }) => groups);
+  const changed = { ...bound, assetState: "missing" };
+  for (const mine of [
+    { ...bound, src: "data:image/png;base64,bmV3" },
+    { ...bound, src: "blob:http://localhost/new" },
+    { ...bound, mediaRole: "generation" },
+    { ...bound, text: "edited" },
+  ]) assert.deepEqual(groupsFor(mine, changed), [["media"]]);
+  assert.deepEqual(groupsFor(media, { ...server, backendAssetId: "asset-2", src: "opendirector-asset://proj-1/asset-2" }), [["media"]]);
+  assert.deepEqual(groupsFor(media, server), []);
+  assert.deepEqual(groupsFor(media, { ...server, backendAssetId: "asset-2" }), [["media"]]);
+
+  const measured = { ...bound, media: { width: 128, height: 128 } };
+  const localOnly = rebaseCanvasDocument(
+    makeDoc([makeNode("n1", {}, bound)]), makeDoc([makeNode("n1", {}, measured)]), makeDoc([makeNode("n1", {}, bound)]));
+  assert.deepEqual(localOnly.conflicts, []);
+  assert.deepEqual(localOnly.merged.nodes[0]!.data.media, measured.media);
+});
+
 test("Canvas Rebase — separately valid moves cannot install a cyclic or orphaned group tree", async () => {
   // separately valid moves cannot install a cyclic or orphaned group tree
   {

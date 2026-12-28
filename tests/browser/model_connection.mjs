@@ -1416,7 +1416,7 @@ try {
   const firstRun = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 1000 } });
   try {
     const wizard = firstRun.locator("dialog");
-    await firstRun.goto(`${base}/ai-tool/ai-canvas/${wizardProjectId}`);
+    await firstRun.goto(`${base}/ai-tool/ai-canvas/${wizardProjectId}?setup=welcome`);
     await wizard.getByRole("button", { name: "Get started", exact: true }).click();
     await wizard.getByRole("button", { name: "Set up a language model", exact: true }).click();
     await wizard.getByRole("button", { name: "Add a language model", exact: true }).click();
@@ -1817,7 +1817,7 @@ try {
         },
       });
     });
-    await uneditedAgentPage.goto(`${base}/ai-tool/ai-canvas/${uneditedAgentProjectId}`);
+    await uneditedAgentPage.goto(`${base}/ai-tool/ai-canvas/${uneditedAgentProjectId}?setup=welcome`);
     const uneditedWizard = uneditedAgentPage.locator("dialog");
     await uneditedWizard.getByRole("button", { name: "Get started", exact: true }).click();
     await uneditedWizard.getByRole("button", { name: "Set up a language model", exact: true }).click();
@@ -1885,7 +1885,7 @@ try {
         },
       });
     });
-    await staleWorkspacePage.goto(`${base}/ai-tool/ai-canvas/${staleWorkspaceProjectId}`);
+    await staleWorkspacePage.goto(`${base}/ai-tool/ai-canvas/${staleWorkspaceProjectId}?setup=welcome`);
     const staleWizard = staleWorkspacePage.locator("dialog");
     await staleWizard.getByRole("button", { name: "Get started", exact: true }).click();
     await staleWizard.getByRole("button", { name: "Set up a language model", exact: true }).click();
@@ -1940,7 +1940,7 @@ try {
         },
       });
     });
-    await manualStalePage.goto(`${base}/ai-tool/ai-canvas/${manualStaleProjectId}`);
+    await manualStalePage.goto(`${base}/ai-tool/ai-canvas/${manualStaleProjectId}?setup=welcome`);
     const manualWizard = manualStalePage.locator("dialog");
     await manualWizard.getByRole("button", { name: "Get started", exact: true }).click();
     await manualWizard.getByRole("button", { name: "Set up a language model", exact: true }).click();
@@ -2004,7 +2004,7 @@ try {
   try {
     manualCurrentPage.setDefaultTimeout(15000);
     const manualCurrentModel = `manual-current-bailian-${suffix}`;
-    await manualCurrentPage.goto(`${base}/ai-tool/ai-canvas/${manualCurrentProjectId}`);
+    await manualCurrentPage.goto(`${base}/ai-tool/ai-canvas/${manualCurrentProjectId}?setup=welcome`);
     const manualCurrentWizard = manualCurrentPage.locator("dialog");
     await manualCurrentWizard.getByRole("button", { name: "Get started", exact: true }).click();
     await manualCurrentWizard.getByRole("button", { name: "Set up a language model", exact: true }).click();

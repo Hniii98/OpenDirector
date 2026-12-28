@@ -207,7 +207,7 @@ def command(runtime: str, work: Path, socket: str, token: str, model: str | None
     else:
         plugin = work / 'plugin'
         (plugin / '.claude-plugin').mkdir(parents=True, exist_ok=True)
-        (plugin / '.claude-plugin/plugin.json').write_text(json.dumps({'name': 'opendirector', 'version': '0.1.10'}))
+        (plugin / '.claude-plugin/plugin.json').write_text(json.dumps({'name': 'opendirector', 'version': '0.1.11'}))
         skill_root = work / '.agents/skills'
         skill_root.mkdir(parents=True, exist_ok=True)
         unlink_directory(plugin / 'skills')
@@ -414,7 +414,7 @@ async def _close_process(process, pump, stderr_task, pending, primary=None):
         readers = [task for task in (pump, stderr_task) if task is not None]
         for task in readers:
             task.cancel()
-        await asyncio.gather(*readers, *pending, return_exceptions=True)
+        await cli_transport.settle_tasks([*readers, *list(pending)])
 
 
 class NativeRuntime:
@@ -774,26 +774,23 @@ class NativeRuntime:
                 primary = sys.exc_info()[1]
                 if waiting_guard is not None:
                     waiting_guard.cancel()
-                    await asyncio.gather(waiting_guard, return_exceptions=True)
+                    await cli_transport.settle_tasks([waiting_guard])
                 try:
                     queue.close()
                     await gateway.close()
                     if server:
-                        server.close()
-                        for task in pending:
-                            task.cancel()
-                        await server.wait_closed()
+                        await cli_transport.shutdown_server(server, pending)
                     if model_server:
                         model.closed = True
-                        model_server.close()
-                        for task in model.active:
-                            task.cancel()
-                        await asyncio.gather(*model.active, return_exceptions=True)
-                        await model_server.wait_closed()
+                        for task in list(model.active):
+                            if not task.done():
+                                task.cancel()
+                        await cli_transport.settle_tasks(model.active)
+                        await cli_transport.shutdown_server(model_server)
                         model.close()
                     if runtime == 'deepseek' and pump and not pump.done():
                         pump.cancel()
-                        await asyncio.gather(pump, return_exceptions=True)
+                        await cli_transport.settle_tasks([pump])
                     if codex_turn_failed and not pump.done():
                         await asyncio.wait({pump}, timeout=0.25)
                 finally:

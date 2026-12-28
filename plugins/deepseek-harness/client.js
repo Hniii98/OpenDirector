@@ -5,6 +5,32 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const icon =
       'data:image/png;base64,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'
+    function SidebarIcon({ size }) {
+      return h(
+        'svg',
+        { width: size, height: size, viewBox: '0 0 64 64', fill: 'currentColor', 'aria-hidden': true },
+        h(
+          'g',
+          { transform: 'rotate(-14 10.5 22)', fill: 'none', stroke: 'currentColor', strokeWidth: 0.9 },
+          h('rect', { x: 10.5, y: 14, width: 45, height: 8, rx: 2, vectorEffect: 'non-scaling-stroke' }),
+          h('path', { d: 'M20 22l4-8 M31 22l4-8 M42 22l4-8', vectorEffect: 'non-scaling-stroke' }),
+        ),
+        h('path', {
+          d: 'M16 22H37a18 18 0 0 1 0 36H16a6 6 0 0 1-6-6v-24a6 6 0 0 1 6-6Z',
+          fill: 'none',
+          stroke: 'currentColor',
+          vectorEffect: 'non-scaling-stroke',
+        }),
+        [27, 37.5].map((x) =>
+          h('path', {
+            key: x,
+            transform: 'translate(' + x + ' 39)',
+            fillRule: 'evenodd',
+            d: 'M-3.5 0a3.5 4.5 0 1 0 7 0a3.5 4.5 0 1 0-7 0 M0-1.75a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0',
+          }),
+        ),
+      )
+    }
     const strings = {
       lang: ['zh-CN', 'en-US'],
       recent: ['最近工程', 'Recent projects'],
@@ -105,8 +131,8 @@ window.__ModuleLoader__.load({
       startDesktop: ['启动并连接', 'Start and connect'],
       desktopPowerOff: ['关闭或重启桌面应用？', 'Quit or restart the desktop app?'],
       desktopPowerHint: [
-        '关闭窗口只会隐藏桌面应用，断开 DSH 也不会停止服务。点击开关可退出或重启。',
-        'Closing the window only hides Desktop. Switching services or disconnecting keeps it running. Use the switch to quit or restart.',
+        '关闭窗口或断开连接后，应用仍在运行。点击开关可退出或重启。',
+        'Closing the window or disconnecting leaves the app running. Use the switch to quit or restart.',
       ],
       desktopWarning: [
         '先保存工作，等待任务完成。退出会停止桌面应用及其服务。重启会先退出，若 DSH 原已连接此应用，会尝试重新连接。已保存的工程会保留。',
@@ -282,11 +308,26 @@ window.__ModuleLoader__.load({
         '此服务由外部启动，当前仅可连接。',
         'This service was started outside DSH. You can connect to it without managing it.',
       ],
+      desktopExternalService: [
+        'DSH 目前只能连接。接管后可关闭、重启或升级此应用。',
+        'DSH can only connect for now. Managing this app lets DSH quit, restart or update it.',
+      ],
       adoptDesktop: ['接管桌面应用', 'Manage desktop app'],
       adoptNotice: [
         '允许 DSH 关闭、重启和升级此桌面应用实例？',
         'Allow DSH to quit, restart and update this running Desktop instance?',
       ],
+      restartDesktop: ['重启桌面应用', 'Restart desktop app'],
+      restartDesktopNotice: [
+        '请先保存并等待任务完成。重启会先退出应用，再尝试恢复原连接。已保存的工程不受影响。',
+        'Save your work and wait for jobs to finish. The app will quit and reopen. DSH will try to reconnect. Saved projects are safe.',
+      ],
+      adoptRestartNotice: [
+        '请先保存并等待任务完成。接管后 DSH 可关闭、重启或升级应用。重启会先退出应用，再尝试恢复原连接。已保存的工程不受影响。',
+        'Save your work and wait for jobs to finish. Managing this app lets DSH quit, restart or update it. The app will quit and reopen. DSH will try to reconnect. Saved projects are safe.',
+      ],
+      adoptAndRestart: ['接管并重启', 'Manage and restart'],
+      restartNow: ['确认重启', 'Restart now'],
       allow: ['允许', 'Allow'],
       upgradeDesktopStopped: ['升级后桌面应用仍将保持关闭。', 'Desktop will stay off after the update.'],
       upgradeDesktopRunning: [
@@ -332,7 +373,11 @@ window.__ModuleLoader__.load({
       .odc-stop{position:absolute;z-index:6;left:50%;transform:translateX(-50%);margin-top:10px;width:296px;box-sizing:border-box;padding:14px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-base);box-shadow:0 8px 30px #0003;line-height:1.5}
       @container(max-width:400px){.odc-power-wrap{position:static}.odc-stop{width:min(296px,100%)}}
       .odc .odc-stop p{margin:5px 0 12px;line-height:1.5;text-wrap:balance}
-      .odc-stop strong{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:550}
+      .odc-stop strong,.odc-update strong{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:550}
+      .odc .odc-update .odc-restart-confirm{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font-weight:500}
+      .odc .odc-update .odc-restart-confirm:hover{opacity:.85}
+      .odc .odc-update.odc-restart-dialog{width:100%;box-sizing:border-box;margin-top:12px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-base)}
+      .odc .odc-restart-dialog strong,.odc .odc-restart-dialog p{flex-basis:100%;margin:0}
       .odc-stop-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
       .odc-stop-actions button{border:1px solid var(--dsw-alias-border-l2);border-radius:8px}
       .odc-stop-actions button:last-child{color:#fff;background:#bb452b;border-color:transparent}
@@ -865,6 +910,7 @@ window.__ModuleLoader__.load({
           const [upgraded, setUpgraded] = React.useState(null)
           const [removal, confirmRemoval] = React.useState(null)
           const [stopTarget, confirmStop] = React.useState(null)
+          const [restartIntent, confirmRestart] = React.useState(null)
           const [selection, select] = React.useState(null)
           const [data, set] = React.useState({})
           const [draft, edit] = React.useState(null)
@@ -880,7 +926,7 @@ window.__ModuleLoader__.load({
               headers: { 'Content-Type': 'application/json', 'X-OD-Connector': snapshot.nonce },
               body: JSON.stringify({ action, input, revision: snapshot.revision }),
             })
-          async function request(kind = '', action = '', input, opening = false) {
+          async function request(kind = '', action = '', input, opening = false, followUp = null) {
             if (pending.current) return
             const id = ++sequence.current
             const upgrading = action === 'upgrade' || action === 'upgradeDesktop'
@@ -888,6 +934,7 @@ window.__ModuleLoader__.load({
               confirmAdoption(null)
               confirmRemoval(null)
               confirmUpgrade(null)
+              confirmRestart(null)
               setUpgraded(null)
             }
             if (kind || action || !data.nonce) fail(null)
@@ -944,10 +991,8 @@ window.__ModuleLoader__.load({
                 set(state)
                 return
               }
-              set(state)
-              if (upgrading) setUpgraded({ kind, version: input.update })
-              else if (action && action !== 'acknowledge') {
-                const managing = [
+              const managing = (name) =>
+                [
                   'stop',
                   'stopDesktop',
                   'restart',
@@ -955,11 +1000,48 @@ window.__ModuleLoader__.load({
                   'uninstall',
                   'uninstallDesktop',
                   'adoptDesktop',
-                ].includes(action)
-                select(managing && state.connected?.kind !== kind ? kind : null)
+                ].includes(name)
+              set(state)
+              if (upgrading) setUpgraded({ kind, version: input.update })
+              else if (action && action !== 'acknowledge') {
+                select(managing(action) && state.connected?.kind !== kind ? kind : null)
                 edit(null)
               }
               if (!kind) fail((e) => (e?.kind ? e : null))
+              if (followUp && action && !upgrading) {
+                const next = followUp(state)
+                if (next?.error) {
+                  fail({ kind, code: next.error })
+                  return
+                }
+                if (next) {
+                  wait({ kind, phase: next.phase || 'stopping' })
+                  const result = await post(state, next.action, next.input)
+                  const updated = await result.json()
+                  if (id !== sequence.current) return
+                  if (!result.ok) {
+                    const fresh = await fetch('/api/dsh-opendirector/target', { cache: 'no-store' })
+                      .then((r) => r.ok && r.json())
+                      .catch(() => null)
+                    if (id !== sequence.current) return
+                    if (fresh?.nonce && fresh.revision != null) set(fresh)
+                    fail({ kind, code: updated.error || 'offline' })
+                    return
+                  }
+                  if (!updated.nonce || updated.revision == null) {
+                    fail({ kind: '', code: 'reload' })
+                    return
+                  }
+                  set(updated)
+                  if (next.action && next.action !== 'acknowledge') {
+                    select(
+                      managing(next.action) && updated.connected?.kind !== kind ? kind : null,
+                    )
+                    edit(null)
+                  }
+                  if (!kind) fail((e) => (e?.kind ? e : null))
+                }
+              }
             } catch {
               if (id === sequence.current) fail({ kind, code: 'offline' })
             } finally {
@@ -1048,8 +1130,15 @@ window.__ModuleLoader__.load({
             adoption &&
             adoption.id === control.id &&
             adoption.revision === data.revision
+          const restarting =
+            desktop &&
+            control &&
+            restartIntent &&
+            restartIntent.id === control.id &&
+            restartIntent.revision === data.revision
           const confirming =
             upgradeTarget &&
+            !restarting &&
             !external &&
             !unhealthy &&
             update &&
@@ -1066,6 +1155,7 @@ window.__ModuleLoader__.load({
             confirmUpgrade(null)
             setUpgraded(null)
             confirmStop(null)
+            confirmRestart(null)
             if (k === 'refresh') return request('refresh')
             if (k === 'disconnect') return request(bound.kind, 'disconnect')
             fail(null)
@@ -1096,9 +1186,16 @@ window.__ModuleLoader__.load({
             else request(kind, action, target)
           }
           const powerButton = React.useRef(null)
+          const restartButton = React.useRef(null)
+          const restartFocus = React.useRef(null)
+          const alertRef = React.useRef(null)
           const cancelStop = () => {
             confirmStop(null)
             powerButton.current?.focus()
+          }
+          const cancelRestart = () => {
+            restartFocus.current = 'entry'
+            confirmRestart(null)
           }
           React.useEffect(() => {
             if (!stopping) return
@@ -1112,6 +1209,14 @@ window.__ModuleLoader__.load({
               document.removeEventListener('focusin', dismiss)
             }
           }, [stopping])
+          React.useEffect(() => {
+            if (restarting || locked) return
+            const target = restartFocus.current
+            if (!target) return
+            restartFocus.current = null
+            if (target === 'result' && problem) alertRef.current?.focus()
+            else restartButton.current?.focus()
+          }, [restarting, locked, problem])
           const phase = busy?.phase || data.phase || 'checking'
           const localBusy = locked && kind === 'local' && (busy?.kind || data.active) === 'local'
           let state = ''
@@ -1236,6 +1341,11 @@ window.__ModuleLoader__.load({
                               confirmAdoption(null)
                               return
                             }
+                            if (restarting) {
+                              e.stopPropagation()
+                              cancelRestart()
+                              return
+                            }
                             if (removing) {
                               confirmRemoval(null)
                               return
@@ -1257,7 +1367,7 @@ window.__ModuleLoader__.load({
                       h(
                         'div',
                         { className: 'odc-bar' },
-                        h(ServiceMenu, { kind, data, updates, disabled: locked, onChoose: choose }),
+                        h(ServiceMenu, { kind, data, updates, disabled: locked || restarting, onChoose: choose }),
                         hasPower &&
                           h(
                             'div',
@@ -1276,10 +1386,11 @@ window.__ModuleLoader__.load({
                                 : desktop
                                   ? t(powered ? powerOff : 'startDesktop')
                                   : t(powered ? 'turnOff' : 'powerOn'),
-                              disabled: locked || Boolean(conflict || confirming || removing),
+                              disabled: locked || Boolean(conflict || confirming || removing || restarting),
                               onClick: () => {
                                 fail(null)
                                 confirmUpgrade(null)
+                                confirmRestart(null)
                                 if (powered) {
                                   const target = desktop
                                     ? { id: control.id, revision: data.revision }
@@ -1363,6 +1474,7 @@ window.__ModuleLoader__.load({
                           !remoteForm &&
                           !removing &&
                           !confirming &&
+                          !restarting &&
                           h(
                             'div',
                             { className: 'odc-actions' },
@@ -1374,11 +1486,35 @@ window.__ModuleLoader__.load({
                               }),
                             desktop &&
                               external &&
-                              button('adoptDesktop', () =>
+                              button('adoptDesktop', () => {
+                                confirmRestart(null)
                                 confirmAdoption({
                                   id: control.id,
                                   revision: data.revision,
-                                }),
+                                })
+                              }),
+                            desktop &&
+                              control &&
+                              !locked &&
+                              (external || (hasPower && powered)) &&
+                              h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  ref: restartButton,
+                                  onClick: () => {
+                                    fail(null)
+                                    confirmAdoption(null)
+                                    confirmUpgrade(null)
+                                    confirmStop(null)
+                                    confirmRestart({
+                                      id: control.id,
+                                      revision: data.revision,
+                                      adopt: external,
+                                    })
+                                  },
+                                },
+                                t('restartDesktop'),
                               ),
                             canRemove &&
                               button(uninstallLabel, () =>
@@ -1390,7 +1526,7 @@ window.__ModuleLoader__.load({
                             action,
                           ),
                       ),
-                      desktop && hasPower && powered && h('small', null, t('desktopPowerHint')),
+                      desktop && hasPower && powered && !restarting && h('small', null, t('desktopPowerHint')),
                       fold(
                         removing &&
                           h(
@@ -1436,7 +1572,11 @@ window.__ModuleLoader__.load({
                           button('acknowledge', () => request(kind, 'acknowledge')),
                         ),
                       conflict && h('p', null, t(desktop ? 'localInUse' : 'desktopInUse')),
-                      external && !adopting && !unhealthy && h('p', null, t('externalService')),
+                      external &&
+                        !adopting &&
+                        !restarting &&
+                        !unhealthy &&
+                        h('p', null, t(desktop ? 'desktopExternalService' : 'externalService')),
                       adopting &&
                         h(
                           'div',
@@ -1464,7 +1604,63 @@ window.__ModuleLoader__.load({
                             true,
                           ),
                         ),
-                      problem && h('p', { role: 'alert' }, t(problem)),
+                      restarting &&
+                        h(
+                          'div',
+                          {
+                            className: 'odc-update odc-restart-dialog',
+                            role: 'alertdialog',
+                            'aria-label': t('restartDesktop'),
+                            'aria-describedby': 'odc-restart-notice',
+                          },
+                          h('strong', null, t('restartDesktop')),
+                          h(
+                            'p',
+                            { id: 'odc-restart-notice' },
+                            t(restartIntent.adopt ? 'adoptRestartNotice' : 'restartDesktopNotice'),
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              autoFocus: true,
+                              onClick: cancelRestart,
+                            },
+                            t('cancel'),
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'odc-restart-confirm',
+                              onClick: () => {
+                                restartFocus.current = 'result'
+                                if (restartIntent.adopt) {
+                                  const targetId = restartIntent.id
+                                  request(kind, 'adoptDesktop', { id: targetId }, false, (state) => {
+                                    const nextControl = state.desktopControl
+                                    if (
+                                      nextControl?.id !== targetId ||
+                                      nextControl.state !== 'running' ||
+                                      nextControl.external
+                                    )
+                                      return { error: 'changed' }
+                                    return {
+                                      action: 'restartDesktop',
+                                      input: { id: targetId },
+                                      phase: 'stopping',
+                                    }
+                                  })
+                                } else {
+                                  manage('restart', restartIntent)
+                                }
+                              },
+                            },
+                            t(restartIntent.adopt ? 'adoptAndRestart' : 'restartNow'),
+                          ),
+                        ),
+                      problem &&
+                        h('p', { role: 'alert', ref: alertRef, tabIndex: -1 }, t(problem)),
                       localBusy && installation && h('p', { role: 'status' },
                         t('lastProgress').replace('{time}', new Date(installation.updatedAt).toLocaleTimeString()),
                         Date.now() - installation.updatedAt >= 120000 && h('strong', null, ' ', t('slowInstall')),
@@ -1489,6 +1685,7 @@ window.__ModuleLoader__.load({
                         update &&
                           !adopting &&
                           !removing &&
+                          !restarting &&
                           !locked &&
                           h(
                             'p',
@@ -1525,6 +1722,7 @@ window.__ModuleLoader__.load({
                                   className: 'odc-upgrade',
                                   onClick: () => {
                                     fail(null)
+                                    confirmRestart(null)
                                     confirmUpgrade({
                                       ...(desktop
                                         ? data.desktopStoppedOffer || {
@@ -1661,7 +1859,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('sidebar.panellist', () =>
           ctx.slots.register(
             { name: 'sidebar.panellist', id: 'opendirector', order: 6, label: () => t('title') },
-            ({ size }) => h('img', { src: icon, width: size, height: size, alt: '' }),
+            SidebarIcon,
           ),
         )
       },

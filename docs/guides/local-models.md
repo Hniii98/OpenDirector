@@ -10,9 +10,9 @@ Open **Settings → General → Local models folder**. Click **Choose folder**, 
 2. With no selection, OpenDirector checks `HF_HUB_CACHE`, then `hub` under `HF_HOME`, then `huggingface/hub` under `XDG_CACHE_HOME`.
 3. Otherwise, the cache defaults to `~/.cache/huggingface/hub`.
 
-Use **Clear selection** to follow the environment or defaults again. Changes take effect immediately. System variables and existing files stay unchanged. H3 and MOSS download new weights to this cache. They can still read matching weights from the installation’s `models` folder when missing from the cache.
+Use **Clear selection** to follow the environment or defaults again. Changes take effect immediately. System variables and existing files stay unchanged. Windows ComfyUI models download new weights to this cache. They can still read matching weights from the installation’s `models` folder when missing from the cache.
 
-Open **Change storage locations** in Windows MOSS setup or **Settings → General**. The project data folder holds projects, assets and project records. Inference environments default to its `.opendirector/local-inference/` subfolder. Choose a trusted private folder. App configuration stays under `~/.opendirector` by default. Change only **Local models folder** for weights and cache. Setup rechecks space automatically. Changing the project folder saves the current project and refreshes the workspace. Wait for tasks to finish and stop local models before switching. Existing files stay in place. Changing projects may require preparing the environment again.
+Open **Change storage locations** in Windows ComfyUI image model setup or **Settings → General**. The project data folder holds projects, assets and project records. Inference environments default to its `.opendirector/local-inference/` subfolder. Choose a trusted private folder. App configuration stays under `~/.opendirector` by default. Change only **Local models folder** for weights and cache. Setup rechecks space automatically. Changing the project folder saves the current project and refreshes the workspace. Wait for tasks to finish and stop local models before switching. Existing files stay in place. Changing projects may require preparing the environment again.
 
 ## Model library
 
@@ -28,11 +28,11 @@ Cards and list rows use the publisher avatar bundled with the app. If no avatar 
 
 **Weights** lists cached catalog revisions and their dependencies. Open a snapshot folder entry to copy its path. Select a linked deployment to manage it. Remove all linked deployments before deleting a revision. Check other applications that use the same cache first. Shared files can reduce the space reclaimed.
 
-On Windows, **Overall setup** tracks three stages for MOSS-Image-SFT. It prepares the environment and dependencies, downloads the model weights, then starts and registers the model. Each stage can take a different amount of time. **Current file** shows the percentage and speed for one package and resets for each new file. When the size is unknown, the panel shows bytes received. **All weights** measures the combined bytes of the required weights, including verified files reused from the cache. The model is available when the status changes to **Running**.
+On Windows, **Overall setup** tracks three stages for ComfyUI image models. It prepares the environment and dependencies, downloads the model weights, then starts and registers the model. Each stage can take a different amount of time. **Current file** shows the percentage and speed for one package and resets for each new file. When the size is unknown, the panel shows bytes received. **All weights** measures the combined bytes of the required weights, including verified files reused from the cache. The model is available when the status changes to **Running**.
 
 **Download source** identifies the selected mirror or official index. If pip reports a different host for the file link, **File host** shows it separately.
 
-On Windows x64, open **MiniMax H3 Lite** to select video modes, review the hardware check and per-volume space plan in GiB, and accept the license before downloading. The plan deduplicates shared weights, deducts cached files, and separates new download, long-term usage, install peak and any deficit. Install peak is the additional space still needed on the target volume without double-counting cached files, so it can be lower than long-term usage. The service can run before a workflow loads the weights. See [Local H3](../development/local-h3-runtime.md).
+On Windows (x64 or ARM64), open **MiniMax H3 Lite** to select video modes, review the hardware check and per-volume space plan in GiB, and accept the license before downloading. The plan deduplicates shared weights, deducts cached files, and separates new download, long-term usage, install peak and any deficit. Install peak is the additional space still needed on the target volume without double-counting cached files, so it can be lower than long-term usage. The service can run before a workflow loads the weights. See [Local H3](../development/local-h3-runtime.md).
 
 ## Deployment and service logs
 
@@ -41,6 +41,23 @@ Open **Installation details** during setup or **Logs** in **Deployments**. After
 Select the search icon to find text or the copy icon to copy the visible log. Select **Expand** to review earlier attempts, filter by stage or severity, or download the log. If setup fails, **Technical details** opens automatically. Review the suggested fix before retrying. A shared runtime file may include errors from other models.
 
 The latest 30 attempts per recipe have stage boundaries. Older unindexed files are available separately. Each stage shows recent output up to 64 KiB, 800 lines and 4096 characters per line. Copy and download use the filtered view. **Copy diagnostics** includes the device, engine, attempt and last 80 unfiltered displayed lines. Review the content before sharing, even after automatic credential masking.
+
+## Inspect the inference host from the CLI
+
+Start OpenDirector and run these commands in a separate terminal. For another workspace, put `--url <server>` before `model`. The CLI reads the running host’s vLLM-Omni manager without starting a project, installing a runtime or downloading weights. In an agent session use `model local` for the public inventory.
+
+```sh
+opendirector model preflight --json
+opendirector model status --recipe qwen3-asr-0.6b-cuda --json
+```
+
+Both commands print JSON. Add `--json` for one line and `--recipe` to select one host recipe. An empty deployment list means no matching deployment exists. Repeat the status query to read the current state, progress and any error code.
+
+Preflight reports the GPU and driver when detected, RAM, free bytes for the runtime and weight cache separately, and the runtime’s pinned Python, uv and package versions. The pins describe the planned environment. Each recipe shows the same platform requirements as Settings.
+
+`downloadBytes` estimates the full model download before reusing cached weights. For Metal MOSS-Image, this total includes the default Turbo LoRA when it is missing. The included amount appears as `adapterBytes`. For CUDA four-step images, allow another `mergedBytes` in the weights folder.
+
+On Linux, `unsupportedReason` distinguishes an unsupported platform, no visible GPU (including a failed probe) and insufficient total VRAM. Check driver compatibility and current free VRAM separately before deployment.
 
 ## Linux GPU setup
 
@@ -239,7 +256,7 @@ inference evidence.
 ## Local model download sources
 
 Create `download-sources.toml` in the local inference directory above and restart
-OpenDirector. All local model installers share it, including Windows H3 and MOSS.
+OpenDirector. All local model installers share it, including Windows ComfyUI models.
 The example keeps the default third-party Hugging Face mirror and replaces the PyPI
 mirror list. Only add sources you trust with your IP and requested package or model
 paths. Some models execute repository code. A matching revision alone cannot
@@ -283,7 +300,7 @@ mirrors = ["https://pypi.tuna.tsinghua.edu.cn/packages/"]
 | `torch-mac` | PyTorch nightly CPU wheel prefix. Defaults to Alibaba Cloud |
 | `github` | Prefix replacing the GitHub host for hashed wheels and archives |
 | `python` | uv managed CPython release download prefix for CUDA |
-| `huggingface` | Hub API and resolve endpoint for snapshots, dependencies, adapters and Windows MOSS |
+| `huggingface` | Hub API and resolve endpoint for snapshots, dependencies, adapters and Windows ComfyUI image models |
 | `modelscope` | ModelScope base URL for H3 files |
 | `comfyui-portable` | Proxy prefix for the full GitHub release URL. Defaults to gh-proxy.com |
 
@@ -291,7 +308,7 @@ Frozen sync tries the offline cache first. It probes the missing locked file
 if known, otherwise a universal wheel. uv checks the locked hashes.
 Hub snapshot probes check revision metadata and sample a file.
 A CDN redirect can still reach an upstream host. Windows downloads check size and
-SHA-256. For ComfyUI, setup probes a byte range of the official NVIDIA archive through the proxy and uses GitHub directly if the probe fails in auto mode. It verifies both 7zr and the archive before extraction. Setup also verifies a 2 MB C++ runtime from PyPI or its selected mirror and installs it inside the portable directory without changing Windows. These settings do not change
+SHA-256. For ComfyUI, setup probes a byte range of the official NVIDIA archive through the proxy and uses GitHub directly if the probe fails in auto mode. It verifies both 7zr and the archive before extraction. Setup also verifies a C++ runtime (~2 MB on x64 or ~3.6 MB on ARM64) from PyPI or its selected mirror and installs it inside the portable directory without changing Windows. These settings do not change
 desktop update links or remote generation services.
 
 ## Development and configuration
@@ -389,9 +406,9 @@ they do not download models or establish GPU compatibility.
 
 ## Generate images with MOSS-Image-SFT on Windows
 
-Before downloading, the setup screen verifies cached weights and shows a per-volume space plan in GiB like H3: actual new download, long-term usage, install peak, available space and any deficit. Weight size is not the first-run traffic: on a cold install the new download also includes the remaining ComfyUI runtime archive bytes (about 1.92 GiB), while the 12 GiB environment reserve is not traffic and counts only toward long-term usage and install peak. Install peak counts only additional space still needed and can be lower than long-term usage when files are cached. When the runtime archives are fully or partially cached, or the environment is ready, the plan reports cached bytes, remaining runtime download and actual ready-environment occupancy separately. When both folders share a drive, the two requirements are added together. Changing Turbo LoRA recalculates the estimate. Free the indicated space and select **Recheck space** to continue.
+Before downloading, the setup screen verifies cached weights and shows a per-volume space plan in GiB like H3: actual new download, long-term usage, install peak, available space and any deficit. Weight size is not the first-run traffic: on a cold install the new download also includes the remaining ComfyUI runtime archive bytes (about 1.92 GiB on x64 or 1.77 GiB on ARM64), while the 12 GiB environment reserve is not traffic and counts only toward long-term usage and install peak. Install peak counts only additional space still needed and can be lower than long-term usage when files are cached. When the runtime archives are fully or partially cached, or the environment is ready, the plan reports cached bytes, remaining runtime download and actual ready-environment occupancy separately. When both folders share a drive, the two requirements are added together. Changing Turbo LoRA recalculates the estimate. Free the indicated space and select **Recheck space** to continue.
 
-On Windows x64, choose **MOSS-Image-SFT** with **ComfyUI · CUDA** in the local model library.
+On Windows (x64 or ARM64), choose **MOSS-Image-SFT** with **ComfyUI · CUDA** in the local model library.
 OpenDirector checks the NVIDIA GPU and driver before setup and checks PyTorch CUDA access at startup.
 Setup selects the diffusion model by GPU memory. A 16 GB or larger card uses BF16.
 A 12 GB card uses INT8. On 6 GB and 8 GB cards, ComfyUI also offloads weights to system memory.
@@ -434,3 +451,13 @@ Startup and encoding can take minutes. Queued jobs stop for review if the adapte
 Select **MiniMax-H3-Image** under **Local models**, check available space on each drive and choose **Download and start**. A first installation needs about 38.1 GiB of weights plus space to download and extract portable ComfyUI. Compatible shared installations are reused. System Git and Python are optional.
 
 Choose the local model in an image node or the assistant. Use a prompt alone to generate an image. To edit, put the image to change first in the references and describe the change. The first request loads the weights.
+
+## Qwen-Image-2.1-Turbo on Windows
+
+On Windows (x64 or ARM64) with an NVIDIA CUDA GPU, go to **Settings → Model connections → Local models**. Choose **Qwen-Image-2.1-Turbo** and click **Set up model**. Review the [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE). It allows non-commercial research and evaluation only. Commercial use requires a separate license.
+
+Check the space needed on each drive, accept the license if you agree, then click **Download and start**. The [Comfy-Org weights](https://huggingface.co/Comfy-Org/Qwen-Image-2.1) total about 16.1 GiB. Setup reuses a compatible ComfyUI environment or downloads and extracts the portable runtime. The first request loads the weights.
+
+We tested on Windows 11 with an RTX 3090 (24 GiB VRAM), 32 GiB of system RAM and NVIDIA driver 581.80. Minimum memory requirements are unknown. If memory runs out, close other GPU apps and retry at 1024 × 1024 with one reference image for edits.
+
+Choose the local model in an image node or the assistant. Use a prompt alone to generate an image. For edits, add the image to change first. You can use up to ten images in total. Refer to them in order, for example, `Keep the shape of the cup in <image1> and give it the blue glaze from <image2>.`

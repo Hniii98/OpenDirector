@@ -29,7 +29,7 @@ The build copies the example film, the project canvas, the key visual poster, th
 ## Publish a desktop release
 
 1. Follow the [release guide](../docs/development/release.md). Check that Release checks and the latest nightly `gate-parity` passed. After the version-bump PR merges, push a new `vMAJOR.MINOR.PATCH` tag on that merge commit to the official repository. The tag must match the version in `apps/desktop/package.json`.
-2. The [Desktop release workflow](../.github/workflows/desktop-release.yml) creates or reuses a draft for that tag. macOS and Windows each build and test their installer, then attach it and its `.sha256` file to the draft. For a release that ships both platforms, expect an Apple Silicon DMG, a Windows x64 EXE, and two checksum files.
+2. The [Desktop release workflow](../.github/workflows/desktop-release.yml) creates or reuses a draft for that tag. macOS and Windows each build and test their installer, then attach it and its `.sha256` file to the draft. For a release that ships every platform, expect an Apple Silicon DMG, Windows x64 and Windows ARM64 EXEs, and their three checksum files.
 3. Complete the [desktop acceptance checks](../docs/development/desktop.md#delivery-boundary) for each platform you plan to publish. In **Releases**, open the draft, verify its assets, review the English release notes, and click **Publish release**. Retry failed packaging jobs while the release is still a draft.
 4. Publishing the release triggers a Website build on `main`. When the AtomGit mirror is enabled, [Mirror release to AtomGit](../.github/workflows/mirror-release.yml) syncs the release first and then starts the Website build; otherwise the Website workflow starts the build directly. For each platform, the build selects the highest official version with an uploaded installer for that architecture. Both language pages use that release's version label and release notes link; the Chinese page uses the AtomGit download URL when the mirror is enabled. If you add an installer after publication, run **Actions > Website > Run workflow** on `main` to refresh the site.
 
@@ -37,7 +37,7 @@ The hero badge follows the resolved installers. The Releases section in `website
 
 A Windows-only release updates the Windows download. Mac users keep the latest available Mac package. Until a platform has an official installer, its download points to the [tested desktop preview](https://github.com/FayeSpica/OpenDirector/releases/tag/v0.1.4-desktop-test.23) and carries a test-build label. If the GitHub API request fails, the build stops and the previous deployment stays online.
 
-OpenDirector includes the version in each installer filename. GitHub's `releases/latest/download/<filename>` looks for that exact file in the repository's latest release. Resolving the assets at build time keeps both downloads usable even when they come from different tags. Updating an installed desktop app is tracked in [#367](https://github.com/ThinkFlowLab/OpenDirector/issues/367).
+OpenDirector includes the version in each installer filename. GitHub's `releases/latest/download/<filename>` looks for that exact file in the repository's latest release. Resolving the assets at build time keeps every download usable even when the installers come from different tags. Updating an installed desktop app is tracked in [#367](https://github.com/ThinkFlowLab/OpenDirector/issues/367).
 
 ## 中文
 
@@ -55,12 +55,12 @@ OpenDirector includes the version in each installer filename. GitHub's `releases
 
 1. 具有 Maintain 或 Admin 权限的维护者打开官方仓库 `ThinkFlowLab/OpenDirector` 的 **Settings > Pages**，在 **Build and deployment** 中将 **Source** 设为 **GitHub Actions**。仓库提供了 [Website 工作流](../.github/workflows/website.yml)，其中已声明部署权限，使用 GitHub 内置令牌。
 2. 将网站改动合入 `main`。Website 会构建网站并运行 Chromium 检查，通过后部署到 `github-pages` 环境。PR 只运行检查。需要手动部署时，打开 **Actions > Website > Run workflow**，选择 `main`，点击 **Run workflow**。
-3. `deploy` 成功后，分别打开[网站入口](https://thinkflowlab.github.io/OpenDirector/)、[英文页](https://thinkflowlab.github.io/OpenDirector/en/)和[简体中文页](https://thinkflowlab.github.io/OpenDirector/zh-cn/)。切换语言，确认两个平台的下载链接指向预期的 Release 附件。检查两个语言页的 canonical 是否各自指向自身，`hreflang` 是否包含两个语言页和 `x-default` 入口，以及[站点地图](https://thinkflowlab.github.io/OpenDirector/sitemap.xml)是否列出首页、指南目录和指南的中英文网址。打开一篇指南，并确认切换语言后仍打开同一篇指南。如需回退网站，在 `main` 撤销对应改动。
+3. `deploy` 成功后，分别打开[网站入口](https://thinkflowlab.github.io/OpenDirector/)、[英文页](https://thinkflowlab.github.io/OpenDirector/en/)和[简体中文页](https://thinkflowlab.github.io/OpenDirector/zh-cn/)。切换语言，确认各平台的下载链接指向预期的 Release 附件。检查两个语言页的 canonical 是否各自指向自身，`hreflang` 是否包含两个语言页和 `x-default` 入口，以及[站点地图](https://thinkflowlab.github.io/OpenDirector/sitemap.xml)是否列出首页、指南目录和指南的中英文网址。打开一篇指南，并确认切换语言后仍打开同一篇指南。如需回退网站，在 `main` 撤销对应改动。
 
 ### 发布桌面版
 
 1. 按[版本发布指南](../docs/development/release.md)确认 Release checks 和最近一次 nightly 的 `gate-parity` 均已通过。版本号 PR 合入 `main` 后，在该合入提交上打新的 `vMAJOR.MINOR.PATCH` 标签并推到官方仓库。标签中的版本号须与 `apps/desktop/package.json` 一致。
-2. [Desktop release 工作流](../.github/workflows/desktop-release.yml)会为该标签创建或复用 Release 草稿。macOS 和 Windows 各自打包，通过本机安装和启动检查后，把安装包和对应的 `.sha256` 文件上传到同一份草稿。两个平台都发布时，草稿应包含 Apple Silicon DMG、Windows x64 EXE 和两份校验文件。
+2. [Desktop release 工作流](../.github/workflows/desktop-release.yml)会为该标签创建或复用 Release 草稿。macOS 和 Windows 各自打包，通过本机安装和启动检查后，把安装包和对应的 `.sha256` 文件上传到同一份草稿。全平台发布时，草稿应包含 Apple Silicon DMG、Windows x64 与 Windows ARM64 两个 EXE，以及对应的三份校验文件。
 3. 维护者在各发布平台完成[桌面版验收](../docs/development/desktop.zh-CN.md)，再到 **Releases** 打开草稿，核对附件和英文发布说明，点击 **Publish release**。如果打包任务失败，在草稿状态下重跑。
 4. 公开 Release 后，Website 会在 `main` 上重新构建。启用 AtomGit 镜像时，[Mirror release to AtomGit](../.github/workflows/mirror-release.yml) 会先同步附件，再启动 Website 构建；未启用时由 Website 工作流直接启动。对每个平台，构建脚本选取包含对应架构安装包的最高正式版本。两个语言页面都使用该 Release 的版本号和发布说明链接；启用镜像后，中文页使用 AtomGit 的下载地址。如果在公开后补传了安装包，到 **Actions > Website > Run workflow** 选择 `main` 刷新网站即可。
 
@@ -68,4 +68,4 @@ OpenDirector includes the version in each installer filename. GitHub's `releases
 
 如果本次只发 Windows 包，Windows 下载会更新，Mac 用户仍能下载已有的最新 Mac 包。某个平台首次发布正式安装包前，网站提供[已验证的桌面测试版](https://github.com/FayeSpica/OpenDirector/releases/tag/v0.1.4-desktop-test.23)，并标明「测试版」。如果请求 GitHub API 失败，本次构建停止，线上继续使用上一次成功部署的页面。
 
-OpenDirector 的安装包文件名含版本号。GitHub 的 `releases/latest/download/<文件名>` 只在仓库最新 Release 中查找该文件。构建时按平台查找附件，即使两个安装包来自不同标签，也能给出各自的下载地址。已安装桌面应用的升级由 [#367](https://github.com/ThinkFlowLab/OpenDirector/issues/367) 跟进。
+OpenDirector 的安装包文件名含版本号。GitHub 的 `releases/latest/download/<文件名>` 只在仓库最新 Release 中查找该文件。构建时按平台查找附件，即使各安装包来自不同标签，也能给出各自的下载地址。已安装桌面应用的升级由 [#367](https://github.com/ThinkFlowLab/OpenDirector/issues/367) 跟进。

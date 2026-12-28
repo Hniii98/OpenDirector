@@ -104,8 +104,9 @@ export async function smokeWindow({ window, host, getLocale }) {
     await assertClipboardWrite(window, 'opendirector-smoke-click', true);
   }
   const searchButton = await waitFor(() => window.webContents.executeJavaScript(`(() => {
-    const button = document.querySelector('.od-sidebar-search-toggle');
-    if (!button) return null;
+    const sidebar = document.querySelector('.od-project-sidebar');
+    const button = sidebar?.querySelector('.od-sidebar-search-toggle');
+    if (!button || Math.round(sidebar.getBoundingClientRect().left) !== 0) return null;
     const { x, y, width, height } = button.getBoundingClientRect();
     const point = { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
     return button.contains(document.elementFromPoint(point.x, point.y)) ? point : null;
@@ -358,51 +359,97 @@ async function smokeVideoFullscreen(window) {
   window.focus();
   webContents.focus();
   await waitFor(() => window.isFocused(), 'Desktop window could not take focus before video fullscreen');
-  const video = 'video.cw-video-preview';
-  const point = await waitFor(() => webContents.executeJavaScript(`(async () => {
-    const video = document.querySelector('${video}');
-    if (!video?.poster) return null;
-    const { x, y, width, height } = video.getBoundingClientRect();
-    const point = { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
-    if (document.elementFromPoint(point.x, point.y) !== video) return null;
-    const poster = new Image();
-    poster.src = video.poster;
-    await poster.decode();
-    return poster.naturalWidth > 0 ? point : null;
-  })()`), 'The dropped video poster did not render in the canvas viewport');
-  webContents.sendInputEvent({ type: 'mouseMove', ...point });
-  await waitFor(() => webContents.executeJavaScript(
-    `Boolean(document.querySelector('${video}')?.videoWidth)`),
-  'Hovering the dropped video did not decode the original');
-  const button = await waitFor(() => webContents.executeJavaScript(`(() => {
-    const frame = document.querySelector('${video}').closest('.cw-video-frame');
-    const button = frame.querySelector('button[aria-label="Full screen"], button[aria-label="全屏"]');
-    if (!button) return null;
-    const { x, y, width, height } = button.getBoundingClientRect();
-    const point = { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
-    return button.contains(document.elementFromPoint(point.x, point.y)) ? point : null;
-  })()`), 'The dropped video did not show a clickable fullscreen control');
-  await capture('video-inline');
-  webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...button });
-  webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...button });
-  try {
-    await waitFor(async () => window.isFullScreen() && await webContents.executeJavaScript(
-      `document.fullscreenElement?.matches('${video}') === true`),
-    'Clicking the dropped video fullscreen control did not enter fullscreen');
-  } finally {
-    await capture('video-after-fullscreen-click');
+  const collapsedChat = await webContents.executeJavaScript(`(() => {
+    const collapse = document.querySelector('.cw-assistant-collapse');
+    if (!collapse) return false;
+    collapse.click();
+    return true;
+  })()`);
+  if (collapsedChat) {
+    await waitFor(() => webContents.executeJavaScript(
+      "document.querySelector('.cw-workspace')?.dataset.assistantOpen === 'false' && Math.round(document.querySelector('.react-flow').getBoundingClientRect().right) >= innerWidth - 2",
+    ), 'Assistant panel did not collapse before video fullscreen');
   }
-  webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
-  webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-  await waitFor(async () => !window.isFullScreen() && await webContents.executeJavaScript(
-    'document.fullscreenElement === null'), 'Escape did not return the dropped video to the canvas');
-  await capture('video-after-fullscreen-exit');
-  await waitFor(() => webContents.executeJavaScript('!navigator.userActivation.isActive'), 'Video fullscreen user activation did not expire');
-  const automaticFullscreen = await webContents.executeJavaScript(`Promise.race([
-    document.querySelector('${video}').requestFullscreen().then(() => 'entered', error => error.name),
-    new Promise(resolve => setTimeout(() => resolve('pending'), 2000)),
-  ])`);
-  if (automaticFullscreen !== 'TypeError') throw new Error(`Unexpected automatic video fullscreen result: ${automaticFullscreen}`);
+  const video = 'video.cw-video-preview';
+  try {
+    const point = await waitFor(() => webContents.executeJavaScript(`(async () => {
+      const video = document.querySelector('${video}');
+      if (!video?.poster) return null;
+      const { x, y, width, height } = video.getBoundingClientRect();
+      const point = { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
+      if (document.elementFromPoint(point.x, point.y) !== video) return null;
+      const poster = new Image();
+      poster.src = video.poster;
+      await poster.decode();
+      return poster.naturalWidth > 0 ? point : null;
+    })()`), 'The dropped video poster did not render in the canvas viewport');
+    webContents.sendInputEvent({ type: 'mouseMove', ...point });
+    await waitFor(() => webContents.executeJavaScript(
+      `Boolean(document.querySelector('${video}')?.videoWidth)`),
+    'Hovering the dropped video did not decode the original');
+    let button;
+    let buttonState;
+    let fitted = false;
+    try {
+      button = await waitFor(async () => {
+        buttonState = await webContents.executeJavaScript(`(() => {
+          const video = document.querySelector('${video}');
+          const frame = video?.closest('.cw-video-frame');
+          const btn = frame?.querySelector('button[aria-label="Full screen"], button[aria-label="全屏"]');
+          const vr = video?.getBoundingClientRect();
+          const br = btn?.getBoundingClientRect();
+          const pt = br ? { x: Math.round(br.x + br.width / 2), y: Math.round(br.y + br.height / 2) } : null;
+          const hit = pt ? document.elementFromPoint(pt.x, pt.y) : null;
+          return {
+            ok: Boolean(btn && hit && btn.contains(hit)),
+            point: pt,
+            viewport: [innerWidth, innerHeight, devicePixelRatio],
+            controlsVisible: frame?.classList.contains('is-controls-visible') ?? false,
+            videoRect: vr ? [Math.round(vr.left), Math.round(vr.top), Math.round(vr.right), Math.round(vr.bottom)] : null,
+            buttonRect: br ? [Math.round(br.left), Math.round(br.top), Math.round(br.right), Math.round(br.bottom)] : null,
+            hit: hit ? { tag: hit.tagName, className: String(hit.className ?? '') } : null,
+          };
+        })()`);
+        if (buttonState?.ok) return buttonState.point;
+        if (!fitted) {
+          fitted = true;
+          await webContents.executeJavaScript("document.querySelector('.cw-zoom-button')?.click()");
+          await delay(50);
+          await webContents.executeJavaScript("document.querySelector('.cw-zoom-menu > button')?.click()");
+          await delay(300);
+        }
+        return null;
+      }, 'The dropped video did not show a clickable fullscreen control');
+    } catch (error) {
+      throw new Error(`${error.message}: ${JSON.stringify(buttonState)}`, { cause: error });
+    }
+    await capture('video-inline');
+    webContents.sendInputEvent({ type: 'mouseMove', ...button });
+    webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...button });
+    webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...button });
+    try {
+      await waitFor(async () => window.isFullScreen() && await webContents.executeJavaScript(
+        `document.fullscreenElement?.matches('${video}') === true`),
+      'Clicking the dropped video fullscreen control did not enter fullscreen');
+    } finally {
+      await capture('video-after-fullscreen-click');
+    }
+    webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await waitFor(async () => !window.isFullScreen() && await webContents.executeJavaScript(
+      'document.fullscreenElement === null'), 'Escape did not return the dropped video to the canvas');
+    await capture('video-after-fullscreen-exit');
+    await waitFor(() => webContents.executeJavaScript('!navigator.userActivation.isActive'), 'Video fullscreen user activation did not expire');
+    const automaticFullscreen = await webContents.executeJavaScript(`Promise.race([
+      document.querySelector('${video}').requestFullscreen().then(() => 'entered', error => error.name),
+      new Promise(resolve => setTimeout(() => resolve('pending'), 2000)),
+    ])`);
+    if (automaticFullscreen !== 'TypeError') throw new Error(`Unexpected automatic video fullscreen result: ${automaticFullscreen}`);
+  } finally {
+    if (collapsedChat) {
+      await webContents.executeJavaScript("document.querySelector('.cw-chat-button')?.click()");
+    }
+  }
 }
 
 async function smokeLargeVideo(window, host, projectId, fixture, firstLaunch) {
@@ -640,6 +687,8 @@ async function smokeTraceWindows(window, projectId) {
       await evaluate(`window.open('/?${query}', '_blank', 'noopener,noreferrer'); undefined`);
       const child = await waitFor(() => BrowserWindow.getAllWindows().find(item =>
         item.getParentWindow() === window && item.webContents.getURL().includes(turn)), 'Desktop trace did not open in its own window');
+      child.show();
+      child.focus();
       const contains = text => child.webContents.executeJavaScript(
         `document.querySelector('.cw-trace-page')?.innerText.includes(${JSON.stringify(text)})`);
       await waitFor(() => contains(first), 'Trace window did not read the stored trace');

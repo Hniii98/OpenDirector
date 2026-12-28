@@ -4,6 +4,8 @@ import {
   type ChatMessage,
   type ChatTool,
   attachChat,
+  streamDecisionContinuation,
+  streamPlanConfirmation,
   ChatTurnEnded,
   conversation,
   streamedText,
@@ -13,6 +15,7 @@ import {
   draftContentIsEmpty,
 } from "../../../apps/web/src/backend/chat.ts";
 import {
+  shouldShowPlanConfirmation,
   activityProgress,
   activitySegments,
   narrationTitle,
@@ -48,6 +51,106 @@ import {
   hidePartialSuggestionMarker,
   parseSuggestedReplies,
 } from "../../../apps/web/src/features/assistant/suggestedReplies.ts";
+
+import { setLeaseRecovery } from "../../../apps/web/src/backend/api.ts";
+import type { DecisionTask } from "../../../apps/web/src/features/assistant/decisionTypes.ts";
+
+const plannedTask: DecisionTask = {
+  taskId: "task-1",
+  conversationId: "conversation-1",
+  mode: "ask",
+  runtime: "default",
+  stage: "waiting_confirmation",
+  planRevision: 1,
+  plan: {
+    revision: 1,
+    summary: "Create a video",
+    steps: [{ id: "step-1", content: "Generate footage", status: "pending" }],
+    updatedAtTurnId: "turn-1",
+  },
+  segmentTurnIds: ["turn-1"],
+};
+
+test("plan confirmation is shown for Ask and plan-only tasks, never plain Auto progress plans", () => {
+  assert.equal(shouldShowPlanConfirmation(plannedTask, "turn-1"), true);
+  assert.equal(shouldShowPlanConfirmation({ ...plannedTask, mode: "auto", planOnly: true }, "turn-1"), true);
+});
+
+test("plan confirmation belongs only to the segment that last updated the plan", () => {
+  assert.equal(shouldShowPlanConfirmation(plannedTask, "earlier-turn"), false);
+  assert.equal(shouldShowPlanConfirmation(plannedTask, undefined), false);
+  assert.equal(shouldShowPlanConfirmation({ ...plannedTask, plan: null }, "turn-1"), false);
+  assert.equal(shouldShowPlanConfirmation(null, "turn-1"), false);
+});
+
+test("Auto shows the answered plan on its own turn and hides ordinary progress", () => {
+  const task: DecisionTask = {
+    ...plannedTask, mode: "auto", taskId: "turn-1", segmentTurnIds: ["turn-1", "resume"],
+    plan: { ...plannedTask.plan!, updatedAtTurnId: "resume" },
+  };
+  assert.equal(shouldShowPlanConfirmation(task, "resume"), true);
+  assert.equal(shouldShowPlanConfirmation(task, "turn-1"), false);
+  assert.equal(shouldShowPlanConfirmation(task, "resume", "waiting_input"), false);
+  assert.equal(shouldShowPlanConfirmation({ ...task, stage: "running", plan: plannedTask.plan }, "turn-1"), false);
+  assert.equal(shouldShowPlanConfirmation({ ...task, stage: "completed", plan: plannedTask.plan }, "turn-1"), false);
+});
+
+test("plan confirmation waits until the message decision is completed or invalidated", () => {
+  for (const [status, visible] of [
+    ["completed", true], ["invalidated", true], ["waiting_input", false], ["answer_saved", false],
+    ["resuming", false], ["resume_failed", false], ["status_unknown", false],
+  ] as const) {
+    assert.equal(shouldShowPlanConfirmation(plannedTask, "turn-1", status), visible, status);
+  }
+});
+
+test("an answered question exposes revision controls only for plans with prior writes", () => {
+  const answered = { ...plannedTask, stage: "answer_saved" as const };
+  for (const [receipt, visible] of [
+    ["applied", true], ["accepted", true], ["noop", true], ["rejected", false], ["verified", false],
+  ] as const) {
+    const task = { ...answered, acceptedReceipts: [{ callId: "cli:op", status: receipt }] };
+    assert.equal(shouldShowPlanConfirmation(task, "turn-1", "waiting_input"), false);
+    for (const status of ["answer_saved", "resume_failed"] as const) {
+      assert.equal(shouldShowPlanConfirmation(task, "turn-1", status), visible, `${receipt} / ${status}`);
+      assert.equal(shouldShowPlanConfirmation({ ...task, mode: "auto" }, "turn-1", status), visible);
+      assert.equal(shouldShowPlanConfirmation(task, "earlier-turn", status), false);
+    }
+  }
+});
+
+test("an interrupted continuation keeps the partial plan and its manual revision on the owning turn", () => {
+  const plan = {
+    ...plannedTask.plan!,
+    steps: [
+      { id: "write", content: "Save storyboard", status: "completed" as const, operationId: "op" },
+      { id: "inspect", content: "Check ending", status: "pending" as const },
+    ],
+  };
+  const interrupted: DecisionTask = {
+    ...plannedTask, stage: "status_unknown", plan, segmentTurnIds: ["turn-1", "continuation"],
+    acceptedReceipts: [{ callId: "cli:op", status: "applied" }],
+  };
+  assert.equal(shouldShowPlanConfirmation(interrupted, "continuation"), false);
+  assert.equal(shouldShowPlanConfirmation(interrupted, "turn-1", "resuming"), false);
+  for (const kind of ["read", "inspection"] as const) {
+    const task: DecisionTask = {
+      ...interrupted, mode: "auto", pendingContinuationId: "continuation",
+      plan: { ...plan, steps: [{ ...plan.steps[0], kind }, plan.steps[1]] },
+      acceptedReceipts: [{ callId: "cli:op", status: "verified" }],
+    };
+    assert.equal(shouldShowPlanConfirmation(task, "turn-1", "status_unknown"), true, kind);
+    assert.equal(shouldShowPlanConfirmation(task, "continuation"), false);
+  }
+  const revised: DecisionTask = {
+    ...interrupted, stage: "waiting_confirmation", planRevision: 2,
+    plan: { ...plan, revision: 2, modelAuthored: false },
+  };
+  for (const task of [interrupted, revised]) {
+    assert.equal(shouldShowPlanConfirmation(task, "turn-1", "status_unknown"), true);
+    assert.equal(shouldShowPlanConfirmation({ ...task, mode: "auto" }, "turn-1", "status_unknown"), true);
+  }
+});
 
 // Assistant Activity
 const tool = (id: string, offset: number, status: ChatTool["status"] = "complete"): ChatTool => ({
@@ -445,6 +548,14 @@ test("Assistant Results — only the submitting turn gets its registered result,
       ...deleted, project: { ...project.project, id: "different-project" },
     }), empty);
     assert.equal(withPublishedAssistantResults(empty, messages.slice(1), snapshot), empty);
+    for (const segmentKind of ["continuation", "execution"] as const) {
+      const segment = { ...messages[1], id: "standalone", segmentKind, turnId: "segment" };
+      const cards = withPublishedAssistantResults(empty, [...messages, segment], deleted);
+      assert.deepEqual(cards.get("segment"), [missing]);
+      assert.deepEqual(cards.get("turn"), [missing]);
+      assert.deepEqual([...withPublishedAssistantResults(empty, [messages[0], segment], deleted).keys()], ["segment"]);
+      assert.equal(withPublishedAssistantResults(empty, [segment], { ...deleted, eventCursor: project.eventCursor - 1 }), empty);
+    }
   }
 });
 
@@ -597,6 +708,98 @@ test("the running turn id stays out of the conversation that drafts are saved fr
   assert.equal(result.activeTurnId, "turn-1");
   assert.equal("activeTurnId" in result.conversation, false);
   assert.equal(result.conversation.messages[0]!.status, "streaming");
+});
+
+test("an interrupted segment resumes after the last complete frame without repeating the POST", async (t) => {
+  const conversation = { conversationId: "chat", messages: [] };
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    calls.push(`${init.method ?? "GET"} ${url.split("/assistant/")[1]}`);
+    return init.method === "POST" ? sse([
+      { seq: 0, type: "start", turnId: "server-turn", chainId: "chain", conversation },
+      { seq: 1, type: "delta", text: "first" },
+    ]) : sse([{ seq: 2, type: "end", conversation }]);
+  });
+  const events: string[] = [];
+  const record = (event: ChatEvent) => { events.push(event.type); };
+  const { signal } = new AbortController();
+  await streamDecisionContinuation("project", "answer", signal, record);
+  await streamPlanConfirmation("project", "task", 1, signal, record);
+  const resume = "GET turns/server-turn/events?conversationId=chat&after=2&chainId=chain";
+  assert.deepEqual(calls, ["POST continuations/answer", resume, "POST tasks/task/confirm-plan", resume]);
+  assert.deepEqual(events, ["start", "delta", "end", "start", "delta", "end"]);
+  const closing = new AbortController();
+  await assert.rejects(streamDecisionContinuation("project", "answer", closing.signal, () => closing.abort()),
+    { name: "AbortError" });
+  assert.equal(calls.length, 5);
+});
+
+test("streaming continuation and plan confirmation recover a lapsed lease once", async (t) => {
+  const saved = { messages: [], draft: "", assets: [], thinking: "auto", modelSelections: {} };
+  const expired = () =>
+    Response.json({ detail: "会话已过期", code: "session_expired" }, { status: 409 });
+  let renewedCount = 0;
+  setLeaseRecovery(async (projectId) => {
+    assert.equal(projectId, "project-1");
+    renewedCount += 1;
+    return true;
+  });
+  t.after(() => setLeaseRecovery(undefined));
+
+  let attempts = 0;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    attempts += 1;
+    if (attempts === 1 || attempts === 3) return expired();
+    assert.ok(url.includes("/continuations/cont-1") || url.includes("/tasks/task-1/confirm-plan"));
+    return sse([
+      { type: "start", turnId: "seg-1", conversation: saved },
+      { type: "end", turnId: "seg-1", nextTurnId: null, conversation: saved, error: null },
+    ]);
+  });
+
+  const seen: string[] = [];
+  const record = (event: ChatEvent) => seen.push(event.type);
+  await streamDecisionContinuation("project-1", "cont-1", new AbortController().signal, record);
+  await streamPlanConfirmation("project-1", "task-1", 1, new AbortController().signal, record);
+  assert.equal(renewedCount, 2);
+  assert.equal(attempts, 4);
+  assert.deepEqual(seen, ["start", "end", "start", "end"]);
+});
+
+test("an interrupted chained turn after nextTurnId is still reported as interrupted", async (t) => {
+  const saved = { messages: [], draft: "", assets: [], thinking: "auto", modelSelections: {} };
+  t.mock.method(globalThis, "fetch", async () =>
+    sse([
+      { type: "start", turnId: "turn-1", conversation: saved },
+      { type: "end", turnId: "turn-1", nextTurnId: "turn-2", conversation: saved, error: null },
+      { type: "start", turnId: "turn-2", conversation: saved },
+      { type: "delta", text: "一半" },
+    ]),
+  );
+  await assert.rejects(
+    attachChat("project-1", "turn-1", new AbortController().signal, () => {}),
+    /中断|interrupted/i,
+  );
+});
+
+test("streaming lease recovery is bounded and leaves unrelated conflicts intact", async (t) => {
+  let renewals = 0;
+  setLeaseRecovery(async () => { renewals += 1; return true; });
+  t.after(() => setLeaseRecovery(undefined));
+  let code = "session_expired";
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ detail: "Rejected", code }, { status: 409 }),
+  );
+  const continueTurn = () => streamDecisionContinuation(
+    "project", "continuation", new AbortController().signal, () => {},
+  );
+  await assert.rejects(continueTurn(), { code: "session_expired", status: 409 });
+  assert.equal(fetch.mock.calls.length, 2);
+  assert.equal(renewals, 1);
+  code = "decision_answer_conflict";
+  await assert.rejects(continueTurn(), { code, status: 409, message: "Rejected" });
+  assert.equal(fetch.mock.calls.length, 3);
+  assert.equal(renewals, 1);
 });
 
 test("a replace event overwrites the streamed draft while deltas append", async (t) => {
@@ -917,6 +1120,9 @@ test("Assistant Tool Text — setActiveLocale / assistantToolText", () => {
       ["csv_invalid", /引号是否成对/, /unclosed quotes/],
       ["csv_empty", /添加数据/, /Add data/],
       ["csv_limit", /分成较小/, /Split it into smaller/],
+      ["csv_page_input", /选择逗号分隔文件/, /Choose a CSV/],
+      ["csv_cursor", /第一页/, /first page/],
+      ["csv_record_limit", /拆分过长的记录/, /Split the long record/],
       ["xlsx_invalid", /另存为未加密/, /save an unencrypted/],
       ["xlsx_empty", /取消隐藏/, /unhide/],
       ["xlsx_limit", /拆分工作表/, /Split the sheets/],
@@ -1058,5 +1264,24 @@ test("Conversation Empty — conversationIsEmpty / empty", () => {
     assert.equal(conversationIsEmpty({...empty(), draftContent: numeric}), false);
     assert.equal(conversationIsEmpty({...empty(), draftContent: flag}), false);
     assert.equal(conversationIsEmpty({...empty(), draftContent: object}), false);
+  }
+});
+
+test("decision tool errors show the action to take in both locales", () => {
+  const cases = [
+    ["decision_answer_conflict", "A different answer was submitted in another tab. Review the saved answer before continuing.", "其他页面已提交不同答案，请核对已保存的回答后再继续。"],
+    ["decision_version_invalidated", "This question is no longer valid. Check the current task status before continuing.", "该问题已失效，请查看当前任务状态后再继续。"],
+    ["task_waiting_input", "Answer the current question before continuing this task.", "请先回答当前问题，再继续任务。"],
+    ["plan_confirmation_required", "Confirm the current plan before modifying the project or starting generation.", "请先确认当前计划，再修改工程或发起生成。"],
+    ["project_assistant_busy", "A reply is still running. Wait for it to finish and try again.", "当前回复仍在进行中，请等回复结束后重试。"],
+    ["plan_step_reexecution_required", "Choose which completed steps to keep or run again before adjusting the plan.", "请先选择哪些已完成的步骤要保留或重新执行，再调整计划。"],
+    ["plan_revision_stale", "The plan changed. Review the latest version before continuing.", "计划已更新，请查看最新版本后再继续。"],
+    ["continuation_status_unknown", "The last result is unconfirmed. The request was not resent automatically.", "上次结果未确认，未自动重复发送。"],
+  ];
+  for (const [code, english, chinese] of cases) {
+    setActiveLocale("en-US");
+    assert.equal(assistantToolText("后端拒绝了操作", undefined, code), english);
+    setActiveLocale("zh-CN");
+    assert.equal(assistantToolText("Backend rejected the operation", undefined, code), chinese);
   }
 });

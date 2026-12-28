@@ -265,17 +265,17 @@ export function primeRoutedWorkspace() {
   return routedOpening;
 }
 
+export function lastWorkspaceProjectId() {
+  try { return localStorage.getItem(lastKey) ?? undefined; }
+  catch { return undefined; }
+}
+
 async function loadInitialWorkspace(): Promise<CanvasDocument> {
   const opened = primeRoutedWorkspace();
   routedOpening = undefined;
   if (opened) return opened;
   let { projects } = await listWorkspaceProjects();
-  let selected: string | undefined;
-  try {
-    selected = localStorage.getItem(lastKey) ?? undefined;
-  } catch {
-    /* Optional hint. */
-  }
+  const selected = lastWorkspaceProjectId();
   if (!projects.length) {
     const id = crypto.randomUUID();
     try {
@@ -310,9 +310,9 @@ async function loadInitialWorkspace(): Promise<CanvasDocument> {
   return document;
 }
 
-export function primeInitialWorkspace() {
+export function primeInitialWorkspace(initial?: CanvasDocument) {
   if (primedOpening) return primedOpening;
-  primedOpening = loadInitialWorkspace();
+  primedOpening = initial ? Promise.resolve(initial) : loadInitialWorkspace();
   void primedOpening.catch(() => {});
   return primedOpening;
 }

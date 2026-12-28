@@ -6,7 +6,7 @@ import {
   generationLabelKey,
   generationPhase,
 } from "../features/canvas/generationActivity.ts";
-import { generatedVideoLimitFailure, generationFailureMessage } from "../features/canvas/generationFailureText.ts";
+import { generatedVideoLimitFailure, generationFailureMessage, videoGenerationIssue } from "../features/canvas/generationFailureText.ts";
 import { getActiveLocale, tNow } from "../i18n/messages.ts";
 
 export function generationProjectionNeedsRefresh(
@@ -106,6 +106,7 @@ export function creationJobs(
       createdAt: job.createdAt ? Date.parse(job.createdAt) : undefined,
       durationKey: `generate:${spec.kind}:${job.inputSnapshot.model.modelConfigId}`,
       outputKind: spec.kind,
+      videoIssue: videoGenerationIssue(job),
       generationSource: {
         label: modelLabel(model),
         executionModel: job.harnessExecutionModelId ?? undefined,

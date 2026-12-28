@@ -15,17 +15,15 @@ from opendirector.infrastructure import local_inference, local_model_worker
 from opendirector.infrastructure.cuda_inference import MODEL, CudaInferenceBackend, inference_backend
 from opendirector.infrastructure.local_inference import LocalInferenceBackend
 from opendirector.infrastructure.local_model_worker import DownloadProgress
-from opendirector.local_h3 import hardware, supervisor
-from opendirector.local_h3.errors import LocalH3Error
-from opendirector.local_h3.manager import LocalH3Manager
+from opendirector.local_comfyui.errors import ComfyUIError
+from opendirector.local_comfyui.models.h3_lite import H3LiteManager, checks, low_vram_args
 
 pytestmark = pytest.mark.cpu
 
 
 @pytest.fixture(autouse=True)
-def isolated_localappdata(tmp_path, monkeypatch):
-    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'appdata'))
-    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+def isolated_localappdata(tmp_path, isolate_host_runtime_env):
+    isolate_host_runtime_env(tmp_path, models_root=tmp_path / 'models-root')
 
 
 # Local hardware
@@ -41,17 +39,64 @@ def test_discrete_gpus_keep_their_own_identity_and_memory(monkeypatch: pytest.Mo
         local_hardware.NvidiaGpu(uuid='GPU-B', name='Large', vram_mb=24576, driver='590.2'),
     )
     assert '--query-gpu=uuid,name,memory.total,driver_version' in query.call_args.args[0]
-    detected = hardware.checks(['t2v'], tmp_path)['detected']
+    detected = checks(['t2v'], tmp_path)['detected']
     assert detected['gpu'] == 'Large'
     assert detected['driver'] == '590.2'
     assert detected['vramMb'] == 24576
-    assert supervisor.low_vram_args() == []
+    assert low_vram_args() == []
 
 
 def test_distinguish_empty_inventory_from_invalid_output():
     for output, expected in [('', ()), ('GPU-A, GPU, N/A, 590', None), ('invalid', None)]:
         with pytest.MonkeyPatch.context() as monkeypatch:
             check_distinguish_empty_inventory_from_invalid_output(monkeypatch, output, expected)
+
+
+def test_nvidia_gpus_skips_dla_npu_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    gpu_id = 'GPU-fb70ae5b-94bb-50fa-9e8c-131ae36936e9'
+    gpu_name = 'NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU)'
+    dla_prefix = 'DLA-28469e90-187e-afc7-84f8-35a8f9c308d3, NVIDIA NPU, [N/A], 621.01'
+    base_row = f'{gpu_id}, {gpu_name}, 32768, 621.01'
+    for usage, suffix, used_mb in [(False, '', None), (True, ', 1536', 1536)]:
+        dla_row = f'{dla_prefix}, [N/A]' if usage else dla_prefix
+        stdout = f'{base_row}{suffix}\n{dla_row}\n'
+        monkeypatch.setattr(subprocess, 'run', lambda args, s=stdout, **kwargs: subprocess.CompletedProcess(args, 0, s))
+        assert local_hardware.nvidia_gpus(usage=usage) == (
+            local_hardware.NvidiaGpu(uuid=gpu_id, name=gpu_name, vram_mb=32768, driver='621.01', used_mb=used_mb),
+        )
+
+
+def test_windows_host_resolves_native_arch_from_iswow64process2(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ctypes
+    from opendirector.local_comfyui import catalog
+
+    monkeypatch.setattr(local_hardware.platform, 'system', lambda: 'Windows')
+    for proc, native, result, fallback_machine, expected in [
+        (0, 0xAA64, 1, 'AMD64', 'ARM64'),
+        (0x8664, 0xAA64, 1, 'AMD64', 'ARM64'),
+        (0, 0x8664, 1, 'ARM64', 'AMD64'),
+        (0, 0xAA64, 0, 'AMD64', 'AMD64'),
+    ]:
+        def query(_handle, proc_ptr, native_ptr, p=proc, n=native, r=result) -> int:
+            proc_ptr._obj.value, native_ptr._obj.value = p, n
+            return r
+
+        kernel32 = SimpleNamespace(
+            GlobalMemoryStatusEx=lambda _ref: 0,
+            GetCurrentProcess=Mock(return_value=1),
+            IsWow64Process2=query,
+        )
+        monkeypatch.setattr(ctypes, 'windll', SimpleNamespace(kernel32=kernel32), raising=False)
+        monkeypatch.setattr(local_hardware.platform, 'machine', lambda m=fallback_machine: m)
+        assert local_hardware.host().arch == expected
+        if expected == 'ARM64':
+            assert catalog.runtime_artifacts() == (catalog.PORTABLE_ARM64, catalog.EXTRACTOR, catalog.MSVC_ARM64)
+            assert catalog.portable_artifact() == catalog.PORTABLE_ARM64
+
+    kernel32 = SimpleNamespace(GlobalMemoryStatusEx=lambda _ref: 0)
+    monkeypatch.setattr(ctypes, 'windll', SimpleNamespace(kernel32=kernel32), raising=False)
+    monkeypatch.setattr(local_hardware.platform, 'machine', lambda: 'AMD64')
+    assert local_hardware.host().arch == 'AMD64'
 
 
 def check_distinguish_empty_inventory_from_invalid_output(
@@ -95,42 +140,52 @@ def check_h3_checks_the_install_volume(monkeypatch: pytest.MonkeyPatch, tmp_path
         target.mkdir(parents=True)
     disk_usage = Mock(wraps=shutil.disk_usage)
     monkeypatch.setattr(shutil, 'disk_usage', disk_usage)
+    monkeypatch.setattr(local_hardware, 'host', lambda: local_hardware.Host(
+        system='Windows', arch='AMD64', memory_bytes=32 << 30))
     monkeypatch.setattr(local_hardware, 'nvidia_gpus', lambda: ())
-    report = LocalH3Manager(target).hardware(['t2v'])
+    report = H3LiteManager(target).hardware(['t2v'])
     disk_usage.assert_called_once_with((target if has_install_dir else volume).resolve())
     assert report['detected']['diskFreeBytes'] > 0
     assert target.exists() is has_install_dir
 
 
-def test_windows_arm_does_not_pass_x64_check(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    host = local_hardware.Host(system='Windows', arch='ARM64', memory_bytes=32 << 30)
-    monkeypatch.setattr(local_hardware, 'host', lambda: host)
+def test_windows_arm64_and_x64_pass_os_check_while_other_hosts_fail(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(local_hardware, 'nvidia_gpus', lambda: ())
-    rows = hardware.checks(['t2v'], tmp_path)['checks']
-    os_check = next(row for row in rows if row['id'] == 'os')
-    assert not os_check['ok']
-    assert os_check['detected'] == 'Windows ARM64'
+    for system, arch, ok, label in [
+        ('Windows', 'AMD64', True, 'Windows x64'),
+        ('Windows', 'ARM64', True, 'Windows ARM64'),
+        ('Windows', 'x86', False, 'Windows x86'),
+        ('Linux', 'x86_64', False, 'Linux x86_64'),
+    ]:
+        host = local_hardware.Host(system=system, arch=arch, memory_bytes=32 << 30)
+        monkeypatch.setattr(local_hardware, 'host', lambda host=host: host)
+        rows = checks(['t2v'], tmp_path)['checks']
+        os_check = next(row for row in rows if row['id'] == 'os')
+        assert os_check['ok'] is ok
+        assert os_check['detected'] == label
+        assert os_check['required'] == 'Windows x64 / ARM64'
 
 
-def test_h3_install_and_start_require_windows_x64(tmp_path_factory):
-    for arch, supported in [('AMD64', True), ('x86_64', True), ('ARM64', False)]:
+def test_h3_install_and_start_require_supported_windows_arch(tmp_path_factory):
+    for arch, supported in [('AMD64', True), ('x86_64', True), ('ARM64', True), ('aarch64', True), ('x86', False)]:
         with pytest.MonkeyPatch.context() as monkeypatch:
             tmp_path = tmp_path_factory.mktemp('case')
-            check_h3_install_and_start_require_windows_x64(monkeypatch, tmp_path, arch, supported)
+            check_h3_install_and_start_require_supported_windows_arch(monkeypatch, tmp_path, arch, supported)
 
 
-def check_h3_install_and_start_require_windows_x64(
+def check_h3_install_and_start_require_supported_windows_arch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, arch: str, supported: bool,
 ) -> None:
+    monkeypatch.setattr(local_hardware, '_windows_native_arch', lambda: None)
     monkeypatch.setattr(platform, 'system', lambda: 'Windows')
     monkeypatch.setattr(platform, 'machine', lambda: arch)
     root = tmp_path / 'h3'
-    manager = LocalH3Manager(root)
+    manager = H3LiteManager(root)
     assert manager.installer.status().platform_ok is supported
-    with pytest.raises(LocalH3Error) as install:
+    with pytest.raises(ComfyUIError) as install:
         manager.installer.install(accept_license=False)
     assert install.value.code == ('local_h3_license' if supported else 'local_h3_platform')
-    with pytest.raises(LocalH3Error) as start:
+    with pytest.raises(ComfyUIError) as start:
         manager.start()
     assert start.value.code == ('local_h3_not_installed' if supported else 'local_h3_platform')
     assert not root.exists()

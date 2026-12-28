@@ -223,7 +223,7 @@ type MissingWorkspaceKey = Exclude<
 const _allWorkspaceKeys: MissingWorkspaceKey extends never ? true : never = true;
 void _allWorkspaceKeys;
 
-export function createWorkspaceState(): WorkspaceState {
+export function createWorkspaceState(openAssistant = false): WorkspaceState {
   return {
     history: createHistory(createDocument()),
     historyReplaying: false,
@@ -270,7 +270,7 @@ export function createWorkspaceState(): WorkspaceState {
     welcomeOpen: false,
     activeGenerations: [],
     arrivingNodes: new Set(),
-    assistantOpen: readAssistantLayoutPreference().open,
+    assistantOpen: openAssistant || readAssistantLayoutPreference().open,
     assistantOpenRequest: 0,
     assistantSelectionRequest: 0,
     assistantSelectionSuppressed: null,
@@ -311,13 +311,13 @@ export function workspaceSetters(
   ) as WorkspaceSetters;
 }
 
-export function useWorkspaceStore(): WorkspaceState & WorkspaceSetters & {
+export function useWorkspaceStore(openAssistant = false): WorkspaceState & WorkspaceSetters & {
   historyWriteVersion: RefObject<number>;
   historyRenderVersion: number;
 } {
   const [state, dispatch] = useReducer(
     workspaceReducer,
-    undefined,
+    openAssistant,
     createWorkspaceState,
   );
   const historyWriteVersion = useRef(0);

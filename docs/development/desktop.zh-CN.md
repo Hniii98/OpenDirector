@@ -6,7 +6,7 @@
 
 ## 构建与检查
 
-在目标系统和架构上构建，需要 `.nvmrc` 指定的 Node.js、npm、uv 和完整的媒体工具目录。macOS arm64 构建还需要 Xcode 命令行工具。在仓库根目录运行 `bash apps/desktop/scripts/ffmpeg-mac/fetch.sh "$PWD/build-media"`，输出路径应尚不存在。将下面的示例路径替换为该目录的绝对路径。安装包内置静态链接的 arm64 版 FFmpeg 9.1 和 ffprobe，安装后无需下载依赖。Windows x64 在 PowerShell 中运行 `./apps/desktop/scripts/ffmpeg-win/fetch.ps1 build-media` 并设置 `$env:OPENDIRECTOR_FFMPEG_DIR = "$PWD/build-media/bin"`。Windows 安装包仅包含 en-US 和 zh-CN 两套 Electron 语言包。冒烟测试还会指定未打包的语言启动，并检查应用内的中英文切换。固定版本的 FFmpeg 6.1.2 与 ffprobe 共用八个 DLL。运行 `npm run pack:windows --prefix apps/desktop` 生成采用固实压缩的 NSIS 离线安装包，不生成差分更新元数据。
+在目标系统和架构上构建，需要 `.nvmrc` 指定的 Node.js、npm、uv 和完整的媒体工具目录。macOS arm64 构建还需要 Xcode 命令行工具。在仓库根目录运行 `bash apps/desktop/scripts/ffmpeg-mac/fetch.sh "$PWD/build-media"`，输出路径应尚不存在。将下面的示例路径替换为该目录的绝对路径。安装包内置静态链接的 arm64 版 FFmpeg 9.1 和 ffprobe，安装后无需下载依赖。Windows x64 或 Windows arm64 在 PowerShell 中运行 `./apps/desktop/scripts/ffmpeg-win/fetch.ps1 build-media`（需要时可显式传入 `-Arch x64` 或 `-Arch arm64`）并设置 `$env:OPENDIRECTOR_FFMPEG_DIR = "$PWD/build-media/bin"`。Windows 安装包仅包含 en-US 和 zh-CN 两套 Electron 语言包。冒烟测试还会指定未打包的语言启动，并检查应用内的中英文切换。固定版本的 FFmpeg 6.1.2 与 ffprobe 共用八个 DLL。Windows x64 运行 `npm run pack:windows --prefix apps/desktop`，Windows arm64 运行 `npm run pack:windows:arm64 --prefix apps/desktop`，生成采用固实压缩的 NSIS 离线安装包，不生成差分更新元数据。
 
 macOS 脚本从 [Martin Riedl](https://ffmpeg.martin-riedl.de/) 下载两个 ZIP 包，解压前核对两份 SHA-256，打包前验证 Apple 开发者签名。升级时请核对 `fetch.sh` 中的版本地址、摘要和签名团队，并对安装后运行时的 bin 目录执行 `verify.sh`。
 
@@ -52,8 +52,8 @@ PLAYWRIGHT_MODULE="$TMPDIR/od-browser/node_modules/playwright-core/index.mjs" \
 
 ## 发布安装包
 
-[桌面安装检查](../../.github/workflows/desktop-installers.yml)构建并安装两个平台的产物。Apple Silicon DMG 内的 App 使用 ad-hoc 签名，macOS 任务在冒烟测试前后均验证已安装 App 的签名。Windows x64 NSIS 安装包为未签名版本，Windows 任务也测试静默卸载。
+[桌面安装检查](../../.github/workflows/desktop-installers.yml)构建并安装各平台的产物。Apple Silicon DMG 内的 App 使用 ad-hoc 签名，macOS 任务在冒烟测试前后均验证已安装 App 的签名。Windows x64 与 Windows arm64 NSIS 安装包均为未签名版本，Windows 任务也测试静默卸载。
 
 Windows 的 MOSS 冒烟测试使用 Edge 打开安装包中的网页，从空工作区开始。测试从模拟服务的模型列表选择语言模型，直接进入画布创作，从图片设置部署 MOSS，再检查保存的画布是否使用选中的模型。测试模拟显卡探测，使用微型权重，在 CPU 上运行真实的 ComfyUI。完整出图需另行在 NVIDIA 显卡上验证。
 
-PR、合并组合或 push 改动打包输入、共用应用代码或冒烟测试素材时，[Release checks](../../.github/workflows/release-checks.yml)会运行两端安装检查，任一失败都会导致汇总检查失败。CI 将安装包和校验文件保存为工作流产物。[桌面发布](../../.github/workflows/desktop-release.yml)在发布 tag 上复用相同检查，将两端验证通过的安装包及 SHA-256 校验文件上传到草稿 Release。工作流成功后再公开草稿。
+PR、合并组合或 push 改动打包输入、共用应用代码或冒烟测试素材时，[Release checks](../../.github/workflows/release-checks.yml)会运行各平台安装检查，任一失败都会导致汇总检查失败。CI 将安装包和校验文件保存为工作流产物。[桌面发布](../../.github/workflows/desktop-release.yml)在发布 tag 上复用相同检查，将各平台验证通过的安装包及 SHA-256 校验文件上传到草稿 Release。工作流成功后再公开草稿。
