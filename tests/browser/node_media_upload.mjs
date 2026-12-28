@@ -732,13 +732,13 @@ try {
 
   const prevSrcRetry = await targetNode.locator("img").getAttribute("src");
   await triggerReplaceWith({
-    importId: "imp-retry-1", assetId: seedAssetB, name: "linked-retry.png", kind: "image",
+    importId: "imp-retry-1", assetId: seedAssetC, name: "linked-retry.png", kind: "image",
     bytesRead: 10, preview: false, retryable: false, status: "preparing",
   });
   await completeTask("imp-retry-1");
-  await waitForBoundAsset(seedAssetB, prevSrcRetry);
+  await waitForBoundAsset(seedAssetC, prevSrcRetry);
   const retriedPanelText = await linkedPage.locator(".cw-linked").textContent();
-  assert.equal(/linked-fail\.png/i.test(retriedPanelText || ""), false, "stale placement-failure row must clear after retry succeeds for the same asset");
+  assert.equal(/linked-fail\.png/i.test(retriedPanelText || ""), false, "stale placement-failure row must clear after retry succeeds for the same target");
 
   await linkedPage.evaluate((tasks) => {
     window.__linkedHarness.queue.push(tasks[0], tasks[1]);

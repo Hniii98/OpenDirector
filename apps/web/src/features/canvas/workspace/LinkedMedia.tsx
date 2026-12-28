@@ -37,6 +37,7 @@ type PendingLinkedEntry = {
   signal?: AbortSignal;
   running?: boolean;
 };
+type TaskItem = MediaTask & { replaceTargetId?: string };
 type TargetSlot = {
   controller: AbortController;
   holds: number;
@@ -51,7 +52,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
   const desktop = window.opendirectorDesktop;
   const enabled = !!desktop?.selectLinkedMedia;
   const { t, notify, setPanel, historyRef, projectInstallVersion } = rt;
-  const [tasks, setTasks] = useState<MediaTask[]>([]);
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [copy, setCopy] = useState(false);
   const pending = useRef(new Map<string, PendingLinkedEntry>());
   const targetSlots = useRef(new Map<string, TargetSlot>());
@@ -85,7 +86,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       open();
     }
   };
-  const merge = (updates: MediaTask[]) => setTasks((previous) => {
+  const merge = (updates: TaskItem[]) => setTasks((previous) => {
     const byId = new Map(previous.map((task) => [task.importId, task]));
     for (const task of updates) byId.set(task.importId, task);
     return [...byId.values()];
@@ -139,7 +140,12 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       if (!entry.signal?.aborted && historyRef.current.present.id === originProject) {
         setTasks((previous) => {
           const byId = new Map(previous
-            .filter((item) => !(task.assetId && item.assetId === task.assetId && item.status === "failed" && item.errorCode === "placement"))
+            .filter((item) => !(
+              item.status === "failed" &&
+              item.errorCode === "placement" &&
+              ((task.assetId && item.assetId === task.assetId) ||
+                (entry.replaceTargetId && item.replaceTargetId === entry.replaceTargetId))
+            ))
             .map((item) => [item.importId, item]));
           byId.set(task.importId, task);
           return [...byId.values()];
@@ -149,7 +155,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       if (!entry.signal?.aborted) {
         notify(t("canvas.linked.placement") + " " + errorMessage(error));
         if (historyRef.current.present.id === originProject)
-          merge([{ ...task, status: "failed", errorCode: "placement", retryable: false }]);
+          merge([{ ...task, status: "failed", errorCode: "placement", retryable: false, replaceTargetId: entry.replaceTargetId }]);
       }
     } finally {
       if (pending.current.get(task.importId) === entry)
