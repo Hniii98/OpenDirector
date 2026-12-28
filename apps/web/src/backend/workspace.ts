@@ -338,14 +338,15 @@ export async function renameWorkspaceProject(
   project: WorkspaceProject,
   name: string,
 ) {
-  const snapshot = await request<ProjectSnapshot>(creationPath(project.id));
-  await creationClient(project.id).command("project.rename", { name }, [
-    objectVersion("project", snapshot.project),
-  ]);
-  invalidateWorkspaceProjects();
-  return (await listWorkspaceProjects()).projects.find(
-    (item) => item.id === project.id,
-  )!;
+  const client = creationClient(project.id);
+  try {
+    const receipt = await client.renameProject(project.name, name);
+    if (activeBackendProjectId() === project.id)
+      await client.refresh(receipt.eventCursor ?? undefined).catch(() => {});
+    return { name, defaultNameIndex: undefined };
+  } finally {
+    invalidateWorkspaceProjects();
+  }
 }
 
 /** Removes a closed project from the list; the directory goes to the operating

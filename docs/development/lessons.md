@@ -44,6 +44,10 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 
 ## Editing ownership and the change stream can diverge
 
+- [PR #1438](https://github.com/ThinkFlowLab/OpenDirector/pull/1438#discussion_r5072359333) saved a recovery copy only after a handoff ended. Reload could interrupt that callback. Hold the request or confirmation, append more text and reload before releasing it. Check the complete local copy, unchanged server state, a single explicit retry and no stale notice after success.
+
+- [PR #1438](https://github.com/ThinkFlowLab/OpenDirector/pull/1438) left the first chat line pending when the requester stayed in preview. Refuse admission, reject a delayed request and cancel with Escape. Check the full local text, cleared pending state and unchanged server draft before retrying and reloading. Add an @ reference after typing starts, change its source in the other window and check that neither the prompt nor the reference was committed. Reverse the roles and hold Delete on the source while the editor adds a new outgoing reference. Its destination can change without a revision bump on the source. Check both the prompt and the reference after reload.
+
 - In [#1409](https://github.com/ThinkFlowLab/OpenDirector/pull/1409), a timeline creation saves its new node before publishing it to local history. A handoff during that wait can queue the old canvas as an undo. Hold the creation request, request editing in a second tab, then release the save. Verify that the editor and node remain linked after reload and that no hide command follows. Repeat with an ordinary in-flight autosave to check that it can still finish and hand over editing.
 - In [#1409](https://github.com/ThinkFlowLab/OpenDirector/pull/1409), recovering a request to show a hidden item could also rename and unlock it. Change the hidden item in another session and inspect the prepared operations. Showing it alone must preserve the new fields.
 - [PR #1409](https://github.com/ThinkFlowLab/OpenDirector/pull/1409) lost a node title when handoff blurred the input before Enter. Request editing mid-rename, check the original input, then commit and verify the title after retry. For deferred text, apply the retry to the document already showing the failure. Reusing the initial loading state hid a missing update.
@@ -55,6 +59,8 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 - Closing the last stream during SQLite contention left a connection registered under a live process. Hold a writer through disconnect, release it, then check the exact connection IDs and detached timestamp. Retry a duplicate disconnect alongside a reconnect and verify the new stream survives.
 
 ## Recovery can overlap catalog operations
+
+- [PR #1460](https://github.com/ThinkFlowLab/OpenDirector/pull/1460) exposed two ways to misreport a saved rename. Drop the response and the first receipt read, then retry by command ID before checking for a stale title. Fail the list refresh separately and verify the new name remains visible. After another edit, renaming to the same target must use a fresh ID and the current revision.
 
 - [PR #898](https://github.com/ThinkFlowLab/OpenDirector/pull/898) reproduced duplicate names when a reader owned the rename journal but was still waiting for catalog access. Pause the reader there and race both create and rename with a case variant. Check the recovered receipt and catalog after reopening.
 - In the same PR, a conversion worker exited with a running task on disk. Check deletion from a second host before and after worker exit, with the editor lease released. Verify a live task still blocks deletion and an interrupted one is reported in both languages.

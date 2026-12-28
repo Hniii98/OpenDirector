@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -15,6 +16,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 from opendirector import installation
 from opendirector import launcher as launcher_module
+from opendirector.agent import cli_transport
 from opendirector.infrastructure.local_inference import LocalInferenceBackend
 
 pytestmark = pytest.mark.cpu
@@ -167,6 +169,65 @@ def test_windows_serve_command(tmp_path):
         if process.poll() is None:
             subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], check=True)
         process.wait(timeout=10)
+
+
+def _git_bash():
+    candidates = []
+    for variable in ('ProgramFiles', 'ProgramFiles(x86)'):
+        root = os.environ.get(variable)
+        if root:
+            candidates.extend((Path(root) / 'Git/bin/bash.exe', Path(root) / 'Git/usr/bin/bash.exe'))
+    local = os.environ.get('LOCALAPPDATA')
+    if local:
+        candidates.extend((Path(local) / 'Programs/Git/bin/bash.exe',
+                           Path(local) / 'Programs/Git/usr/bin/bash.exe'))
+    git = shutil.which('git')
+    if git:
+        root = Path(git).resolve().parent.parent
+        candidates.extend((root / 'bin/bash.exe', root / 'usr/bin/bash.exe'))
+    bash = shutil.which('bash')
+    if bash and 'git' in str(bash).lower():
+        candidates.append(Path(bash))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    pytest.fail('Git Bash executable was not found')
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows turn launcher and Git Bash integration')
+def test_windows_turn_launchers_use_non_ascii_python_under_normal_code_page(tmp_path, monkeypatch):
+    venv = tmp_path / '用户 目录' / 'venv'
+    subprocess.run(
+        [sys.executable, '-m', 'venv', '--system-site-packages', '--without-pip', str(venv)],
+        check=True, timeout=120,
+    )
+    python = venv / 'Scripts/python.exe'
+    assert python.is_file()
+    assert not str(python).isascii()
+    work = tmp_path / '工作 目录'
+    work.mkdir()
+    monkeypatch.setattr(cli_transport.sys, 'executable', str(python))
+    env = cli_transport.environment(work, 'socket')
+    cli_bin = work / '.opendirector-bin'
+    assert env['OPENDIRECTOR_CLI_PYTHON'] == str(python)
+    assert env['PATH'].split(os.pathsep)[0] == str(cli_bin)
+    cmd = cli_bin / 'opendirector.cmd'
+    assert cmd.read_bytes().isascii()
+    result = subprocess.run(
+        [os.environ['COMSPEC'], '/d', '/c',
+         str(Path('.opendirector-bin') / 'opendirector.cmd'), '--help'],
+        cwd=work, env=env, capture_output=True, text=True,
+        encoding='utf-8', errors='replace', timeout=60,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert 'Usage:' in result.stdout
+    result = subprocess.run(
+        [str(_git_bash()), '-c', 'opendirector --help'],
+        cwd=work, env=env, capture_output=True, text=True,
+        encoding='utf-8', errors='replace', timeout=60,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert 'Usage:' in result.stdout
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX CLI lifecycle and signal propagation')

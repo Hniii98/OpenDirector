@@ -266,3 +266,121 @@ html[data-desktop-platform="win32"]:not([data-desktop-fullscreen]) .od-home-bar 
   .od-home-composer > div { flex-wrap: wrap; }
   .od-home button.od-home-create { margin-left: auto; }
 }
+
+.od-home button.od-all-projects {
+  margin-left: auto;
+  color: var(--home-muted);
+  font-size: 14px;
+  font-weight: 400;
+  gap: 4px;
+}
+.od-library header, .od-library-tools, .od-library label, .od-library-tools div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.od-library header { flex-wrap: wrap; }
+.od-library header h1 { margin: 0 auto 0 0; }
+.od-library label {
+  width: min(300px, 34%);
+  height: 40px;
+  border-radius: 10px;
+  border: 1px solid var(--home-line);
+  background: var(--home-surface);
+  padding: 0 12px;
+  color: var(--home-muted);
+}
+.od-library input {
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+  color: var(--home-ink);
+  background: transparent;
+  border: none;
+  outline: none;
+}
+.od-library input::placeholder { color: var(--home-muted); }
+.od-library label:focus-within, .od-library dialog input:focus { outline: 2px solid var(--home-accent); }
+.od-library-tools, .od-library details {
+  color: var(--home-muted);
+  font-size: 14px;
+  margin: 24px 0 18px;
+}
+.od-library summary { cursor: pointer; }
+.od-library details div { margin: 8px 16px; overflow-wrap: anywhere; }
+.od-library-tools span { margin-right: auto; }
+.od-library-tools div { border: 1px solid var(--home-line); padding: 3px; border-radius: 10px; gap: 2px; }
+.od-library-tools div button { padding: 0 10px; min-height: 30px; border-radius: 7px; }
+.od-library-tools [aria-pressed="true"] { color: var(--home-ink); }
+.od-library-item { position: relative; min-width: 0; }
+.od-library-item > button:first-child {
+  width: 100%;
+  height: 100%;
+  text-align: left;
+  gap: 14px;
+  padding: 14px 54px 14px 16px;
+}
+.od-library-item > button:first-child > svg { color: var(--home-icon); flex: none; }
+.od-library-item span { overflow-wrap: anywhere; }
+.od-library-item small { margin-left: auto; color: var(--home-accent); flex: none; }
+.od-library-list .od-library-item { border-bottom: 1px solid var(--home-line); }
+.od-library-item button.od-library-rename {
+  position: absolute;
+  right: 10px;
+  top: calc(50% - 17px);
+  padding: 0 9px;
+  color: var(--home-muted);
+}
+.od-library-item button.od-library-rename:hover { color: var(--home-ink); background: var(--home-active); }
+.od-library .od-home-projects .od-library-item {
+  border: 1px solid var(--home-line);
+  border-radius: 13px;
+  background: linear-gradient(140deg, #8798dc12, transparent 70%), var(--home-surface);
+}
+.od-library .od-home-projects .od-library-item:hover { border-color: var(--home-icon); }
+.od-library .od-home-projects .od-library-item > button:first-child {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-content: space-between;
+  min-height: 144px;
+  padding: 18px;
+  font-size: 17px;
+  font-weight: 550;
+  border-radius: inherit;
+}
+.od-library .od-home-projects span { grid-column: 1 / -1; grid-row: 2; }
+.od-library .od-home-projects small { margin-right: 34px; }
+.od-library .od-home-projects .od-library-rename { top: 10px; }
+.od-library-empty { display: grid; justify-items: center; gap: 12px; padding: 60px 0; }
+.od-library-empty button { color: var(--home-accent); }
+.od-library dialog {
+  width: min(408px, 94vw);
+  margin: auto;
+  padding: 22px;
+  border: 1px solid var(--home-line);
+  border-radius: 16px;
+  color: var(--home-ink);
+  background: var(--home-surface);
+  box-shadow: 0 20px 70px #0006;
+}
+.od-library dialog::backdrop { background: #0008; }
+.od-library dialog label { width: auto; padding: 0; height: 28px; border: none; font-size: 13px; }
+.od-library dialog input { padding: 10px; background: var(--home-bg); border-radius: 8px; }
+.od-library dialog p { padding: 0; text-align: left; font-size: 13px; border: none; margin: 12px 0; }
+.od-library dialog p[role="alert"] { color: var(--home-ink); justify-content: start; }
+.od-library .cw-project-dialog-actions { display: flex; gap: 10px; justify-content: end; margin-top: 20px; }
+.od-library dialog button.cw-light-button { color: var(--home-bg); background: var(--home-ink); }
+
+@media (min-width: 851px) {
+  .od-home-bar .od-project-tab { display: none; }
+}
+@media (max-width: 670px) {
+  .od-library header label { order: 1; width: 100%; }
+  .od-home-bar .od-project-tab svg { display: none; }
+  .od-library-tools { gap: 4px; flex-wrap: wrap; font-size: 13px; }
+  .od-library-tools button { padding: 0 7px; }
+  .od-library .od-home-projects .od-library-item > button:first-child { min-height: 108px; }
+}
+@media (max-width: 470px) {
+  .od-home-bar .od-home-blank { font-size: 0; gap: 0; }
+}

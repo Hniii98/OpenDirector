@@ -310,6 +310,7 @@ export const generation = {
   "generation.reference.add": "添加参考素材",
   "generation.reference.addMusic": "添加参照音乐",
   "generation.reference.connected": "引用已连接节点",
+  "generation.reference.editBeforeUpload": "上传参考文件前，请先点「在此编辑」。",
   "generation.reference.upload": "上传节点参考",
   "generation.reference.uploading": "正在上传参考素材…",
   "generation.reference.dubbingUpload":

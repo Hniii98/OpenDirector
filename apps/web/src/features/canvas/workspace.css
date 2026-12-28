@@ -718,6 +718,13 @@
   display: block;
   margin-bottom: 6px;
 }
+.cw-project-dialog textarea {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 8px;
+  resize: vertical;
+  font: inherit;
+}
 .cw-project-dialog input {
   width: 100%;
   box-sizing: border-box;

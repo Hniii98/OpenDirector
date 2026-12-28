@@ -119,7 +119,8 @@ export const messages = {
         highlights: [
           { emoji: "💬", title: "Plan first, then run", text: "In Ask mode, answer the Agent's questions, revise its plan, and confirm it before work starts." },
           { emoji: "✨", title: "Motion on the canvas", text: "Create, preview, and adjust motion graphics in place, then fine-tune them in the redesigned studio." },
-          { emoji: "🗣️", title: "Consistent characters", text: "Save a default voice for each character, and guide Kling 4.5 Preview with up to nine reference images through the official Kling API." },
+          { emoji: "🗣️", title: "Character voices", text: "Save a default voice for each character and reuse it in new dialogue." },
+          { emoji: "🎬", title: "Kling 4.5 Preview multi-image support", text: "Use up to 9 reference images to generate a video through the official Kling API." },
           { emoji: "🖼️", title: "Local image models", text: "Run Qwen-Image-2.1-Turbo (non-commercial license) or the experimental MiniMax-H3-Image on Windows with an NVIDIA GPU." },
           { emoji: "📦", title: "Native on ARM64", text: "Install the Windows ARM64 desktop app on NVIDIA RTX Spark or run the Linux ARM64 Docker image on NVIDIA DGX Spark." },
           { emoji: "🔌", title: "MCP clients", text: "Add opendirector mcp to a compatible local agent so it can work on your projects." },
@@ -324,7 +325,8 @@ export const messages = {
         highlights: [
           { emoji: "💬", title: "先定计划，再动手", text: "在「询问」模式下回答 Agent 的问题，改好计划，确认后再开始执行。" },
           { emoji: "✨", title: "画布动效", text: "直接在画布上制作、预览和调整动效，再到改版后的动效编辑器里精修。" },
-          { emoji: "🗣️", title: "角色保持一致", text: "为每个角色保存默认音色，通过可灵官方 API 使用 Kling 4.5 Preview 时，最多可加九张参考图。" },
+          { emoji: "🗣️", title: "角色音色", text: "为每个角色保存默认音色，在新对白中复用。" },
+          { emoji: "🎬", title: "Kling 4.5 Preview 多图参考", text: "通过可灵官方 API 生成视频时，最多可使用 9 张参考图。" },
           { emoji: "🖼️", title: "本地图片模型", text: "在配备 NVIDIA 显卡的 Windows 电脑上运行 Qwen-Image-2.1-Turbo（仅限非商用），或试用实验性的 MiniMax-H3-Image。" },
           { emoji: "📦", title: "原生支持 ARM64", text: "可在 NVIDIA RTX Spark 上安装 Windows ARM64 桌面版，或在 NVIDIA DGX Spark 上运行 Linux ARM64 Docker 镜像。" },
           { emoji: "🔌", title: "接入 MCP 客户端", text: "在兼容的本地 Agent 中添加 opendirector mcp，让它直接操作你的工程。" },

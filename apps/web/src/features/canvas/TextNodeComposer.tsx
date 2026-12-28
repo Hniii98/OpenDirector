@@ -26,6 +26,7 @@ export function TextNodeComposer({
   onCancel,
   onPickReference,
   running,
+  handoffPending,
   referenceControls,
 }: {
   node: CanvasNode;
@@ -37,6 +38,7 @@ export function TextNodeComposer({
   onCancel: () => void;
   onPickReference: () => void;
   running: boolean;
+  handoffPending: boolean;
   referenceControls?: GenerationReferenceControls;
 }) {
   const t = useT();
@@ -45,9 +47,10 @@ export function TextNodeComposer({
   const root = useRef<HTMLDivElement>(null),
     anchor = useRef<HTMLElement | null>(null);
   const [openPanel, setPanel] = useState<"parameters" | null>(null);
-  const panel = running ? null : openPanel;
+  const settingsDisabled = running || handoffPending;
+  const panel = settingsDisabled ? null : openPanel;
   const mentions = useRef<GenerationReferenceHandle>(null);
-  useEffect(() => setPanel(null), [node.id, running]);
+  useEffect(() => setPanel(null), [node.id, settingsDisabled]);
   const settings = agentNodeSettings(node),
     agents = models.filter((m) => m.kind === "agent");
   // The node keeps the model it was created with; the picker only fills a gap.
@@ -83,7 +86,7 @@ export function TextNodeComposer({
             <TooltipButton
               type="button"
               className="cw-add-reference"
-              disabled={running}
+              disabled={settingsDisabled || referenceControls?.uploadDisabled}
               aria-label={t("generation.reference.add")}
               label={t("generation.reference.add")}
               onClick={() => mentions.current?.openUpload()}
@@ -95,7 +98,7 @@ export function TextNodeComposer({
                 key={reference.id}
                 node={reference}
                 disabled={running || Boolean(referenceIssue(reference))}
-                removalDisabled={running}
+                removalDisabled={settingsDisabled}
                 onInsert={() => insert(reference)}
                 onRemove={() => mentions.current?.remove(reference)}
               />
@@ -118,7 +121,7 @@ export function TextNodeComposer({
           label={t("generation.prompt.textLabel")}
           placeholder={t("generation.prompt.textPlaceholder")}
           onRun={() => {
-            if (!blocker && !running) onRun();
+            if (!blocker && !settingsDisabled) onRun();
           }}
         />
       </div>
@@ -129,7 +132,7 @@ export function TextNodeComposer({
               aria-label={t("generation.model.agent")}
               title={model ? modelLabel(model) : t("generation.model.agentPlaceholder")}
               value={selected ?? ""}
-              disabled={running}
+              disabled={settingsDisabled}
               onChange={(event) =>
                 update({ modelConfigId: event.target.value })
               }
@@ -150,7 +153,7 @@ export function TextNodeComposer({
             type="button"
             className="cw-parameter-trigger"
             aria-label={t("generation.agent.title")}
-            disabled={running}
+            disabled={settingsDisabled}
             aria-expanded={panel === "parameters"}
             onClick={(event) => toggle("parameters", event.currentTarget)}
           >
@@ -170,7 +173,7 @@ export function TextNodeComposer({
               className="cw-reference-trigger"
               aria-label={t("generation.reference.add")}
               label={t("generation.reference.add")}
-              disabled={running}
+              disabled={settingsDisabled || referenceControls?.uploadDisabled}
               onClick={() => mentions.current?.openUpload()}
             >
               <CanvasIcon name="plus" size={16} />
@@ -196,7 +199,7 @@ export function TextNodeComposer({
           className={`cw-run-button${running ? " cw-run-button-cancel" : ""}`}
           aria-label={running ? t("generation.action.cancel") : t("generation.action.generateText")}
           label={running ? t("generation.action.cancel") : (blocker ?? t("generation.action.generateText"))}
-          disabled={!running && Boolean(blocker)}
+          disabled={handoffPending || (!running && Boolean(blocker))}
           onClick={running ? onCancel : onRun}
         >
           <CanvasIcon name={running ? "stop" : "arrowUp"} size={20} />

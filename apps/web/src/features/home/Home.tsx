@@ -6,7 +6,7 @@ import { getEditingState } from "../../backend/editSession";
 import { releaseBackendProject } from "../../backend/projects";
 import {
   createWorkspaceProject, lastWorkspaceProjectId, listWorkspaceProjects,
-  openWorkspaceProject, primeInitialWorkspace, workspaceProjection, workspaceProjectPath, type WorkspaceProject,
+  openWorkspaceProject, primeInitialWorkspace, renameWorkspaceProject, workspaceProjection, workspaceProjectPath, type WorkspaceProjectList,
 } from "../../backend/workspace";
 import { tNow } from "../../i18n/messages";
 import { useT, type Translate } from "../../i18n/I18nProvider";
@@ -88,21 +88,23 @@ async function openFromHome(action: Action, idea: string, t: Translate) {
 export default function Home({ onEnter }: { onEnter: (entry: HomeEntry) => void }) {
   const t = useT();
   const [idea, setIdea] = useState(readIdea);
-  const [projects, setProjects] = useState<WorkspaceProject[]>([]);
+  const [catalog, setCatalog] = useState<WorkspaceProjectList>();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(pendingCreation);
   const [error, setError] = useState("");
+  const [catalogError, setCatalogError] = useState("");
   const [reload, setReload] = useState(0);
   const running = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setCatalogError("");
     listWorkspaceProjects({ fresh: true }).then(result => {
-      if (!cancelled) setProjects(result.projects);
+      if (!cancelled) setCatalog(result);
     }).catch(reason => {
-      if (!cancelled) setError(previous => previous || errorMessage(reason));
+      if (!cancelled) setCatalogError(errorMessage(reason));
     }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [reload]);
@@ -144,17 +146,30 @@ export default function Home({ onEnter }: { onEnter: (entry: HomeEntry) => void 
   }
 
   return <HomePage
-    projects={projects} lastId={lastWorkspaceProjectId()} loading={loading}
+    projects={catalog?.projects ?? []} unreadable={catalog?.unreadable ?? []}
+    onRename={async (project, name) => {
+      try {
+        const renamed = await renameWorkspaceProject(project, name);
+        setCatalog(current => current && ({
+          ...current,
+          projects: current.projects.map(item => item.id === project.id ? { ...item, ...renamed } : item),
+        }));
+      } finally {
+        setReload(value => value + 1);
+      }
+    }}
+    lastId={lastWorkspaceProjectId()} loading={loading}
     busy={busy} idea={idea} onIdeaChange={changeIdea}
-    error={error || (!busy && pending ? t("home.resume") : "")}
+    error={catalogError ? (catalog ? t("canvas.project.refreshFailed") : catalogError) : error || (!busy && pending ? t("home.resume") : "")}
     initialCanvas={pending?.kind === "text"}
-    canRetry={(pending?.kind !== "idea" && pending?.kind !== "text") || !!idea.trim()}
-    onStartNew={pending && isCreation(pending.kind) && (pending.kind === "blank" || idea.trim())
+    canRetry={!!catalogError || (pending?.kind !== "idea" && pending?.kind !== "text") || !!idea.trim()}
+    onStartNew={!catalogError && pending && isCreation(pending.kind) && (pending.kind === "blank" || idea.trim())
       ? () => void enter(pending.kind, crypto.randomUUID()) : undefined}
     onCreate={mode => void enter(mode)} onBlank={() => void enter("blank")}
     onOpen={(id, canvas) => void enter(canvas ? "resume" : "existing", id)}
     onRetry={() => {
-      if (pending) void enter(pending.kind, pending.id);
+      if (catalogError) setReload(value => value + 1);
+      else if (pending) void enter(pending.kind, pending.id);
       else { setError(""); setReload(value => value + 1); }
     }}
   />;

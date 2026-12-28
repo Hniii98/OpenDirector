@@ -569,7 +569,7 @@ export class CreationClient {
       if (this.pendingRefresh.get(deferReferenceChecks) === pending) this.pendingRefresh.delete(deferReferenceChecks);
     }
   }
-  private async readSnapshotForVersion() {
+  async readSnapshotForVersion() {
     const snapshot = await storageRequest<ProjectSnapshot>(creationPath(this.id));
     if (!this.snapshot || snapshot.eventCursor > this.snapshot.eventCursor) {
       const previous = this.snapshot && referenceKeys(this.snapshot);
@@ -614,6 +614,25 @@ export class CreationClient {
     const perform = this.prepareCommand(type, payload, versions, expectedPreview, commandId, importedFrom);
     if (type === "job.cancel" || type === "job.recover") return perform();
     return this.enqueue(perform);
+  }
+  renameProject(previousName: string, name: string) {
+    return this.enqueue(async () => {
+      const intent = commandIntent("project.rename", { name });
+      const pending = this.deliveries.get(intent);
+      const receipt = pending && await this.pendingReceipt(pending.commandId);
+      const { project } = await request<ProjectSnapshot>(creationPath(this.id));
+      if (pending) {
+        const sameVersion = pending.expectedVersions?.[0]?.revision === project.revision;
+        if (receipt || !sameVersion) this.retireDelivery(intent, pending);
+        if (receipt?.status === "rejected" && sameVersion) throw new CreationCommandError(receipt);
+        if (receipt?.status === "applied" && project.name === name &&
+            receipt.changed.some(v => v.objectType === "project" && v.id === this.id && v.revision === project.revision)) {
+          return receipt;
+        }
+      }
+      if (project.name !== previousName) throw new Error(tNow("canvas.project.nameChanged"));
+      return this.prepareCommand("project.rename", { name }, [objectVersion("project", project)])();
+    });
   }
   private enqueue<T>(perform: () => Promise<T>) {
     const pending = this.queue.then(perform, perform);
@@ -702,7 +721,7 @@ export class CreationClient {
         await this.refresh().catch(() => {});
         throw new CreationCommandError(receipt);
       }
-      await this.refreshAfterCommand(type, receipt);
+      if (type !== "project.rename") await this.refreshAfterCommand(type, receipt);
       this.retireDelivery(intent, body);
       return receipt;
     };
@@ -710,6 +729,12 @@ export class CreationClient {
   }
   private readReceipt(commandId: string) {
     return storageRequest<CommandReceipt>(`${creationPath(this.id)}/receipts/${commandId}`);
+  }
+  private pendingReceipt(commandId: string) {
+    return this.readReceipt(commandId).catch((error) => {
+      if (error instanceof ApiError && error.status === 404 && error.code === "missing_receipt") return;
+      throw error;
+    });
   }
   private async refreshAfterCommand(type: CommandInput["type"], receipt: CommandReceipt) {
     const cursor = committedEventCursor(receipt);
@@ -1202,10 +1227,7 @@ export class CreationClient {
     const intent = commandIntent("asset.import", uploadPayload(handle, name, kind));
     const body = this.deliveries.get(intent);
     if (!body) return;
-    const receipt = await this.readReceipt(body.commandId).catch((error) => {
-      if (error instanceof ApiError && error.status === 404 && error.code === "missing_receipt") return;
-      throw error;
-    });
+    const receipt = await this.pendingReceipt(body.commandId);
     if (receipt?.status === "rejected") {
       this.retireDelivery(intent, body);
       throw new CreationCommandError(receipt);
@@ -1442,16 +1464,19 @@ export class CreationClient {
     this.historyRead = { cursor, promise };
     return promise;
   }
-  undo(redo = false) {
+  undo(redo = false, expectedCursor?: number) {
     // Resolve the target and versions inside the same queue as writes. Two
     // rapid undo gestures must not both choose the same pre-write history.
     return this.enqueue(async () => {
       // Replay only needs object versions and the cursor. The full canvas
       // projection also checks media and model readiness for every node.
+      const requested = expectedCursor === undefined ? undefined : await this.history();
       const latest = await storageRequest<ProjectSnapshot>(creationPath(this.id));
       if (!this.snapshot || latest.eventCursor > this.snapshot.eventCursor)
         this.install(latest);
-      const entries = await this.history();
+      if (expectedCursor !== undefined && this.snapshot.eventCursor !== expectedCursor)
+        throw new Error(tNow("canvas.workspace.handoff.changed"));
+      const entries = requested ?? await this.history();
       const entry = entries.find(
         (item) => item.state === (redo ? "undone" : "applied"),
       );

@@ -368,6 +368,7 @@ export const assistant = {
   "assistant.error.draft": "草稿保存失败。{detail}",
   "assistant.draft.conflict": "已保存的草稿有更新。请对比输入框中的已保存版本和下方的本地草稿。",
   "assistant.draft.olderBackup": "下方的本地草稿是较早的备份，可能缺少后续修改。请与输入框中的已保存版本对比。",
+  "assistant.draft.unapplied": "这段文字尚未保存。你可以复制保留，或继续编辑消息重试。",
   "assistant.draft.local": "本地草稿",
   "assistant.draft.restore": "使用本地修改",
   "assistant.draft.discard": "放弃本地修改",

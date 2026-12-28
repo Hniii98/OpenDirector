@@ -363,12 +363,15 @@ def test_killing_the_calling_process_group_also_ends_the_worker_and_its_children
     assert not any(map(alive, started))
 
 
-def alive(pid):
-    proc_stat = Path(f'/proc/{pid}/stat')
-    if proc_stat.parent.parent.exists():
+DEAD_PROCESS_STATES = frozenset({'Z', 'X', 'x'})
+
+
+def alive(pid, proc_root=Path('/proc')):
+    proc_stat = proc_root / str(pid) / 'stat'
+    if proc_root.exists():
         try:
             stat_text = proc_stat.read_text()
-            return stat_text.rpartition(')')[2].split()[0] != 'Z'
+            return stat_text.rpartition(')')[2].split()[0] not in DEAD_PROCESS_STATES
         except (OSError, IndexError):
             return False
     try:
@@ -378,6 +381,22 @@ def alive(pid):
         return False
     except PermissionError:
         return True
+
+
+@pytest.mark.parametrize(('state', 'expected'), [
+    ('Z', False),
+    ('X', False),
+    ('x', False),
+    ('R', True),
+    ('S', True),
+    ('T', True),
+])
+def test_alive_reads_dead_states_from_linux_proc_stat(tmp_path, state, expected):
+    proc_root = tmp_path / 'proc'
+    stat = proc_root / '4321' / 'stat'
+    stat.parent.mkdir(parents=True)
+    stat.write_text(f'4321 (python worker) {state} 1 4321 4321 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n')
+    assert alive(4321, proc_root) is expected
 
 
 def worker_script(monkeypatch, body):

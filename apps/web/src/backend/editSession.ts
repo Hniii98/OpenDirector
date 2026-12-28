@@ -193,31 +193,33 @@ export async function cancelEditHandoff(projectId: string, handoffId: string) {
 
 const ownershipRequests = new Map<string, Promise<EditingState>>();
 
-async function requestEditingOwnership(projectId: string): Promise<EditingState> {
+async function requestEditingOwnership(projectId: string, firstEdit?: AbortSignal): Promise<EditingState> {
   // Each takeover uses a fresh write identity, even when returning to the same tab.
   await rotateSession();
+  firstEdit?.throwIfAborted();
   const state = parseEditingState(await request<unknown>(
-    `/creation/projects/${projectId}/edit-session`,
+    `/creation/projects/${projectId}/edit-session${firstEdit ? "/first-edit" : ""}`,
     { method: "POST", headers: idleClaimHeaders, signal: AbortSignal.timeout(15_000) },
   ));
   if (state.mode === "edit" || !state.handoff) return state;
   const handoffId = state.handoff.id;
   const controller = new AbortController();
+  const signal = firstEdit ? AbortSignal.any([firstEdit, controller.signal]) : controller.signal;
   const timeout = setTimeout(() => controller.abort(new DOMException("timeout", "TimeoutError")), HANDOFF_TIMEOUT_MS);
   try {
     for (;;) {
-      const status = await readHandoffStatus(projectId, handoffId, controller.signal);
+      const status = await readHandoffStatus(projectId, handoffId, signal);
       if (status.status === "applied") return { mode: "edit" as const };
       if (status.status === "rejected")
         throw new ApiError(editHandoffFailureMessage(status.reason), 409,
           `edit_handoff_${status.reason || "rejected"}`, { reason: status.reason });
-      await waitForPoll(HANDOFF_POLL_MS, controller.signal);
+      await waitForPoll(HANDOFF_POLL_MS, signal);
     }
   } catch (error) {
     await cancelEditHandoff(projectId, handoffId);
     if (error instanceof ApiError && error.code.startsWith("edit_handoff_")) throw error;
-    const reason = controller.signal.aborted
-      ? (controller.signal.reason?.name === "TimeoutError" ? "timeout" : "canceled")
+    const reason = signal.aborted
+      ? (signal.reason?.name === "TimeoutError" ? "timeout" : "canceled")
       : "save_failed";
     if (reason === "canceled") throw error;
     throw new ApiError(editHandoffFailureMessage(reason), 409, `edit_handoff_${reason}`, { reason });
@@ -226,10 +228,10 @@ async function requestEditingOwnership(projectId: string): Promise<EditingState>
   }
 }
 
-export function takeEditingOwnership(projectId: string): Promise<EditingState> {
+export function takeEditingOwnership(projectId: string, firstEdit?: AbortSignal): Promise<EditingState> {
   const active = ownershipRequests.get(projectId);
   if (active) return active;
-  const request = requestEditingOwnership(projectId).finally(() => {
+  const request = requestEditingOwnership(projectId, firstEdit).finally(() => {
     if (ownershipRequests.get(projectId) === request) ownershipRequests.delete(projectId);
   });
   ownershipRequests.set(projectId, request);

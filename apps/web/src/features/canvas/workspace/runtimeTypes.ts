@@ -6,6 +6,7 @@ import type { Translate } from "../../../i18n/I18nProvider.tsx";
 import type { Locale } from "../../../i18n/types.ts";
 import type { ProjectEditorTarget } from "../../assistant/assistantResultEditors.ts";
 import type { GenerationJob } from "../generationHistory.ts";
+import type { GenerationReferenceControls } from "../GenerationReferenceEditor.tsx";
 import type { NodeGenerationActivity } from "../generationActivity.ts";
 import type { CanvasHistory } from "../history.ts";
 import type { LinkedMediaResult, ResultSource } from "../linkedResults.ts";
@@ -46,6 +47,9 @@ type CanvasReferences = ReturnType<typeof useCanvasReferences>;
  */
 export interface WorkspaceRuntime extends WorkspaceState, WorkspaceSetters {
   linkedMedia: ReturnType<typeof import("./LinkedMedia.tsx").useLinkedMedia>;
+  generationReferenceControls: (target: CanvasNode, firstEditPrompt?: string) =>
+    GenerationReferenceControls & Required<Pick<GenerationReferenceControls, "onFrame" | "removeReference">>;
+  firstEdit?: import("./firstEdit.ts").FirstEdit;
   doc: CanvasDocument;
   openProjectEditor: (target: ProjectEditorTarget, signal?: AbortSignal) => Promise<void>;
   single: CanvasNode | null;

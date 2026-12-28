@@ -335,6 +335,7 @@ export const generation = {
   "generation.reference.add": "Add reference",
   "generation.reference.addMusic": "Add reference music",
   "generation.reference.connected": "Reference connected node",
+  "generation.reference.editBeforeUpload": "Choose Edit in this window before uploading a reference file.",
   "generation.reference.upload": "Upload node reference",
   "generation.reference.uploading": "Uploading reference…",
   "generation.reference.dubbingUpload":

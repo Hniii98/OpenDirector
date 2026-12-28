@@ -13,6 +13,27 @@ from opendirector.domain.projects import ProjectError
 
 
 BRIDGE_CLEANUP_TIMEOUT_SECONDS = 0.5
+CLI_PYTHON_ENV = 'OPENDIRECTOR_CLI_PYTHON'
+
+
+def _write_launchers(cli_bin, *, windows, executable=None):
+    python = sys.executable if executable is None else executable
+    if windows:
+        (cli_bin / 'opendirector.cmd').write_text(
+            f'@"%{CLI_PYTHON_ENV}%" -I -B -X utf8 -m opendirector.cli %*\n', encoding='ascii')
+        wrapper = cli_bin / 'opendirector'
+        wrapper.write_text(
+            '#!/bin/sh\nexec '
+            + shlex.join([python.replace('\\', '/'), '-I', '-B', '-X', 'utf8', '-m', 'opendirector.cli'])
+            + ' "$@"\n', encoding='utf-8', newline='\n')
+        wrapper.chmod(0o700)
+    else:
+        launcher = cli_bin / 'opendirector'
+        launcher.write_text(
+            '#!/bin/sh\nexec '
+            + shlex.join([python, '-I', '-B', '-m', 'opendirector.cli'])
+            + ' "$@"\n', encoding='utf-8', newline='\n')
+        launcher.chmod(0o700)
 
 
 def environment(work, socket, bridge_env=None):
@@ -21,12 +42,10 @@ def environment(work, socket, bridge_env=None):
     env.update(bridge_env or {'OPENDIRECTOR_AGENT_SOCKET': socket})
     cli_bin = work / '.opendirector-bin'
     cli_bin.mkdir(exist_ok=True)
-    if os.name == 'nt':
-        (cli_bin / 'opendirector.cmd').write_text(f'@"{sys.executable}" -B -X utf8 -m opendirector.cli %*\n')
-    else:
-        launcher = cli_bin / 'opendirector'
-        launcher.write_text('#!/bin/sh\nexec ' + shlex.join([sys.executable, '-B', '-m', 'opendirector.cli']) + ' "$@"\n')
-        launcher.chmod(0o700)
+    windows = os.name == 'nt'
+    if windows:
+        env[CLI_PYTHON_ENV] = sys.executable
+    _write_launchers(cli_bin, windows=windows)
     env['PATH'] = str(cli_bin) + os.pathsep + env.get('PATH', '')
     return env
 

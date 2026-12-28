@@ -700,7 +700,13 @@ test("renaming the active project keeps its editing session", async (t) => {
   const f = fixture(t);
   const initial = await initializeWorkspace();
   f.calls.length = 0;
+  const refresh = t.mock.method(creationClient(initial.id), "refresh", async () => {
+    throw new TypeError("projection unavailable");
+  });
   const renamed = await renameWorkspaceProject(f.projects.get(initial.id)!, "New title");
+  assert.equal(refresh.mock.callCount(), 1);
+  assert.equal(f.projects.get(initial.id)?.name, "New title");
+  assert.ok(!f.calls.some(({ path }) => path === "/api/creation/projects"));
   assert.equal(renamed.name, "New title");
   assert.equal(activeBackendProjectId(), initial.id);
   assert.equal(f.calls.filter(({ body }) => body?.type === "project.rename").length, 1);

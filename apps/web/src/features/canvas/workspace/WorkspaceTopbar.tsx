@@ -174,10 +174,10 @@ export function WorkspaceTopbar({
             <button
               type="button"
               className="cw-edit-request"
-              disabled={editSession.working}
-              onClick={() => void editSession.request()}
+              disabled={editSession.working && !editSession.cancel}
+              onClick={editSession.cancel ?? editSession.request}
             >
-              {t("canvas.workspace.preview.request")}
+              {t(editSession.cancel ? "common.cancel" : "canvas.workspace.preview.request")}
             </button>
             {editSession.working && (
               <span

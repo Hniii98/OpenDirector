@@ -102,6 +102,7 @@ const workflows = [
   { name: "created node focus retry", script: "tests/browser/canvas/created_node_focus_retry.mjs" },
   { name: "home creation", script: "tests/browser/canvas/home_creation.mjs" },
   { name: "session handoff", script: "tests/browser/canvas/session_handoff.mjs" },
+  { name: "home projects", script: "tests/browser/canvas/home_projects.mjs" },
 ];
 
 const { values } = parseArgs({

@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import logo from "../../assets/open_director_logo.png";
-import type { WorkspaceProject } from "../../backend/workspace";
+import { ProjectLibrary } from "./ProjectLibrary";
+import type { UnreadableWorkspaceProject, WorkspaceProject } from "../../backend/workspace";
 import { useI18n } from "../../i18n/I18nProvider";
 import { CanvasIcon } from "../canvas/CanvasIcon";
 import { projectDisplayName } from "../canvas/projectDisplayName";
@@ -11,6 +12,8 @@ import "./HomePage.css";
 
 interface HomePageProps {
   projects: WorkspaceProject[];
+  unreadable: UnreadableWorkspaceProject[];
+  onRename: (project: WorkspaceProject, name: string) => Promise<void>;
   lastId?: string;
   loading: boolean;
   error?: string;
@@ -44,13 +47,14 @@ function HomeIcon() {
 const pageSize = 12;
 
 export default function HomePage({
-  projects, lastId, loading, error, busy, idea, initialCanvas,
+  projects, unreadable, onRename, lastId, loading, error, busy, idea, initialCanvas,
   onIdeaChange, onCreate, onBlank, onOpen, canRetry, onRetry, onStartNew,
 }: HomePageProps) {
   const { locale, setLocale, t } = useI18n();
   const input = useRef<HTMLTextAreaElement>(null);
   const [limit, setLimit] = useState(pageSize);
-  const [workspace, setWorkspace] = useState(false);
+  const [page, setPage] = useState<"home" | "canvas" | "projects">("home");
+  const workspace = page === "canvas";
   const [canvas, setCanvas] = useState(initialCanvas);
   const hasText = !!idea.trim();
   const canCreate = !busy && (canvas || hasText);
@@ -70,19 +74,23 @@ export default function HomePage({
     input.current?.scrollIntoView({ block: "center" });
   }
 
-  function showWorkspace(value: boolean) {
-    setWorkspace(value);
+  function navigate(next: typeof page) {
+    setPage(next);
     setLimit(pageSize);
-    if (!value && !workspace) input.current?.focus();
+    if (next === "home") input.current?.focus();
   }
 
   const navigation = <>
-    <button aria-current={!workspace ? "page" : undefined} onClick={() => showWorkspace(false)}>
+    <button aria-current={page === "home" ? "page" : undefined} onClick={() => navigate("home")}>
       <HomeIcon />{t("home.title")}
     </button>
     <button className="od-home-canvases" aria-current={workspace ? "page" : undefined}
-      onClick={() => showWorkspace(true)}>
+      onClick={() => navigate("canvas")}>
       <CanvasIcon name="canvas" size={17} />{t("home.canvas")}
+    </button>
+    <button className="od-project-tab" aria-current={page === "projects" ? "page" : undefined}
+      onClick={() => navigate("projects")}>
+      <CanvasIcon name="folder" size={17} />{t("canvas.project.caption")}
     </button>
   </>;
 
@@ -90,7 +98,7 @@ export default function HomePage({
     <div className="od-home">
       <header className="od-home-bar">
         {navigation}
-        <button className="od-home-blank" disabled={busy} onClick={onBlank}>
+        <button className="od-home-blank" aria-label={t("home.blank")} title={t("home.blank")} disabled={busy} onClick={onBlank}>
           <CanvasIcon name="plus" size={16} />{t("home.blank")}
         </button>
         <div className="od-home-language" role="group" aria-label={t("common.language")}>
@@ -102,7 +110,7 @@ export default function HomePage({
       <aside className="od-home-side">
         <div className="od-home-brand"><img src={logo} alt="" />{t("home.brand")}</div>
         {navigation}
-        {ordered.length > 0 && <h2>{t("canvas.project.caption")}</h2>}
+        {ordered.length > 0 && <h2>{t("home.shortcuts")}</h2>}
         <nav aria-label={t("canvas.project.menuLabel")}>
           {ordered.slice(0, 6).map(({ id, title }) => (
             <button key={id} disabled={busy} title={title} onClick={() => open(id)}>
@@ -112,8 +120,8 @@ export default function HomePage({
         </nav>
       </aside>
 
-      <main key={String(workspace)} className={workspace ? "od-canvas-library" : undefined}>
-        {workspace ? (
+      <main key={page} className={page === "home" ? undefined : "od-canvas-library"}>
+        {page === "projects" ? null : workspace ? (
           <>
             <h1>{t("home.canvas")}</h1>
             <button className="od-canvas-new" disabled={busy} onClick={onBlank}>
@@ -169,7 +177,7 @@ export default function HomePage({
           </div>
         )}
 
-        {!workspace && (
+        {page === "home" && (
           <section>
             <h2>{t("home.examples")}<small>{t(idea ? "home.append" : "home.fill")}</small></h2>
             <div className="od-home-examples">
@@ -185,8 +193,17 @@ export default function HomePage({
           </section>
         )}
 
-        <section>
-          <h2>{t(workspace ? "home.continue" : "canvas.project.caption")}</h2>
+        {page === "projects" ? (
+          <ProjectLibrary projects={projects} unreadable={unreadable} lastId={lastId}
+            busy={busy} loading={loading} error={error} onRename={onRename}
+            onBlank={onBlank} onOpen={open} />
+        ) : <section>
+          <h2>
+            {t(workspace ? "home.continue" : "canvas.project.caption")}
+            <button className="od-all-projects" onClick={() => navigate("projects")}>
+              {t("home.allProjects")}<CanvasIcon name="chevronRight" size={14} />
+            </button>
+          </h2>
           {loading && <div role="status">{t("canvas.project.loading")}</div>}
           {!loading && !error && !ordered.length && <p>{t(workspace ? "home.noCanvas" : "home.empty")}</p>}
           <div className="od-home-projects">
@@ -204,7 +221,7 @@ export default function HomePage({
               {t("common.more")}<CanvasIcon name="chevronDown" size={14} />
             </button>
           )}
-        </section>
+        </section>}
       </main>
     </div>
   );

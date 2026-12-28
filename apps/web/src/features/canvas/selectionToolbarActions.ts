@@ -73,6 +73,7 @@ export type SelectionToolbarTranslator = (
 export interface SelectionToolbarActionInput {
   node: CanvasNode;
   locked?: boolean;
+  canRequestEdit?: boolean;
   compactVideo?: boolean;
   t: SelectionToolbarTranslator;
   onTool?: (tool: CanvasToolId) => void;
@@ -169,6 +170,7 @@ export function buildSelectionToolbarModel(
   const {
     node,
     locked = false,
+    canRequestEdit = false,
     compactVideo = false,
     t,
     onTool,
@@ -761,8 +763,8 @@ export function buildSelectionToolbarModel(
         label: t("canvas.selection.edit.motion"),
         icon: "motion",
         run: () => onEdit("default"),
-        disabled: locked,
-        lockedDisabled: locked,
+        disabled: locked && !canRequestEdit,
+        lockedDisabled: locked && !canRequestEdit,
       });
     }
     if (onOutput) {
@@ -812,8 +814,8 @@ export function buildSelectionToolbarModel(
         label: t(editLabel),
         icon: node.type,
         run: () => onEdit("default"),
-        disabled: locked,
-        lockedDisabled: locked,
+        disabled: locked && !canRequestEdit,
+        lockedDisabled: locked && !canRequestEdit,
       });
     }
     if (onAssistant) {

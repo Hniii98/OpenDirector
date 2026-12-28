@@ -151,7 +151,7 @@ try {
     assert.ok(batch.ok && batchBody.status === "applied", JSON.stringify(batchBody));
     const previewTitle = preview.locator(".cw-node-title").filter({ hasText: "Synced from A" });
     await previewTitle.waitFor();
-    await previewTitle.dblclick();
+    await previewTitle.click();
     assert.equal(await preview.locator(".cw-node-title-input").count(), 0);
     await other.getByTestId("canvas-workspace").evaluate((element) => {
       element.dataset.handoffProbe = "same-workspace";

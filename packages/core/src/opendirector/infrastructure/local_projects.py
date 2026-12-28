@@ -562,7 +562,7 @@ class LocalProjects:
         return {'mode': 'edit' if editor and editor['id'] == session else 'preview'}
 
     def take_edit_ownership(self, db, project, session, *, persistent=True, client_partition: str = "", page_id: str = "",
-                            only_if_free=False, handoff=False, client_kind='browser'):
+                            only_if_free=False, handoff=False, client_kind='browser', require_handoff=False):
         editor = self.editor(db, project['id'])
         if only_if_free:
             if editor:
@@ -578,6 +578,8 @@ class LocalProjects:
                 if db.execute("SELECT 1 FROM sessions WHERE id=? AND (project_id!=? OR kind!='browser') AND expires>?",
                               (session, project['id'], time.time())).fetchone():
                     raise ProjectError('工程已关闭或会话已过期，请重新打开后保存。', 409, code='session_expired')
+            if require_handoff and editor and not editor['handoff']:
+                raise ProjectError("该项目正在其他窗口中打开，请先关闭后再试。", 409, code="project_open_elsewhere")
             if editor and editor['handoff']:
                 if handoff and editor['id'] != session:
                     return self._request_handoff(db, project['id'], editor, session, page_id, client_partition, persistent)

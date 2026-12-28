@@ -299,6 +299,12 @@
       "note": "RFC #386 mode-switch timing in a production preview. Run alone on the target machine; prints first and warm samples for empty and twelve-image projects."
     },
     {
+      "file": "canvas/home_projects.mjs",
+      "previewSafe": true,
+      "lanes": ["gate"],
+      "note": "Search and sort similar titles, rename by ID, reopen from Home, check Canvas and preview a project held in another tab."
+    },
+    {
       "file": "canvas/home_creation.mjs",
       "previewSafe": true,
       "lanes": ["gate"],

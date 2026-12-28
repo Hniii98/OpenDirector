@@ -794,7 +794,7 @@ test("assistant_sessions", async () => {
               await previewCard.getByText(choices, { exact: true }).waitFor();
             }
             assert.equal(await previewPanel.locator("[data-question-answer-panel], [data-confirm-plan-button], [data-adjust-plan-button], .cw-question-continue-button, .is-reopenable").count(), 0);
-            assert.equal(await previewPanel.locator(".cw-assistant-composer").evaluate((element) => element.inert), true);
+            assert.equal(await previewPanel.locator(".cw-assistant-composer").evaluate((element) => element.inert), false);
             assert.equal(await previewPanel.locator("[data-assistant-mode-toggle]").isDisabled(), true);
             assert.equal(await previewPanel.locator(".cw-agent-picker > .chat-picker-trigger").isDisabled(), true);
             assert.equal(await previewPanel.locator(".cw-skill-trigger").isDisabled(), true);
@@ -2532,7 +2532,7 @@ test("assistant_revision", async () => {
       await previewPanel.getByText("已停止回复", { exact: true }).waitFor();
       assert.equal(await previewPanel.locator(".cw-assistant-message-edit").count(), 0,
         "read-only previews cannot edit and resend stopped messages");
-      assert.equal(await previewPanel.locator(".cw-assistant-composer").evaluate(element => element.inert), true);
+      assert.equal(await previewPanel.locator(".cw-assistant-composer").evaluate(element => element.inert), false);
     });
 
     await editButton.click();

@@ -1,3 +1,4 @@
+import { promptSourcesMatch } from "../../../apps/web/src/features/canvas/workspace/firstEdit.ts";
 import { projectFrameCommand } from "../../../apps/web/src/features/canvas/generationReferenceEdit.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -55,6 +56,48 @@ import type {
   GenerationSpec,
   ProjectSnapshot,
 } from "../../../apps/web/src/contracts/generated.ts";
+
+test("first edit compares only the final prompt's sources with the initiating snapshot", () => {
+  const basis = JSON.parse(
+    readFileSync(new URL("../../fixtures/creation-project.json", import.meta.url), "utf8"),
+  ) as ProjectSnapshot;
+  const image = basis.canvasItems.find(item => item.kind === "image" && item.binding.role === "material")!;
+  const generated = basis.canvasItems.find(item => item.binding.role === "generation")!;
+  const subject = basis.canvasItems.find(item => item.kind === "subject")!;
+  const asset = basis.assets.find(item => item.kind === "image")!;
+  const mention = (nodeId: string) => ({ type: "reference" as const, nodeId, assetId: "node:" + nodeId, name: "Source" });
+  const text = { type: "text" as const, text: "Opening" };
+  const prompt = [text, mention(image.id)];
+  const changed = {
+    ...basis, eventCursor: basis.eventCursor + 1,
+    canvasItems: basis.canvasItems.map(item => item === image ? { ...item, revision: item.revision + 1 } : item),
+  };
+  const removed = { ...changed, canvasItems: basis.canvasItems.filter(item => item !== image) };
+  assert.equal(promptSourcesMatch(basis, changed, [text], []), true);
+  assert.equal(promptSourcesMatch(basis, changed, prompt, []), false);
+  assert.equal(promptSourcesMatch(basis, removed, prompt, []), false);
+  assert.equal(promptSourcesMatch(removed, basis, prompt, []), false);
+  assert.equal(promptSourcesMatch(basis, changed, [text, mention(subject.id)], []), true);
+  assert.equal(promptSourcesMatch(basis, {
+    ...basis, generationSpecs: basis.generationSpecs.map(spec => ({ ...spec, revision: spec.revision + 1 })),
+  }, [mention(generated.id)], []), false);
+  assert.equal(promptSourcesMatch(basis, {
+    ...basis, editorDocuments: basis.editorDocuments.map(editor => ({ ...editor, revision: editor.revision + 1 })),
+  }, [mention(subject.id)], []), false);
+  const added = createNode("image", undefined, { backendAssetId: asset.id });
+  for (const reference of [
+    mention(image.id), mention(added.id),
+    { type: "reference" as const, binding: "asset" as const, assetId: asset.id, name: asset.name },
+  ]) {
+    assert.equal(promptSourcesMatch(basis, basis, [reference], [added]), true);
+    assert.equal(promptSourcesMatch(basis, {
+      ...basis, assets: basis.assets.map(entry => entry === asset ? { ...asset, revision: asset.revision + 1 } : entry),
+    }, [reference], [added]), false);
+    assert.equal(promptSourcesMatch(basis, {
+      ...basis, assets: basis.assets.filter(entry => entry !== asset),
+    }, [reference], [added]), false);
+  }
+});
 
 // Node References
 test("a large canvas selection reads its node references in server-sized batches", async () => {

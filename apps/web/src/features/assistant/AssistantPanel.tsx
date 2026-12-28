@@ -108,6 +108,7 @@ function submittedJobs(message: ChatMessage) {
 export function AssistantPanel({
   documentId,
   readOnly = false,
+  firstEdit,
   documentTitle,
   catalog,
   nodes,
@@ -143,6 +144,7 @@ export function AssistantPanel({
 }: {
   documentId: string;
   readOnly?: boolean;
+  firstEdit?: import("../canvas/workspace/firstEdit.ts").FirstEdit;
   documentTitle: string;
   catalog: BackendModels;
   nodes: CanvasNode[];
@@ -182,7 +184,7 @@ export function AssistantPanel({
 }) {
   const t = useT();
   const navigationSequence = useRef(0);
-  const chat = useAssistantChat(documentId, catalog, onTurnEnd, t, open, readOnly);
+  const chat = useAssistantChat(documentId, catalog, onTurnEnd, t, open, readOnly, firstEdit);
   const { value } = chat;
   const browsing = chat.browsingWhileRunning;
   const displayed = chat.browsingConversation ?? value;
@@ -298,6 +300,8 @@ export function AssistantPanel({
     checkingReferences ||
     (Boolean(answerScope) && chat.submittingDecision) ||
     (chat.sending && !chat.started);
+  const canStage = (firstEdit && chat.loaded || chat.staging) && !chat.draftConflict &&
+    !browsing && !chat.adding && !checkingReferences && !answerScope;
   const latestReply = displayed.messages.at(-1);
   const showSuggestions = open && !answerScope && !locked && !chat.changing && !chat.sending &&
     chat.canSend && !pending && latestReply?.status === "complete";
@@ -658,6 +662,7 @@ export function AssistantPanel({
     : undefined;
 
   const submitComposer = () => {
+    if (locked) return;
     nearBottom.current = true;
     if (activeExpandedDecision && activeQuestion) {
       if (locked || chat.changing || !typedAnswerText) return;
@@ -1032,6 +1037,13 @@ export function AssistantPanel({
           </div>
         )}
         {readOnly && projectAssetsButton}
+        {chat.unapplied && (
+          <div className="cw-assistant-error cw-assistant-draft-conflict" role="alert" data-unapplied-chat>
+            <span>{t("assistant.draft.unapplied")}</span>
+            <textarea readOnly aria-label={t("assistant.draft.local")} value={chat.unapplied} />
+            <button type="button" onClick={chat.dismissUnapplied}>{t("common.close")}</button>
+          </div>
+        )}
         {chat.draftConflict && (
           <div className="cw-assistant-error cw-assistant-draft-conflict" role="alert" data-chat-draft-conflict>
             <span>{t(chat.draftConflictMessage)}</span>
@@ -1107,7 +1119,7 @@ export function AssistantPanel({
         <form
           className={`cw-assistant-composer${activeExpandedDecision ? " is-answering-question" : ""}`}
           aria-label={t("assistant.panel.composer")}
-          inert={readOnly || !!chat.draftConflict}
+          inert={(readOnly && !firstEdit) || !!chat.draftConflict}
           onSubmit={(event) => {
             event.preventDefault();
             submitComposer();
@@ -1228,14 +1240,14 @@ export function AssistantPanel({
             ref={editor}
             placeholder={composerPlaceholder}
             onSlashChange={answerScope ? undefined : setSlashQuery}
-            skillsEnabled={!answerScope && currentRuntime?.supportsSkills !== false}
+            skillsEnabled={!readOnly && !answerScope && currentRuntime?.supportsSkills !== false}
             scope={answerScope ?? documentId}
             value={answerScope ? (answerText ? [{ type: "text", text: answerText }] : []) : content}
             assets={chat.referenceAssets}
             previews={assetPreviews}
             options={mentionOptions}
             referencesDisabled={!open || referenceDisabled}
-            disabled={locked}
+            disabled={locked && !canStage}
             onChoose={chooseMention}
             onPasteReference={answerScope ? undefined : async (part, signal) => {
               if (part.binding === "asset") {
@@ -1314,11 +1326,11 @@ export function AssistantPanel({
               updateQuestionDraft(activeQuestion.id, (item) =>
                 applyComposerAnswerInput(item, text),
               );
-            } : chat.setContent}
-            onPasteFiles={(files) => { if (!answerScope) void upload(files); }}
+            } : chat.editContent}
+            onPasteFiles={(files) => { if (!answerScope && !locked) void upload(files); }}
             onSubmit={submitComposer}
           />
-          <div className="cw-assistant-toolbar">
+          <div className="cw-assistant-toolbar" inert={readOnly}>
             {!readOnly && projectAssetsButton}
             <button
               type="button"
@@ -1392,7 +1404,7 @@ export function AssistantPanel({
                 className="cw-assistant-send"
                 aria-label={t("assistant.panel.stop")}
                 title={t("assistant.panel.stop")}
-                disabled={!chat.started || chat.stopping}
+                disabled={readOnly || !chat.started || chat.stopping}
                 onClick={() => void chat.stop()}
               >
                 <CanvasIcon name="stop" size={16} />

@@ -41,6 +41,7 @@ type OpenMenu = {
 export function NodeSelectionToolbar({
   node,
   locked = false,
+  canRequestEdit,
   style,
   className = "",
   onTool,
@@ -113,6 +114,7 @@ export function NodeSelectionToolbar({
   const model = buildSelectionToolbarModel({
     node,
     locked,
+    canRequestEdit,
     compactVideo,
     t,
     onTool,

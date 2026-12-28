@@ -335,6 +335,31 @@ function restoreSessionStorage(previous: PropertyDescriptor | undefined) {
   else Reflect.deleteProperty(globalThis, "sessionStorage");
 }
 
+test("first-edit copies keep only the latest text per project and field without touching chat drafts", async (t) => {
+  const { readFirstEditText, saveFirstEditText } = await import("../../../apps/web/src/backend/firstEditDrafts.ts");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  t.after(() => restoreSessionStorage(previous));
+  const session = tabSession();
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: session });
+  const project = crypto.randomUUID();
+  const saved = conversation("original");
+  primeChatDraft(project, saved);
+  assert.ok(saveFirstEditText(project, "Chat", "first"));
+  assert.ok(saveFirstEditText(project, "Chat", "first line"));
+  assert.ok(saveFirstEditText(project, "Prompt", "pan left"));
+  assert.equal(session.snapshot().size, 2);
+  assert.equal(readFirstEditText(project, "Chat"), "first line");
+  assert.equal(readFirstEditText(crypto.randomUUID(), "Chat"), "");
+  assert.ok(saveFirstEditText(project, "Chat", ""));
+  assert.equal(readFirstEditText(project, "Chat"), "");
+  assert.equal(readFirstEditText(project, "Prompt"), "pan left");
+  assert.equal(chatDraftDirty(project), false);
+  assert.equal(readChatDraftBackup(project, saved.conversationId), undefined);
+  session.setItem = () => { throw new Error("quota"); };
+  assert.equal(saveFirstEditText(project, "Prompt", "pan right"), false);
+  assert.equal(readFirstEditText(project, "Prompt"), "pan left");
+});
+
 test("each tab keeps its own chat recovery record for the same conversation", async (t) => {
   const project = crypto.randomUUID();
   const saved = conversation("server");

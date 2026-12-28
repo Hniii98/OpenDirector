@@ -1,15 +1,17 @@
-import type { ReactNode, RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { request as apiRequest, json as apiJson } from "../../../backend/api.ts";
 import type { AssistantModelSelection } from "../../../backend/chat.ts";
 import { creationClient } from "../../../backend/creationClient.ts";
+import { readFirstEditText, saveFirstEditText } from "../../../backend/firstEditDrafts.ts";
 import { imagePresetsFromFields } from "../../assistant/promptSkill.ts";
 import type { CanvasNode, CanvasNodeKind } from "../../providers/model.ts";
 import type { SettingsModelKind } from "../../providers/ModelServiceForm";
 import type { ToolSetup } from "../../providers/ToolModelSetup";
 import { CanvasIcon } from "../CanvasIcon";
 import type { GenerationJob } from "../generationHistory.ts";
-import { incomingReferenceNodes } from "../generationReferenceContent.ts";
+import type { GenerationReferenceControls } from "../GenerationReferenceEditor.tsx";
+import { generationEditorPatch, incomingReferenceNodes } from "../generationReferenceContent.ts";
 import { NodeComposer } from "../NodeComposer";
 import type { PromptOptimizationResult } from "../promptOptimization.ts";
 import { TextNodeComposer } from "../TextNodeComposer";
@@ -19,6 +21,7 @@ import {
   pinnedPrecheckNodes,
   presetReferenceSources,
 } from "../workspaceInteraction.ts";
+import { promptSourcesMatch } from "./firstEdit.ts";
 import { supportsGenerationComposer } from "./composerKinds.ts";
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
 
@@ -36,6 +39,7 @@ export type KindComposerRenderers = Partial<
 export interface GenerationComposerDockProps {
   rt: WorkspaceRuntime;
   readOnly: boolean;
+  handoffPending: boolean;
   currentDraft?: GenerationJob;
   assistantModel: RefObject<{
     projectId: string;
@@ -60,6 +64,7 @@ export interface GenerationComposerDockProps {
 export function GenerationComposerDock({
   rt,
   readOnly,
+  handoffPending,
   currentDraft,
   assistantModel,
   optimizedPrompts,
@@ -73,11 +78,11 @@ export function GenerationComposerDock({
   const {
     backendCatalog,
     cancelServiceRuns,
-    command,
+    command: commit,
     composerElement,
     composerExpanded,
     composerIncoming,
-    composerNode,
+    composerNode: selected,
     composerPromptFocusRequest,
     composerRunning,
     doc,
@@ -105,15 +110,84 @@ export function GenerationComposerDock({
     toolRevision,
   } = rt;
 
+  const input = useRef<{
+    id: string;
+    args: Parameters<GenerationReferenceControls["onChange"]>;
+    prompt: string;
+    copyFailed: boolean;
+  } | null>(null);
+  const [draft, setDraft] = useState<CanvasNode>();
+  const [unapplied, setUnapplied] = useState(() => readFirstEditText(doc.id, "Prompt"));
+  const recovery = unapplied && (
+    <dialog className="cw-project-dialog" aria-labelledby="unapplied-prompt"
+      ref={dialog => { if (dialog && !dialog.open) dialog.showModal(); }}
+      onClose={() => {
+        saveFirstEditText(doc.id, "Prompt", "");
+        setUnapplied("");
+      }}>
+      <h2 id="unapplied-prompt">{t("canvas.workspace.handoff.promptNotSaved")}</h2>
+      <label>
+        {t("canvas.workspace.handoff.copyPrompt")}
+        <textarea readOnly rows={5} value={unapplied} onFocus={event => event.target.select()} />
+      </label>
+      <form method="dialog" className="cw-project-dialog-actions">
+        <button type="submit">{t("common.close")}</button>
+      </form>
+    </dialog>
+  );
+  const composerNode = rt.firstEdit && draft && draft.id === selected?.id ? draft : selected;
   if (
     !hasComposer ||
     !composerNode ||
     !supportsGenerationComposer(composerNode.type, extraComposerKinds)
   ) {
-    return null;
+    return recovery;
   }
 
   const customRenderer = renderKindComposer?.[composerNode.type];
+  const run = () => {
+    if (!rt.firstEdit) return prepareGeneration(composerNode.id);
+    rt.firstEdit([composerNode.id], current => {
+      if (current.composerNode?.id === composerNode.id) void current.prepareGeneration(composerNode.id);
+    });
+  };
+  const command: WorkspaceRuntime["command"] = value => {
+    if (rt.firstEdit) rt.firstEdit([composerNode.id], current => current.command(value));
+    else commit(value);
+  };
+  const controls: GenerationReferenceControls = generationReferenceControls(composerNode);
+  if (rt.firstEdit) {
+    controls.uploadDisabled = true;
+    controls.onChange = (...args) => {
+      const [content, , presetEdited] = args;
+      if (input.current && input.current.id !== composerNode.id) return;
+      const patch = generationEditorPatch(composerNode, content, presetEdited);
+      const prompt = patch.prompt ?? "";
+      const copyFailed = !saveFirstEditText(doc.id, "Prompt", prompt);
+      if (copyFailed && !input.current?.copyFailed)
+        notify(t("assistant.draft.memoryOnly"), { error: true });
+      if (!input.current && !rt.firstEdit?.([composerNode.id], current => {
+        const target = current.composerNode;
+        if (target?.id !== composerNode.id || !input.current) return;
+        current.generationReferenceControls(target, input.current.prompt).onChange(...input.current.args);
+        input.current = null;
+      }, () => {
+        if (input.current) setUnapplied(input.current.prompt);
+        input.current = null;
+        setDraft(undefined);
+      }, (basis, snapshot) => {
+        const staged = input.current?.args;
+        return !!staged && promptSourcesMatch(basis, snapshot, staged[0], staged[1]);
+      })) {
+        setUnapplied(prompt);
+        return;
+      }
+      input.current = { id: composerNode.id, args, prompt, copyFailed };
+      setDraft({ ...composerNode, data: { ...composerNode.data, ...patch } });
+    };
+    controls.removeReference = source => rt.firstEdit?.([composerNode.id, source.id],
+      current => current.generationReferenceControls(composerNode).removeReference(source));
+  }
   const hiddenWhileInteracting =
     !composerExpanded &&
     (interacting ||
@@ -123,6 +197,7 @@ export function GenerationComposerDock({
 
   return (
     <>
+      {recovery}
       {composerExpanded && (
         <div
           className="cw-composer-backdrop"
@@ -163,7 +238,7 @@ export function GenerationComposerDock({
         }
         data-interacting={hiddenWhileInteracting}
         aria-hidden={hiddenWhileInteracting}
-        inert={readOnly || hiddenWhileInteracting}
+        inert={(readOnly && (!rt.firstEdit || !!customRenderer || composerRunning)) || hiddenWhileInteracting}
         onKeyDownCapture={(event) => {
           if (!composerExpanded || event.nativeEvent.isComposing) return;
           if (event.key === "Escape") {
@@ -242,7 +317,8 @@ export function GenerationComposerDock({
             key={`${composerNode.id}:${toolRevision}`}
             node={composerNode}
             incoming={composerIncoming}
-            referenceControls={generationReferenceControls(composerNode)}
+            handoffPending={handoffPending}
+            referenceControls={controls}
             models={backendCatalog.generationModels}
             onCheckModels={backendCatalog.refreshAvailability}
             onUpdate={(patch) =>
@@ -252,7 +328,7 @@ export function GenerationComposerDock({
                 patch: { data: patch },
               })
             }
-            onRun={() => prepareGeneration(composerNode.id)}
+            onRun={run}
             onCancel={() => cancelServiceRuns(composerNode.id)}
             onPickReference={() => {
               setExpandedComposerId(null);
@@ -267,6 +343,7 @@ export function GenerationComposerDock({
             selectedNode={composerNode}
             projectId={doc.id}
             focusRequest={composerPromptFocusRequest}
+            preview={readOnly}
             promptFocusBlocked={readOnly || hiddenWhileInteracting}
             onFocusRequestHandled={(request) =>
               setComposerPromptFocusRequest((current) =>
@@ -315,7 +392,8 @@ export function GenerationComposerDock({
                   })
                 : undefined
             }
-            referenceControls={generationReferenceControls(composerNode)}
+            handoffPending={handoffPending}
+            referenceControls={controls}
             onUpdate={(patch, previewRatio) =>
               command({
                 type: "update-node",
@@ -338,7 +416,7 @@ export function GenerationComposerDock({
                 : undefined
             }
             onDraftHistory={() => setPanel("history")}
-            onRun={() => prepareGeneration(composerNode.id)}
+            onRun={run}
             onCancel={() => {
               cancelServiceRuns(composerNode.id);
             }}
@@ -365,7 +443,7 @@ export function GenerationComposerDock({
               );
             }}
             onOptimizationNotice={(message, error) => notify(message, { error })}
-            onOptimizePrompt={async (data, signal) => {
+            onOptimizePrompt={readOnly ? undefined : async (data, signal) => {
               const current = historyRef.current.present;
               const active = assistantModel.current;
               if (active?.projectId !== current.id || !active.selection)

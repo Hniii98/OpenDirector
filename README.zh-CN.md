@@ -89,7 +89,8 @@ OpenDirector 的创作框架（Creative Harness）通过本地 Project Host 连�
 - [2026/12/27] 我们发布了 [v0.1.11](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.11)，可以先确认计划再执行，在画布上直接做动效，并原生支持 Windows ARM64。
   - 💬 **先定计划，再动手**：在「询问」模式下回答 Agent 的问题，改好计划，确认后再开始执行。
   - ✨ **画布动效**：直接在画布上制作、预览和调整动效，再到改版后的动效编辑器里精修。
-  - 🗣️ **角色保持一致**：为每个角色保存默认音色，通过可灵官方 API 使用 Kling 4.5 Preview 时，最多可加九张参考图。
+  - 🗣️ **角色音色**：为每个角色保存默认音色，在新对白中复用。
+  - 🎬 **Kling 4.5 Preview 多图参考**：通过可灵官方 API 生成视频时，最多可使用 9 张参考图。
   - 🖼️ **本地图片模型**：在配备 NVIDIA 显卡的 Windows 电脑上运行 Qwen-Image-2.1-Turbo（仅限非商用），或试用实验性的 MiniMax-H3-Image。
   - 📦 **原生支持 ARM64**：可在 NVIDIA RTX Spark 上安装 Windows ARM64 桌面版，或在 NVIDIA DGX Spark 上运行 Linux ARM64 Docker 镜像。
   - 🔌 **接入 MCP 客户端**：在兼容的本地 Agent 中添加 `opendirector mcp`，让它直接操作你的工程。

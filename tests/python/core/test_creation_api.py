@@ -838,6 +838,7 @@ def test_idle_claim_is_local_web_only(tmp_path):
             path, _, _ = create(client, name='LAN' if 'lan_access' in options else 'Desktop')
             assert client.get(path + '/edit-session').json() == {'mode': 'preview'}
             assert client.post(path + '/edit-session/claim-if-free').status_code == 404
+            assert client.post(path + '/edit-session/first-edit').status_code == 404
             assert client.get(path + '/edit-session/handoffs/unknown').status_code == 404
             opted = {'X-OpenDirector-Allow-Preview': 'true', 'X-OpenDirector-Handoff': '1'}
             assert client.post(path + '/open', headers=opted).is_success
@@ -1308,6 +1309,30 @@ def test_browser_edit_handoff_survives_reopening_a_released_project(api, endpoin
     _poll_handoff(client, path, state['handoff'], requester)
     assert client.get(path + '/edit-session', headers=owner).json() == {'mode': 'edit'}
     assert client.post(path + '/commands', json=rename(command), headers=owner).json()['status'] == 'applied'
+
+
+def test_first_edit_handoff_never_evicts_an_unprepared_editor(api):
+    client, _ = api
+    path, _, _ = create(client)
+    owner = {'X-OpenDirector-Session': str(uuid4()), 'X-OpenDirector-Client-Partition': 'legacy', 'X-OpenDirector-Page': 'legacy'}
+    assert client.post(path + '/open-canvas', headers=owner).is_success
+    requester = {'X-OpenDirector-Session': str(uuid4()), 'X-OpenDirector-Page': 'second',
+                 'X-OpenDirector-Client-Partition': 'browser'}
+    response = client.post(path + '/edit-session/first-edit', headers=requester)
+    assert response.status_code == 409 and response.json()['code'] == 'project_open_elsewhere'
+    assert client.get(path + '/edit-session', headers=owner).json()['mode'] == 'edit'
+
+
+def test_first_edit_handoff_cancellation_preserves_owner(api):
+    client, _ = api
+    path, _, _ = create(client)
+    owner, requester = _open_preview_pair(client, path)
+    state = client.post(path + '/edit-session/first-edit', headers=requester).json()
+    assert state['mode'] == 'preview'
+    url = path + '/edit-session/handoffs/' + state['handoff']['id']
+    assert client.delete(url, headers=requester).is_success
+    _poll_handoff(client, path, state['handoff'], requester, 'rejected')
+    assert client.get(path + '/edit-session', headers=owner).json()['mode'] == 'edit'
 
 
 def test_browser_edit_handoff_waits_for_old_editor_and_rejects_late_writes(api):

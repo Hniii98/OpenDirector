@@ -1,6 +1,7 @@
 import { type Connection, type Edge, type NodeChange, type OnConnectEnd } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { creationClient } from "../../../backend/creationClient.ts";
+import { workspaceProjection } from "../../../backend/workspace.ts";
 import { errorMessage } from "../../../backend/api.ts";
 
 import { CanvasContextMenu } from "../CanvasContextMenu";
@@ -48,6 +49,7 @@ export function useWorkspaceInteraction(
   readOnly: boolean,
 ) {
   const {
+    firstEdit,
     actionNode,
     activeAction,
     arrivingNodes,
@@ -68,7 +70,6 @@ export function useWorkspaceInteraction(
     composerElement,
     composerNode,
     connectionStarted,
-    duplicate,
     dismissedComposer,
     doc,
     dragging,
@@ -79,7 +80,6 @@ export function useWorkspaceInteraction(
     flowSurface,
     focusSelection,
     generationByNode,
-    group,
     hand,
     help,
     historyRef,
@@ -100,9 +100,7 @@ export function useWorkspaceInteraction(
     preview,
     ready,
     referenceTarget,
-    removeSelected,
     rename,
-    replayHistory,
     revealCreatedNodes,
     root,
     saveError,
@@ -141,7 +139,6 @@ export function useWorkspaceInteraction(
     t,
     textEditingId,
     toolbarElement,
-    ungroup,
     versionCounts,
     versionHistory,
     viewportMoving,
@@ -426,6 +423,10 @@ export function useWorkspaceInteraction(
       parentId: drop.parentId,
     });
   };
+  const userCommand = useCallback((ids: string[], value: CanvasCommand) => {
+    if (firstEdit) firstEdit(ids, current => current.command(value));
+    else command(value);
+  }, [firstEdit, command]);
   const onNodesChange = useCallback(
     (changes: NodeChange<FlowNode>[]) => {
       const dimensionChanges = changes.flatMap((c) =>
@@ -467,9 +468,12 @@ export function useWorkspaceInteraction(
         dragging: dragging.current,
         moved: pointerGesture.current.moved,
       });
-      if (authored) command(authored);
+      if (authored) {
+        const ids = changes.flatMap(change => change.type === "position" || change.type === "dimensions" ? [change.id] : []);
+        if (!firstEdit || dragging.current) userCommand(ids, authored);
+      }
     },
-    [command, flow],
+    [userCommand, firstEdit, flow],
   );
   const selectionNodes = doc.nodes.filter((node) => selected.includes(node.id));
   const selectionGeometry = multiSelectionGeometry(
@@ -517,7 +521,7 @@ export function useWorkspaceInteraction(
         notify(referenceIssueText("duplicate_relation"));
         return;
       }
-      command({
+      userCommand([...sources, target], {
         type: "batch",
         commands: plan.edges.map((edge) => ({ type: "add-edge", edge })),
       });
@@ -712,14 +716,14 @@ export function useWorkspaceInteraction(
         measured: measurements[n.id],
         selected: selected.includes(n.id),
         draggable:
-          !readOnly &&
+          (!readOnly || !!firstEdit) &&
           !lockedIds.has(n.id) &&
           !n.autoLayout &&
           !(n.parentId && managedRunIds.has(n.parentId)) &&
           !spacePressed &&
           activeAction?.nodeId !== n.id,
         connectable:
-          !readOnly &&
+          (!readOnly || !!firstEdit) &&
           !lockedIds.has(n.id) &&
           !spacePressed &&
           activeAction?.nodeId !== n.id,
@@ -743,6 +747,7 @@ export function useWorkspaceInteraction(
     [
       doc.nodes,
       readOnly,
+      firstEdit,
       selected,
       spacePressed,
       measurements,
@@ -1005,38 +1010,46 @@ export function useWorkspaceInteraction(
       event.preventDefault();
     if (action.type === "edit-text" || action.type === "nudge")
       event.stopPropagation();
-    if (action.type === "edit-text") {
-      if (
-        single?.type === "text" &&
-        (!single.data.backendAssetId || single.data.assetState === "ready")
-      )
-        setTextEditingId(single.id);
-    } else if (action.type === "history") replayHistory(action.forward);
-    else if (action.type === "select-all")
-      setSelected(canvasSelectAllIds(doc.nodes));
-    else if (action.type === "reorder")
-      command({
-        type: "reorder-nodes",
-        ids: selectedRef.current,
-        direction: action.direction,
-      });
-    else if (action.type === "duplicate") duplicate();
-    else if (action.type === "group") {
-      if (action.ungroup) ungroup();
-      else group();
-    } else if (action.type === "save") void persist(doc);
-    else if (action.type === "import") openFilePicker();
-    else if (action.type === "delete") removeSelected();
+    if (action.type === "select-all") setSelected(canvasSelectAllIds(doc.nodes));
     else if (action.type === "fit") fit(action.selection);
-    else if (action.type === "add-text") addNode("text");
     else if (action.type === "preview" && single) setPreview(single);
     else if (action.type === "help") setHelp(true);
-    else if (action.type === "nudge")
-      command({
-        type: "move-nodes",
-        ids: selectedRef.current,
-        delta: action.delta,
+    else if (action.type === "save") { if (!readOnly) void persist(doc); }
+    else if (action.type === "import") { if (!readOnly) openFilePicker(); }
+    else {
+      const ids = [...selectedRef.current];
+      const needsCursor = action.type === "history" || action.type === "delete" ||
+        action.type === "duplicate" || action.type === "group" || action.type === "reorder";
+      const cursor = firstEdit && needsCursor ? workspaceProjection(doc.id).basis?.eventCursor : undefined;
+      const apply = (current: WorkspaceRuntime) => {
+        switch (action.type) {
+          case "edit-text":
+            if (single?.type === "text" && (!single.data.backendAssetId || single.data.assetState === "ready"))
+              current.setTextEditingId(single.id);
+            break;
+          case "history": current.replayHistory(action.forward, cursor); break;
+          case "duplicate": current.duplicate(); break;
+          case "group": if (action.ungroup) current.ungroup(); else current.group(); break;
+          case "delete": current.removeSelected(); break;
+          case "add-text": current.addNode("text"); break;
+          case "nudge": current.command({ type: "move-nodes", ids, delta: action.delta }); break;
+          case "reorder": current.command({ type: "reorder-nodes", ids, direction: action.direction }); break;
+        }
+      };
+      if (!firstEdit) return apply(rt);
+      if (event.repeat || ids.some(id => lockedIds.has(id))) return;
+      if (!ids.length && !selectedEdges.length && action.type !== "add-text" && action.type !== "history") return;
+      const targets = doc.edges.filter(edge => selectedEdges.includes(edge.id)).flatMap(edge => [edge.source, edge.target]);
+      firstEdit([...ids, ...targets], current => {
+        if (current.selectedRef.current.join() !== ids.join() || current.selectedEdges.join() !== selectedEdges.join() ||
+            current.editing || current.switching) return;
+        if (needsCursor && (cursor === undefined || client.snapshot.eventCursor !== cursor)) {
+          notify(t("canvas.workspace.handoff.changed"));
+          return;
+        }
+        apply(current);
       });
+    }
   };
 
   const resizeSubjectDescription = useCallback(
@@ -1169,7 +1182,7 @@ export function useWorkspaceInteraction(
         title !== node.data.title &&
         !lockedIds.has(node.id)
       )
-        command({
+        userCommand([node.id], {
           type: "update-node",
           id: node.id,
           patch: { data: { title } },
@@ -1177,7 +1190,7 @@ export function useWorkspaceInteraction(
       setRename(null);
     },
     rename: (id: string) => {
-      if (readOnly) return;
+      if (readOnly && !firstEdit) return;
       const n = doc.nodes.find((n) => n.id === id);
       if (lockedIds.has(id)) notify(t("canvas.workspace.toast.unlockFirst"));
       else if (n) setRename({ id, value: n.data.title });

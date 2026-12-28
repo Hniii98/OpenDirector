@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { errorMessage, sessionId } from "../../../backend/api.ts";
 import { creationClient } from "../../../backend/creationClient.ts";
@@ -9,6 +9,9 @@ import {
 import { activeBackendProjectId, serializeSessionChange } from "../../../backend/projects.ts";
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
 import { handoffKeptMessage, prepareWorkspaceHandoff, workspaceBusy } from "./editHandoff.ts";
+import { workspaceProjection } from "../../../backend/workspace.ts";
+import { editVersions, type FirstEdit } from "./firstEdit.ts";
+import { isLanWorkspace } from "./workspaceHost.ts";
 import "./edit-session.css";
 
 const OWNER_RELOAD_GRACE_MS = 2000;
@@ -20,6 +23,7 @@ export function useEditSession(rt: WorkspaceRuntime) {
   const [handoffBusy, setHandoffBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef(false);
+  const intent = useRef<AbortController | null>(null);
   const lastHandoff = useRef<string | undefined>(undefined);
   const current = useRef(rt);
   current.current = rt;
@@ -74,6 +78,7 @@ export function useEditSession(rt: WorkspaceRuntime) {
       scheduleClaim();
     };
     const onPageHide = () => {
+      intent.current?.abort();
       hidden = true;
       cancelClaim();
     };
@@ -140,6 +145,7 @@ export function useEditSession(rt: WorkspaceRuntime) {
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
     return () => {
+      intent.current?.abort();
       stopped = true;
       cancelClaim();
       controller.abort();
@@ -166,7 +172,68 @@ export function useEditSession(rt: WorkspaceRuntime) {
     }
   };
 
+  const firstEdit = useCallback<FirstEdit>((ids, apply, settled, validate) => {
+    if (pending.current || !ready || switching || rt.switchPending.current || isHandoffLocked(doc.id)) return false;
+    const basis = workspaceProjection(doc.id).basis;
+    const versions = basis && editVersions(basis, ids);
+    if (!versions) return false;
+    const installed = rt.projectInstallVersion.current;
+    const controller = new AbortController();
+    intent.current = controller;
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      controller.abort();
+    };
+    window.addEventListener("keydown", cancel, true);
+    const active = () => rt.mounted.current && activeBackendProjectId() === doc.id &&
+      !rt.switchPending.current && rt.projectInstallVersion.current === installed;
+    void run(() => serializeSessionChange(async () => {
+      const client = creationClient(doc.id);
+      const { signal } = controller;
+      try {
+        if (signal.aborted || !active() || getEditingState(doc.id)?.mode !== "preview") return;
+        const state = await takeEditingOwnership(doc.id, signal);
+        if (!active() || state.mode !== "edit") return;
+        if (ids.length || validate) await client.readSnapshotForVersion();
+        const confirmed = await readEditingState(doc.id, { signal: AbortSignal.timeout(5000) });
+        if (!active()) return;
+        flushSync(() => {
+          setWorking(false);
+          installEditingState(doc.id, confirmed);
+        });
+        if (signal.aborted || !active() || getEditingState(doc.id)?.mode !== "edit" || isHandoffLocked(doc.id)) return;
+        if ((ids.length && editVersions(client.snapshot, ids) !== versions) ||
+            (validate && !validate(basis, client.snapshot))) {
+          current.current.notify(rt.t("canvas.workspace.handoff.changed"), { error: true });
+          return;
+        }
+        apply(current.current);
+      } catch (error) {
+        if (active()) {
+          const state = await readEditingState(doc.id, { signal: AbortSignal.timeout(5000) }).catch(() => undefined);
+          if (active() && state) installEditingState(doc.id, state);
+          if (!signal.aborted && active()) {
+            if (state?.mode === "edit") current.current.notify(errorMessage(error), { error: true });
+            else throw error;
+          }
+        }
+      } finally {
+        window.removeEventListener("keydown", cancel, true);
+        settled?.();
+        intent.current = null;
+        client.restartSubscription();
+      }
+    }));
+    return true;
+  }, [doc.id, ready, switching, rt]);
+
+  rt.firstEdit = ready && !switching && getEditingState(doc.id)?.mode === "preview" &&
+    !window.opendirectorDesktop && !isLanWorkspace() ? firstEdit : undefined;
+
   return {
+    cancel: intent.current ? () => intent.current?.abort() : undefined,
     working: working || handoffBusy,
     handoffBusy,
     error,

@@ -59,7 +59,7 @@ function storeSessionWriter(id: string) {
   }
 }
 
-const writerId = (() => {
+export const draftWriterId = (() => {
   let target: Window | undefined;
   try {
     target = globalThis.window;
@@ -110,7 +110,7 @@ export function draftOf(value: Conversation): ChatDraft {
 }
 
 function backupKey(projectId: string, conversationId: string) {
-  return `opendirector.chatDraft.v1:${clientPartitionId}:${projectId}:${conversationId}${writerId ? `:${writerId}` : ""}`;
+  return `opendirector.chatDraft.v1:${clientPartitionId}:${projectId}:${conversationId}${draftWriterId ? `:${draftWriterId}` : ""}`;
 }
 
 function readBackup(projectId: string, conversationId?: string): Backup | undefined {

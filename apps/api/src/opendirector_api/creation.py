@@ -295,6 +295,18 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                                       report_idle=local_web and x_opendirector_idle_claim, page_id=x_opendirector_page)
 
     if local_web:
+        @router.post('/projects/{project_id}/edit-session/first-edit')
+        def first_edit(project_id: UUID, x_opendirector_session: UUID = Header(),
+                       x_opendirector_client_partition: str = Header(min_length=1, max_length=64),
+                       x_opendirector_page: str = Header(min_length=1, max_length=64)):
+            state = projects.take_edit_ownership(
+                project_id, str(x_opendirector_session), handoff=True, require_handoff=True,
+                client_partition=x_opendirector_client_partition, page_id=x_opendirector_page,
+            )
+            if state['mode'] == 'edit':
+                hub.publish_edit_session(project_id)
+            return state
+
         @router.post('/projects/{project_id}/edit-session/claim-if-free')
         def claim_idle_project(project_id: UUID, x_opendirector_session: UUID = Header(),
                                x_opendirector_handoff: bool = Header(default=False),

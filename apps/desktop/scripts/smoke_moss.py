@@ -27,6 +27,103 @@ from opendirector.workspace_directories import ensure_private
 from opendirector_api.main import create_app
 
 
+def configure_download_sources(workspace: Path) -> Path:
+    directory = ensure_private(workspace / '.opendirector' / 'local-inference')
+    path = directory / 'download-sources.toml'
+    path.write_text('[policy]\nmode = "official-only"\n', encoding='utf-8')
+    return path
+
+
+def _part_diagnostics(directory: Path) -> dict:
+    try:
+        parts = [path for path in directory.glob('*.part') if path.is_file()]
+    except OSError:
+        return {}
+    if not parts:
+        return {}
+    try:
+        part = max(parts, key=lambda path: path.stat().st_mtime_ns)
+    except OSError:
+        return {}
+    sidecar = part.with_name(part.name + '.json')
+    meta = {}
+    try:
+        meta = json.loads(sidecar.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        meta = {}
+    completed = 0
+    done = meta.get('done') if isinstance(meta, dict) else None
+    if isinstance(done, list):
+        for item in done:
+            if (isinstance(item, list) and len(item) == 3
+                    and all(type(value) is int for value in item) and item[2] >= item[1]):
+                completed += item[2] - item[1] + 1
+    size = meta.get('size') if isinstance(meta, dict) else None
+    try:
+        total = size if type(size) is int else part.stat().st_size
+        mtime = part.stat().st_mtime
+        if sidecar.exists():
+            mtime = max(mtime, sidecar.stat().st_mtime)
+    except OSError:
+        total, mtime = size if type(size) is int else None, None
+    return {'artifact': part.name.removesuffix('.part'), 'completed': completed,
+            'total': total, 'sampledAt': round(mtime * 1000) if mtime is not None else None}
+
+
+def _runtime_source(directory: Path) -> str:
+    try:
+        with (directory / 'runtime.log').open('rb') as stream:
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            stream.seek(max(0, size - 65536))
+            text = stream.read().decode('utf-8', errors='replace')
+    except OSError:
+        return ''
+    source = ''
+    for line in text.splitlines():
+        _, separator, host = line.rpartition(' · ')
+        host = host.strip()
+        if separator and host and all(char.isalnum() or char in '.:-' for char in host):
+            source = host
+    return source
+
+
+def failure_diagnostics(installer) -> str:
+    try:
+        layout = installer.layout
+        transfer = installer.transfer
+        snapshot = (transfer.snapshot if transfer else None) or {}
+        part = _part_diagnostics(layout.portable.parent)
+        try:
+            state = json.loads(layout.state.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        source = (snapshot.get('sourceHost') or installer.source_host
+                  or _runtime_source(layout.logs) or state.get('sourceHost') or '')
+        artifact = snapshot.get('artifact') or part.get('artifact') or state.get('artifact') or ''
+        completed = snapshot.get('completedBytes')
+        if completed is None:
+            completed = part.get('completed')
+        if completed is None:
+            completed = state.get('downloaded')
+        total = snapshot.get('totalBytes')
+        if total is None:
+            total = part.get('total')
+        if total is None:
+            total = state.get('total')
+        sampled = snapshot.get('sampledAt')
+        if sampled is None:
+            sampled = part.get('sampledAt')
+        if sampled is None:
+            sampled = state.get('sampledAt') or state.get('lastProgressAt')
+        return (f'Download diagnostics: source={source} artifact={artifact} '
+                f'completed={completed} total={total} lastProgressAt={sampled}')
+    except Exception as error:
+        return f'Download diagnostics unavailable: {type(error).__name__}'
+
+
 def _isolated_env(root: Path, workspace: Path) -> dict[str, str]:
     return {
         'HOME': str(root),
@@ -77,6 +174,7 @@ def deploy(root: Path, desktop: Path, expected_arch: str):
 
     gpu = local_hardware.NvidiaGpu(uuid='GPU-smoke', name='NVIDIA', vram_mb=24576, driver='580.0')
     workspace = root / '工程 data'
+    configure_download_sources(workspace)
     browser_env = os.environ.copy()
     with ThreadingHTTPServer(('127.0.0.1', 0), FixtureServer) as server, patch.dict(
         os.environ,
@@ -115,8 +213,6 @@ def exercise(workspace, weights, received, expected_arch, browser_env):
         expected_models = (workspace.parent / 'weights' / 'hub').resolve()
         assert layout.models.resolve() == expected_models, (layout.models, expected_models)
         assert not layout.source.exists() and not layout.python.exists()
-        inference = ensure_private(layout.root.parent)
-        (inference / 'download-sources.toml').write_text('[sources.comfyui-portable]\nmirrors = []\n', encoding='utf-8')
         server = uvicorn.Server(uvicorn.Config(app, log_level='warning', timeout_graceful_shutdown=15))
         thread = Thread(target=server.run, kwargs={'sockets': [listener]}, daemon=True)
         thread.start()
@@ -138,7 +234,14 @@ def exercise(workspace, weights, received, expected_arch, browser_env):
             assert stopped.json()['deployment']['state'] == 'stopped'
             supervisor.require_stopped()
         except Exception:
-            print(engine.manager.supervisor.log_tail())
+            try:
+                print(failure_diagnostics(installer))
+            except Exception:
+                print('Download diagnostics unavailable')
+            try:
+                print(engine.manager.supervisor.log_tail())
+            except Exception:
+                pass
             raise
         finally:
             server.should_exit = True
@@ -245,21 +348,23 @@ def quit_during_install(root: Path):
             print(f'MOSS Host {mode} shutdown-complete in {elapsed:.3f}s, file and manager.lock released', flush=True)
 
 
-sys.stdout.reconfigure(encoding='utf-8')
-if sys.argv[1] == '--host':
-    from opendirector_api import desktop
+def main(desktop: Path, expected_arch: str) -> None:
+    with TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+        quit_during_install(Path(directory).resolve())
+    with TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+        deploy(Path(directory).resolve(strict=True), desktop, expected_arch)
 
-    app_factory = stalled_app if sys.argv[2] == 'stall' else create_app
-    with patch.object(desktop, 'runtime_check', return_value={}), patch.object(desktop, 'create_app', app_factory):
-        desktop.main()
-    sys.exit(0)
 
-expected_arch = sys.argv[2] if len(sys.argv) > 2 else catalog.windows_arch(local_hardware.host().arch)
-assert expected_arch in ('x64', 'arm64'), expected_arch
-assert catalog.windows_arch(local_hardware.host().arch) == expected_arch, (local_hardware.host(), expected_arch)
+if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8')
+    if sys.argv[1] == '--host':
+        from opendirector_api import desktop
 
-with TemporaryDirectory() as directory:
-    quit_during_install(Path(directory).resolve())
-
-with TemporaryDirectory() as directory:
-    deploy(Path(directory).resolve(strict=True), Path(sys.argv[1]).resolve(strict=True), expected_arch)
+        app_factory = stalled_app if sys.argv[2] == 'stall' else create_app
+        with patch.object(desktop, 'runtime_check', return_value={}), patch.object(desktop, 'create_app', app_factory):
+            desktop.main()
+        sys.exit(0)
+    expected_arch = sys.argv[2] if len(sys.argv) > 2 else catalog.windows_arch(local_hardware.host().arch)
+    assert expected_arch in ('x64', 'arm64'), expected_arch
+    assert catalog.windows_arch(local_hardware.host().arch) == expected_arch, (local_hardware.host(), expected_arch)
+    main(Path(sys.argv[1]).resolve(strict=True), expected_arch)
