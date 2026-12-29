@@ -112,7 +112,7 @@ ipcMain.handle('desktop:import-preview', (event, project, sessionId, task, previ
 });
 const mediaSelection = z.strictObject({
   project: z.uuid(), session: z.uuid(), expectedKind: z.enum(['image', 'audio', 'video']).optional(),
-  multiple: z.boolean(),
+  multiple: z.boolean(), selectionId: z.uuid().optional(),
 });
 function revealWindow() {
   const owner = liveWindow();

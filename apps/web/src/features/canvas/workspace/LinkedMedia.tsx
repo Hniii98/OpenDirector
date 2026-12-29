@@ -303,7 +303,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
         );
         if (!stopped && current() && nonCompleted.length) merge(nonCompleted);
         for (const task of nonCompleted) {
-          if (task.status !== "cancelled" && task.status !== "failed") continue;
+          if (task.status !== "cancelled" && (task.status !== "failed" || task.retryable)) continue;
           pending.current.delete(task.importId);
           observed.current.delete(task.importId);
         }
@@ -337,17 +337,25 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       (slot && slot.controller !== priorController),
     );
     if (stale()) return;
-    const priorIds = new Set([
-      ...pending.current.keys(),
-      ...observed.current,
-      ...tasksRef.current.map((item) => item.importId),
-    ]);
+    const selectionId = crypto.randomUUID();
     let reconciled = false;
     const reconcileLostSelection = async () => {
       if (reconciled) return;
       reconciled = true;
-      const serverTasks = await request<MediaTask[]>(originBase + "/linked-imports").catch(() => []);
-      const orphans = serverTasks.filter((task) => !priorIds.has(task.importId));
+      const delays = [0, 250, 750];
+      let orphans: MediaTask[] = [];
+      for (const waitMs of delays) {
+        if (projectSignal.aborted || projectInstallVersion.current !== originVersion) return;
+        if (waitMs > 0) await new Promise((resolve) => window.setTimeout(resolve, waitMs));
+        if (projectSignal.aborted || projectInstallVersion.current !== originVersion) return;
+        try {
+          const serverTasks = await request<MediaTask[]>(originBase + "/linked-imports");
+          orphans = serverTasks.filter((task) => task.selectionId === selectionId);
+          if (orphans.length) break;
+        } catch {
+          continue;
+        }
+      }
       if (!orphans.length) return;
       if (stale()) {
         await reconcileLateLinkedSelection(
@@ -368,7 +376,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
         setPanel("assets");
       }
     };
-    const input = { project: originProject, session: sessionId, ...selectionOptions };
+    const input = { project: originProject, session: sessionId, selectionId, ...selectionOptions };
     const held = replaceTargetId ? hold(replaceTargetId) : undefined;
     try {
       const result = await (files ? desktop!.dropLinkedMedia!(input, files) : desktop!.selectLinkedMedia!(input));

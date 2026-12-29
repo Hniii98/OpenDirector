@@ -1,9 +1,11 @@
 /** Desktop lifecycle signals; business commands stay on the shared API. */
 export type MediaSelection = {
   project: string; session: string; multiple: boolean; expectedKind?: "image" | "video" | "audio";
+  selectionId?: string;
 };
 export type MediaTask = {
   importId: string; assetId: string; name: string; kind: MediaSelection["expectedKind"];
+  selectionId?: string | null;
   bytesRead: number; metadata?: { size: number }; preview: boolean; previewId?: string; errorCode?: string; retryable: boolean;
   status: "preparing" | "ready" | "registering" | "registered" | "completed" | "cancelled" | "failed";
 };

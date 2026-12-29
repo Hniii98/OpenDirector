@@ -20,6 +20,7 @@ class SelectedMedia(BaseModel):
     model_config = ConfigDict(extra='forbid')
     files: list[str] = Field(min_length=1, repr=False)
     expectedKind: Literal['image', 'audio', 'video'] | None = None
+    selectionId: UUID | None = None
 
 
 class RelinkFolder(BaseModel):
@@ -119,7 +120,7 @@ def linked_routes(imports, token, generation=None):
     def start(project_id: UUID, value: SelectedMedia, x_opendirector_session: UUID = Header(),
               x_opendirector_media: str | None = Header(default=None)):
         authorize(x_opendirector_media)
-        return imports.start(project_id, str(x_opendirector_session), value.files, value.expectedKind)
+        return imports.start(project_id, str(x_opendirector_session), value.files, value.expectedKind, value.selectionId)
 
     @router.get('/linked-imports')
     def statuses(project_id: UUID, x_opendirector_session: UUID = Header()):

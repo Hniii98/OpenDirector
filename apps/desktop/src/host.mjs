@@ -145,7 +145,10 @@ export class Host {
   }
 
   async importLinked(request, files) {
-    const result = await this.#sendSelection(request, 'linked-imports', { files, expectedKind: request.expectedKind });
+    const result = await this.#sendSelection(request, 'linked-imports', {
+      files, expectedKind: request.expectedKind,
+      ...(request.selectionId ? { selectionId: request.selectionId } : {}),
+    });
     return Array.isArray(result) ? { tasks: result } : result;
   }
 

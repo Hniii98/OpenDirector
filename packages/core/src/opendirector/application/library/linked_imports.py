@@ -25,6 +25,7 @@ class ImportTask:
     session: str = field(repr=False)
     path: Path = field(repr=False)
     expected_kind: str | None
+    selection_id: UUID | None = None
     id: UUID = field(default_factory=uuid4)
     command_id: UUID = field(default_factory=uuid4)
     status: str = 'preparing'
@@ -37,7 +38,7 @@ class ImportTask:
     error: str | None = None
 
     def result(self):
-        return dict(importId=self.id, commandId=self.command_id,
+        return dict(importId=self.id, commandId=self.command_id, selectionId=self.selection_id,
                     assetId=gateway().upload_asset_id(self.project_id, self.id), name=self.path.name,
                     status=self.status, kind=self.kind, metadata=self.metadata, bytesRead=self.progress,
                     previewId=self.preview_id if self.status == 'preparing' else None,
@@ -88,12 +89,12 @@ class LinkedImports:
                         [target.change(files[0]) for target in value.targets]))
         return self.changes.submit(pid, session, value.targets[0].change(files[0]))
 
-    def start(self, pid, session, files, expected_kind=None):
+    def start(self, pid, session, files, expected_kind=None, selection_id=None):
         self.projects.verify_session(pid, session)
         with self.lock:
             if self.closed:
                 raise ProjectError('导入服务已关闭。', 409, code='session_expired')
-            tasks = [ImportTask(pid, session, Path(path), expected_kind) for path in files]
+            tasks = [ImportTask(pid, session, Path(path), expected_kind, selection_id) for path in files]
             for task in tasks:
                 self.tasks[task.id] = task
                 self.probes.submit(self._prepare, task)

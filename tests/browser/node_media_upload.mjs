@@ -305,12 +305,12 @@ try {
       registerSession: () => {},
       setLocale: () => {},
       setExporting: () => {},
-      selectLinkedMedia: async () => {
+      selectLinkedMedia: async (input) => {
         state.selectCalls += 1;
         if (state.lostReply) {
           const lost = state.lostReply;
           state.lostReply = null;
-          if (lost.serverTask) state.tasks.push({ ...lost.serverTask });
+          if (lost.serverTask) state.tasks.push({ ...lost.serverTask, selectionId: input?.selectionId });
           return { errorCode: lost.errorCode ?? "storage_unavailable" };
         }
         if (state.deferPicker) {
@@ -321,19 +321,26 @@ try {
             state.pendingPickers.push(resolve);
           });
           if (!next) return { tasks: [] };
-          state.tasks.push({ ...next });
-          return { tasks: [{ ...next }] };
+          if (next.__lostReply) {
+            state.tasks.push({ ...next.serverTask, selectionId: input?.selectionId });
+            return { errorCode: next.errorCode ?? "storage_unavailable" };
+          }
+          const created = { ...next, selectionId: input?.selectionId };
+          state.tasks.push(created);
+          return { tasks: [{ ...created }] };
         }
         const next = state.queue.shift();
         if (!next) return { tasks: [] };
-        state.tasks.push({ ...next });
-        return { tasks: [{ ...next }] };
+        const created = { ...next, selectionId: input?.selectionId };
+        state.tasks.push(created);
+        return { tasks: [{ ...created }] };
       },
-      dropLinkedMedia: async () => {
+      dropLinkedMedia: async (input) => {
         const next = state.queue.shift();
         if (!next) return { tasks: [] };
-        state.tasks.push({ ...next });
-        return { tasks: [{ ...next }] };
+        const created = { ...next, selectionId: input?.selectionId };
+        state.tasks.push(created);
+        return { tasks: [{ ...created }] };
       },
     };
   });
@@ -357,7 +364,32 @@ try {
       await route.fulfill({ contentType: "application/json", body: JSON.stringify(updated) });
       return;
     }
+    if (method === "POST" && url.pathname.endsWith("/retry")) {
+      const id = url.pathname.split("/").at(-2);
+      const updated = await linkedPage.evaluate((importId) => {
+        const task = window.__linkedHarness.tasks.find((item) => item.importId === importId);
+        if (task) {
+          task.status = "preparing";
+          task.errorCode = undefined;
+          task.retryable = false;
+        }
+        return task;
+      }, id);
+      await route.fulfill({ contentType: "application/json", body: JSON.stringify(updated) });
+      return;
+    }
     if (method === "GET") {
+      const failOnce = await linkedPage.evaluate(() => {
+        if (window.__linkedHarness.failNextImportList) {
+          window.__linkedHarness.failNextImportList -= 1;
+          return true;
+        }
+        return false;
+      });
+      if (failOnce) {
+        await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ detail: "temporary" }) });
+        return;
+      }
       const tasks = await linkedPage.evaluate(() => {
         window.__linkedHarness.pollCount += 1;
         return window.__linkedHarness.tasks;
@@ -892,6 +924,67 @@ try {
   assert.equal(await linkedPage.evaluate(() => window.__linkedHarness.pollCount), pollsAfterLostDone);
   const snapAfterLostDone = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
   assert.equal(snapAfterLostDone.canvasItems.find((entry) => entry.id === linkedProject.node)?.binding?.objectRef?.assetId, seedAssetA, "lost-reply selection must never auto-place onto the canvas");
+
+  const prevSrcPrefail = await targetNode.locator("img").getAttribute("src");
+  await triggerReplaceWith({
+    importId: "imp-prefail-1", assetId: seedAssetB, name: "linked-prefail.png", kind: "image",
+    bytesRead: 5, preview: false, retryable: false, status: "preparing",
+  });
+  await linkedPage.evaluate(() => {
+    const task = window.__linkedHarness.tasks.find((item) => item.importId === "imp-prefail-1");
+    if (task) {
+      task.status = "failed";
+      task.errorCode = "source_offline";
+      task.retryable = true;
+    }
+  });
+  const prefailRow = linkedPage.locator(".cw-linked > div").filter({ hasText: "linked-prefail.png" });
+  await prefailRow.getByRole("button", { name: "Retry" }).waitFor();
+  const pollsAfterPrefail = await linkedPage.evaluate(() => window.__linkedHarness.pollCount);
+  await linkedPage.waitForTimeout(900);
+  assert.equal(await linkedPage.evaluate(() => window.__linkedHarness.pollCount), pollsAfterPrefail, "polling must pause while pre-fingerprint task waits for Retry");
+  await prefailRow.getByRole("button", { name: "Retry" }).click();
+  await completeTask("imp-prefail-1");
+  await waitForBoundAsset(seedAssetB, prevSrcPrefail);
+  assert.equal(/linked-prefail\.png/i.test((await linkedPage.locator(".cw-linked").textContent()) || ""), false, "retried pre-fingerprint task must resume polling and place on the canvas");
+
+  await linkedPage.evaluate(() => {
+    window.__linkedHarness.deferNextPicker();
+  });
+  await targetNode.click({ button: "right" });
+  await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+  await linkedPage.waitForFunction(() => window.__linkedHarness.pendingPickers.filter(Boolean).length === 1);
+  const prevSrcOverlap = await targetNode.locator("img").getAttribute("src");
+  await triggerReplaceWith({
+    importId: "imp-overlap-b", assetId: seedAssetC, name: "linked-overlap-b.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await linkedPage.evaluate((assetId) => {
+    window.__linkedHarness.failNextImportList = 1;
+    const idx = window.__linkedHarness.pendingPickers.findIndex(Boolean);
+    window.__linkedHarness.resolvePickerAt(idx, {
+      __lostReply: true,
+      errorCode: "storage_unavailable",
+      serverTask: {
+        importId: "imp-overlap-a",
+        assetId,
+        name: "linked-overlap-a.png",
+        kind: "image",
+        bytesRead: 5,
+        preview: false,
+        retryable: false,
+        status: "preparing",
+      },
+    });
+  }, seedAssetD);
+  await linkedPage.waitForFunction(() => window.__linkedHarness.cancelled.includes("imp-overlap-a"));
+  assert.equal(
+    await linkedPage.evaluate(() => window.__linkedHarness.cancelled.includes("imp-overlap-b")),
+    false,
+    "stale lost-reply selection A must never cancel newer selection B",
+  );
+  await completeTask("imp-overlap-b");
+  await waitForBoundAsset(seedAssetC, prevSrcOverlap);
 
   await linkedPage.evaluate((tasks) => {
     window.__linkedHarness.queue.push(tasks[0], tasks[1]);
