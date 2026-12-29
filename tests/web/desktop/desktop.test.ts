@@ -239,3 +239,109 @@ test("linked video retry re-issues streaming immediately without whole-file fall
   assert.equal(streamCalls, 0);
   assert.equal(blobCalls, 1);
 });
+
+test("unresolved selection scheduler reconciles entries recorded after workspace unmount and remount", async () => {
+  const { createUnresolvedSelectionScheduler } = await import("../../../apps/web/src/desktop.ts");
+  let listCalls = 0;
+  const cancelled: Array<{ base: string; id: string }> = [];
+  const adopted: string[] = [];
+  const lateTask: MediaTask = {
+    importId: "imp-late-remount",
+    assetId: "asset-late",
+    selectionId: "sel-late-remount",
+    name: "late.mp4",
+    kind: "video",
+    bytesRead: 4,
+    preview: false,
+    retryable: false,
+    status: "preparing",
+  };
+  const scheduler = createUnresolvedSelectionScheduler({
+    initialBackoffMs: 10,
+    maxBackoffMs: 25,
+    ttlMs: 5_000,
+    list: async () => {
+      listCalls += 1;
+      if (listCalls === 1) throw new Error("temporary 500");
+      if (listCalls === 2) return [];
+      return [lateTask];
+    },
+    cancel: async (base, id) => {
+      cancelled.push({ base, id });
+    },
+    refresh: async () => {},
+  });
+  try {
+    let hookAUnmounted = false;
+    const detachA = scheduler.attach({
+      accepts: (project) => project === "proj-a",
+      adopt: async () => {
+        adopted.push("hook-a");
+      },
+    });
+    detachA();
+    hookAUnmounted = true;
+    const detachB = scheduler.attach({
+      accepts: (project) => project === "proj-b",
+      adopt: async () => {
+        adopted.push("hook-b");
+      },
+    });
+    assert.equal(scheduler.size(), 0);
+    scheduler.remember({
+      selectionId: "sel-late-remount",
+      originProject: "proj-a",
+      originBase: "/creation/projects/proj-a",
+      stale: () => hookAUnmounted,
+    });
+    const deadline = Date.now() + 2_000;
+    while (!cancelled.length && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(cancelled, [{ base: "/creation/projects/proj-a", id: "imp-late-remount" }]);
+    assert.deepEqual(adopted, []);
+    assert.equal(scheduler.size(), 0);
+    detachB();
+
+    listCalls = 2;
+    cancelled.length = 0;
+    scheduler.remember({
+      selectionId: "sel-late-remount",
+      originProject: "proj-a",
+      originBase: "/creation/projects/proj-a",
+      stale: () => true,
+    });
+    const deadlineNoHook = Date.now() + 2_000;
+    while (!cancelled.length && Date.now() < deadlineNoHook) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(cancelled, [{ base: "/creation/projects/proj-a", id: "imp-late-remount" }]);
+    assert.equal(scheduler.size(), 0);
+
+    listCalls = 2;
+    cancelled.length = 0;
+    const freshAdopted: string[] = [];
+    const detachFresh = scheduler.attach({
+      accepts: (project) => project === "proj-a",
+      adopt: async (orphans) => {
+        freshAdopted.push(...orphans.map((task) => task.importId));
+      },
+    });
+    scheduler.remember({
+      selectionId: "sel-late-remount",
+      originProject: "proj-a",
+      originBase: "/creation/projects/proj-a",
+      stale: () => false,
+    });
+    const deadlineFresh = Date.now() + 2_000;
+    while (!freshAdopted.length && Date.now() < deadlineFresh) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(freshAdopted, ["imp-late-remount"]);
+    assert.deepEqual(cancelled, []);
+    assert.equal(scheduler.size(), 0);
+    detachFresh();
+  } finally {
+    scheduler.dispose();
+  }
+});
