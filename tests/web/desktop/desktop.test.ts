@@ -679,11 +679,16 @@ test("unresolved selection scheduler retains transient cancel failures, stops on
       stale: () => true,
     });
     assert.equal(fullCancelScheduler.size(), 2);
+    await fullCancelScheduler.cancel("proj-fc", "/creation/projects/proj-fc", [
+      baseTask("imp-c3", "sel-fc3"),
+    ]);
+    assert.equal(fullCancelScheduler.size(), 3);
     fullCancelScheduler.wake();
     const deadlineFull = Date.now() + 2_000;
     while (
       ((fullCancelAttempts.get("imp-c1") ?? 0) < 2 ||
         (fullCancelAttempts.get("imp-c2") ?? 0) < 2 ||
+        (fullCancelAttempts.get("imp-c3") ?? 0) < 2 ||
         fullCancelScheduler.size() > 0) &&
       Date.now() < deadlineFull
     ) {
@@ -691,6 +696,7 @@ test("unresolved selection scheduler retains transient cancel failures, stops on
     }
     assert.equal(fullCancelAttempts.get("imp-c1"), 2);
     assert.equal(fullCancelAttempts.get("imp-c2"), 2);
+    assert.equal(fullCancelAttempts.get("imp-c3"), 2);
     assert.equal(fullCancelScheduler.size(), 0);
   } finally {
     fullCancelScheduler.dispose();
