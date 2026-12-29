@@ -259,6 +259,8 @@ try {
       tasks: [],
       delayedTasks: [],
       cancelled: [],
+      failDeletesById: {},
+      deleteAttemptsById: {},
       links: [],
       selectCalls: 0,
       lostReply: null,
@@ -363,6 +365,12 @@ try {
       const id = url.pathname.split("/").pop();
       const result = await linkedPage.evaluate((importId) => {
         const harness = window.__linkedHarness;
+        harness.deleteAttemptsById[importId] = (harness.deleteAttemptsById[importId] ?? 0) + 1;
+        const failLeft = harness.failDeletesById[importId] ?? 0;
+        if (failLeft > 0) {
+          harness.failDeletesById[importId] = failLeft - 1;
+          return { transientError: true };
+        }
         const task = harness.tasks.find((item) => item.importId === importId);
         if (task?.status === "failed") return { closed: true };
         harness.cancelled.push(importId);
@@ -372,6 +380,10 @@ try {
           task: task ?? { importId, assetId: "", name: "", kind: "image", bytesRead: 0, preview: false, retryable: false, status: "cancelled" },
         };
       }, id);
+      if (result.transientError) {
+        await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ detail: "transient_delete_error", code: "storage_unavailable" }) });
+        return;
+      }
       if (result.closed) {
         await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: "import_closed" }) });
         return;
@@ -1185,6 +1197,7 @@ try {
   await linkedPage.waitForFunction((prevUrl) => location.href !== prevUrl, projectUrlBeforeSwitch);
   await linkedPage.evaluate((assetId) => {
     window.__linkedHarness.failNextImportList = 1;
+    window.__linkedHarness.failDeletesById["imp-switch-lost-a"] = 1;
     const idx = window.__linkedHarness.pendingPickers.findIndex(Boolean);
     window.__linkedHarness.resolvePickerAt(idx, {
       __lostReply: true,
@@ -1202,6 +1215,11 @@ try {
     });
   }, seedAssetB);
   await linkedPage.waitForFunction(() => window.__linkedHarness.cancelled.includes("imp-switch-lost-a"));
+  assert.equal(
+    await linkedPage.evaluate(() => window.__linkedHarness.deleteAttemptsById["imp-switch-lost-a"]),
+    2,
+    "transient DELETE 500 must be retried until cancellation succeeds",
+  );
   await linkedPage.waitForTimeout(400);
   const switchedPanelText = await linkedPage.locator(".cw-linked").textContent().catch(() => "");
   assert.equal(/linked-switch-lost\.png/i.test(switchedPanelText || ""), false, "lost selection from previous project must not appear in switched project");

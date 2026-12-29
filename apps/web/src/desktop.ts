@@ -22,21 +22,32 @@ export function nextWholeFileSource(useWholeFile: boolean, source?: string | nul
   return useWholeFile && source ? source : undefined;
 }
 
+function isTerminalCancelError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const status = "status" in error ? (error as { status?: unknown }).status : undefined;
+  const code = "code" in error ? (error as { code?: unknown }).code : undefined;
+  return status === 404 || status === 409 || code === "import_closed" || code === "missing_object" || code === "session_expired";
+}
+
 export async function reconcileLateLinkedSelection(
   tasks: MediaTask[],
   cancel: (importId: string) => Promise<unknown>,
   refresh: () => Promise<unknown>,
-) {
+): Promise<MediaTask[]> {
   let needsRefresh = tasks.some((task) =>
     task.status === "registering" || task.status === "registered" || task.status === "completed");
+  const retryable: MediaTask[] = [];
   await Promise.all(tasks.map(async (task) => {
+    if (task.status === "completed" || task.status === "cancelled" || task.status === "failed") return;
     try {
       await cancel(task.importId);
-    } catch {
+    } catch (error) {
       needsRefresh = true;
+      if (!isTerminalCancelError(error)) retryable.push(task);
     }
   }));
   if (needsRefresh) await refresh().catch(() => {});
+  return retryable;
 }
 
 export type UnresolvedSelection = {
@@ -64,12 +75,14 @@ export function createUnresolvedSelectionScheduler(options: {
   ttlMs?: number;
   initialBackoffMs?: number;
   maxBackoffMs?: number;
+  listTimeoutMs?: number;
   now?: () => number;
 }) {
   const maxEntries = options.maxEntries ?? 32;
   const ttlMs = options.ttlMs ?? 120_000;
   const initialBackoffMs = options.initialBackoffMs ?? 1000;
   const maxBackoffMs = options.maxBackoffMs ?? 30_000;
+  const listTimeoutMs = options.listTimeoutMs ?? 15_000;
   const now = options.now ?? (() => Date.now());
 
   type Entry = UnresolvedSelection & {
@@ -78,8 +91,19 @@ export function createUnresolvedSelectionScheduler(options: {
     backoffMs: number;
     inFlight: boolean;
   };
+  type CancelEntry = {
+    key: string;
+    originProject: string;
+    originBase: string;
+    task: MediaTask;
+    createdAt: number;
+    nextCheckAt: number;
+    backoffMs: number;
+    inFlight: boolean;
+  };
 
   const entries = new Map<string, Entry>();
+  const cancels = new Map<string, CancelEntry>();
   let activeHook: UnresolvedHookHandle | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sweeping = false;
@@ -96,6 +120,9 @@ export function createUnresolvedSelectionScheduler(options: {
     for (const [id, entry] of entries) {
       if (!entry.inFlight && timestamp - entry.createdAt >= ttlMs) entries.delete(id);
     }
+    for (const [key, entry] of cancels) {
+      if (!entry.inFlight && timestamp - entry.createdAt >= ttlMs) cancels.delete(key);
+    }
   };
 
   const scheduleNext = () => {
@@ -108,6 +135,11 @@ export function createUnresolvedSelectionScheduler(options: {
       const delay = Math.max(0, entry.nextCheckAt - timestamp);
       if (earliest === undefined || delay < earliest) earliest = delay;
     }
+    for (const entry of cancels.values()) {
+      if (entry.inFlight) continue;
+      const delay = Math.max(0, entry.nextCheckAt - timestamp);
+      if (earliest === undefined || delay < earliest) earliest = delay;
+    }
     if (earliest === undefined) return;
     timer = setTimeout(() => {
       timer = undefined;
@@ -115,16 +147,79 @@ export function createUnresolvedSelectionScheduler(options: {
     }, Math.max(1, earliest));
   };
 
-  const settle = async (entry: Entry, orphans: MediaTask[]) => {
-    if (entry.stale() || !activeHook || !activeHook.accepts(entry.originProject)) {
-      await reconcileLateLinkedSelection(
-        orphans,
-        (id) => options.cancel(entry.originBase, id),
-        () => options.refresh(entry.originProject),
+  const listWithTimeout = (originBase: string): Promise<MediaTask[]> => {
+    if (listTimeoutMs <= 0) return options.list(originBase);
+    return new Promise<MediaTask[]>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("linked_imports_list_timeout")), listTimeoutMs);
+      options.list(originBase).then(
+        (value) => { clearTimeout(timeout); resolve(value); },
+        (error) => { clearTimeout(timeout); reject(error); },
       );
-      return;
+    });
+  };
+
+  const enqueueCancels = (originProject: string, originBase: string, tasks: MediaTask[]) => {
+    if (!tasks.length) return;
+    const timestamp = now();
+    prune(timestamp);
+    for (const task of tasks) {
+      const key = `${originBase}\0${task.importId}`;
+      const existing = cancels.get(key);
+      if (existing) {
+        existing.task = task;
+        if (!existing.inFlight) {
+          existing.backoffMs = Math.min(existing.backoffMs * 2, maxBackoffMs);
+          existing.nextCheckAt = timestamp + existing.backoffMs;
+        }
+        continue;
+      }
+      while (cancels.size >= maxEntries) {
+        const oldest = cancels.keys().next().value;
+        if (!oldest) break;
+        cancels.delete(oldest);
+      }
+      cancels.set(key, {
+        key,
+        originProject,
+        originBase,
+        task,
+        createdAt: timestamp,
+        backoffMs: initialBackoffMs,
+        nextCheckAt: timestamp + initialBackoffMs,
+        inFlight: false,
+      });
     }
-    await activeHook.adopt(orphans, entry.originProject, entry.originBase, entry.stale);
+    scheduleNext();
+  };
+
+  const cancelNow = async (originProject: string, originBase: string, tasks: MediaTask[]) => {
+    const failed = await reconcileLateLinkedSelection(
+      tasks,
+      (id) => options.cancel(originBase, id),
+      () => options.refresh(originProject),
+    );
+    if (failed.length) enqueueCancels(originProject, originBase, failed);
+  };
+
+  const settle = async (entry: Entry, orphans: MediaTask[]) => {
+    try {
+      if (entry.stale() || !activeHook || !activeHook.accepts(entry.originProject)) {
+        const failed = await reconcileLateLinkedSelection(
+          orphans,
+          (id) => options.cancel(entry.originBase, id),
+          () => options.refresh(entry.originProject),
+        );
+        if (failed.length) enqueueCancels(entry.originProject, entry.originBase, failed);
+        entries.delete(entry.selectionId);
+        return;
+      }
+      await activeHook.adopt(orphans, entry.originProject, entry.originBase, entry.stale);
+      entries.delete(entry.selectionId);
+    } catch {
+      entry.inFlight = false;
+      entry.backoffMs = Math.min(entry.backoffMs * 2, maxBackoffMs);
+      entry.nextCheckAt = now() + entry.backoffMs;
+    }
   };
 
   const reconcile = async (originBase: string, serverTasks: MediaTask[], advanceBackoff = true) => {
@@ -133,7 +228,7 @@ export function createUnresolvedSelectionScheduler(options: {
     for (const entry of matching) {
       const orphans = serverTasks.filter((task) => task.selectionId === entry.selectionId);
       if (orphans.length) {
-        entries.delete(entry.selectionId);
+        entry.inFlight = true;
         matched.push({ entry, orphans });
       } else if (advanceBackoff) {
         entry.backoffMs = Math.min(entry.backoffMs * 2, maxBackoffMs);
@@ -168,7 +263,7 @@ export function createUnresolvedSelectionScheduler(options: {
           for (const entry of group) entry.inFlight = true;
           let serverTasks: MediaTask[] | undefined;
           try {
-            serverTasks = await options.list(originBase);
+            serverTasks = await listWithTimeout(originBase);
           } catch {
             const failedAt = now();
             for (const entry of group) {
@@ -181,6 +276,39 @@ export function createUnresolvedSelectionScheduler(options: {
           for (const entry of group) entry.inFlight = false;
           await reconcile(originBase, serverTasks, true);
         }
+
+        const dueCancels = new Map<string, { originProject: string; originBase: string; items: CancelEntry[] }>();
+        const cancelAt = now();
+        for (const entry of cancels.values()) {
+          if (entry.inFlight || entry.nextCheckAt > cancelAt) continue;
+          const groupKey = `${entry.originProject}\0${entry.originBase}`;
+          const group = dueCancels.get(groupKey) ?? {
+            originProject: entry.originProject,
+            originBase: entry.originBase,
+            items: [],
+          };
+          group.items.push(entry);
+          dueCancels.set(groupKey, group);
+        }
+        for (const group of dueCancels.values()) {
+          for (const item of group.items) item.inFlight = true;
+          const stillFailed = await reconcileLateLinkedSelection(
+            group.items.map((item) => item.task),
+            (id) => options.cancel(group.originBase, id),
+            () => options.refresh(group.originProject),
+          );
+          const failedIds = new Set(stillFailed.map((task) => task.importId));
+          const finishedAt = now();
+          for (const item of group.items) {
+            item.inFlight = false;
+            if (!failedIds.has(item.task.importId)) {
+              cancels.delete(item.key);
+            } else {
+              item.backoffMs = Math.min(item.backoffMs * 2, maxBackoffMs);
+              item.nextCheckAt = finishedAt + item.backoffMs;
+            }
+          }
+        }
       } while (resweepRequested);
     } finally {
       sweeping = false;
@@ -189,8 +317,11 @@ export function createUnresolvedSelectionScheduler(options: {
   };
 
   const wake = () => {
-    if (!entries.size) return;
+    if (!entries.size && !cancels.size) return;
     for (const entry of entries.values()) {
+      if (!entry.inFlight) entry.nextCheckAt = 0;
+    }
+    for (const entry of cancels.values()) {
       if (!entry.inFlight) entry.nextCheckAt = 0;
     }
     clearTimer();
@@ -200,7 +331,7 @@ export function createUnresolvedSelectionScheduler(options: {
   return {
     attach(handle: UnresolvedHookHandle) {
       activeHook = handle;
-      if (entries.size) wake();
+      if (entries.size || cancels.size) wake();
       return () => {
         if (activeHook === handle) activeHook = undefined;
       };
@@ -223,6 +354,7 @@ export function createUnresolvedSelectionScheduler(options: {
       });
       scheduleNext();
     },
+    cancel: cancelNow,
     reconcile,
     hasFor(originBase: string) {
       for (const entry of entries.values()) {
@@ -231,11 +363,12 @@ export function createUnresolvedSelectionScheduler(options: {
       return false;
     },
     size() {
-      return entries.size;
+      return entries.size + cancels.size;
     },
     dispose() {
       clearTimer();
       entries.clear();
+      cancels.clear();
       activeHook = undefined;
     },
   };

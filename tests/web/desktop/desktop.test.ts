@@ -345,3 +345,148 @@ test("unresolved selection scheduler reconciles entries recorded after workspace
     scheduler.dispose();
   }
 });
+
+test("unresolved selection scheduler retains transient cancel failures, stops on terminal errors, and bounds list stalls", async () => {
+  const { createUnresolvedSelectionScheduler } = await import("../../../apps/web/src/desktop.ts");
+  const baseTask = (importId: string, selectionId: string, status: MediaTask["status"] = "preparing"): MediaTask => ({
+    importId,
+    assetId: "asset-" + importId,
+    selectionId,
+    name: importId + ".mp4",
+    kind: "video",
+    bytesRead: 4,
+    preview: false,
+    retryable: false,
+    status,
+  });
+
+  const attempts: string[] = [];
+  let refreshes = 0;
+  const scheduler = createUnresolvedSelectionScheduler({
+    initialBackoffMs: 10,
+    maxBackoffMs: 25,
+    ttlMs: 5_000,
+    list: async (originBase) => {
+      if (originBase.endsWith("proj-transient")) return [baseTask("imp-tr", "sel-tr")];
+      if (originBase.endsWith("proj-409")) return [baseTask("imp-409", "sel-409")];
+      if (originBase.endsWith("proj-404")) return [baseTask("imp-404", "sel-404")];
+      if (originBase.endsWith("proj-done")) return [baseTask("imp-done", "sel-done", "completed")];
+      return [];
+    },
+    cancel: async (_base, id) => {
+      attempts.push(id);
+      if (id === "imp-tr" && attempts.filter((x) => x === "imp-tr").length === 1) {
+        throw Object.assign(new Error("transient 500"), { status: 500, code: "storage_unavailable" });
+      }
+      if (id === "imp-direct" && attempts.filter((x) => x === "imp-direct").length === 1) {
+        throw new Error("network blip");
+      }
+      if (id === "imp-409") {
+        throw Object.assign(new Error("import_closed"), { status: 409, code: "import_closed" });
+      }
+      if (id === "imp-404") {
+        throw Object.assign(new Error("missing_object"), { status: 404, code: "missing_object" });
+      }
+    },
+    refresh: async () => {
+      refreshes += 1;
+    },
+  });
+  try {
+    scheduler.remember({
+      selectionId: "sel-tr",
+      originProject: "proj-transient",
+      originBase: "/creation/projects/proj-transient",
+      stale: () => true,
+    });
+    scheduler.wake();
+    const deadlineTr = Date.now() + 2_000;
+    while (attempts.filter((x) => x === "imp-tr").length < 2 && Date.now() < deadlineTr) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(attempts.filter((x) => x === "imp-tr").length, 2);
+    assert.equal(scheduler.size(), 0);
+
+    attempts.length = 0;
+    refreshes = 0;
+    scheduler.remember({
+      selectionId: "sel-409",
+      originProject: "proj-409",
+      originBase: "/creation/projects/proj-409",
+      stale: () => true,
+    });
+    scheduler.remember({
+      selectionId: "sel-404",
+      originProject: "proj-404",
+      originBase: "/creation/projects/proj-404",
+      stale: () => true,
+    });
+    scheduler.remember({
+      selectionId: "sel-done",
+      originProject: "proj-done",
+      originBase: "/creation/projects/proj-done",
+      stale: () => true,
+    });
+    scheduler.wake();
+    const deadlineTerm = Date.now() + 2_000;
+    while (scheduler.size() > 0 && Date.now() < deadlineTerm) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(attempts.filter((x) => x === "imp-409").length, 1);
+    assert.equal(attempts.filter((x) => x === "imp-404").length, 1);
+    assert.equal(attempts.filter((x) => x === "imp-done").length, 0);
+    assert.ok(refreshes >= 3);
+    assert.equal(scheduler.size(), 0);
+
+    attempts.length = 0;
+    await scheduler.cancel("proj-direct", "/creation/projects/proj-direct", [baseTask("imp-direct", "sel-direct")]);
+    assert.equal(scheduler.size(), 1);
+    const deadlineDirect = Date.now() + 2_000;
+    while (scheduler.size() > 0 && Date.now() < deadlineDirect) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(attempts.filter((x) => x === "imp-direct").length, 2);
+    assert.equal(scheduler.size(), 0);
+  } finally {
+    scheduler.dispose();
+  }
+
+  const cancelledOther: string[] = [];
+  const stalledScheduler = createUnresolvedSelectionScheduler({
+    initialBackoffMs: 10,
+    maxBackoffMs: 25,
+    listTimeoutMs: 40,
+    ttlMs: 5_000,
+    list: async (originBase) => {
+      if (originBase.endsWith("proj-stall")) return new Promise<MediaTask[]>(() => {});
+      return [baseTask("imp-other", "sel-other")];
+    },
+    cancel: async (_base, id) => {
+      cancelledOther.push(id);
+    },
+    refresh: async () => {},
+  });
+  try {
+    stalledScheduler.remember({
+      selectionId: "sel-stall",
+      originProject: "proj-stall",
+      originBase: "/creation/projects/proj-stall",
+      stale: () => true,
+    });
+    stalledScheduler.remember({
+      selectionId: "sel-other",
+      originProject: "proj-other",
+      originBase: "/creation/projects/proj-other",
+      stale: () => true,
+    });
+    stalledScheduler.wake();
+    const deadlineOther = Date.now() + 2_000;
+    while (!cancelledOther.length && Date.now() < deadlineOther) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(cancelledOther, ["imp-other"]);
+  } finally {
+    stalledScheduler.dispose();
+  }
+});

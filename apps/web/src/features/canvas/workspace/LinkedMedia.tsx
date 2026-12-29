@@ -7,7 +7,6 @@ import {
   boundCanvasItemIds,
   createUnresolvedSelectionScheduler,
   linkedOriginalState,
-  reconcileLateLinkedSelection,
 } from "../../../desktop.ts";
 import type { MediaChange, MediaSelection, MediaTask, RelinkTarget } from "../../../desktop.ts";
 import type { Translate } from "../../../i18n/I18nProvider.tsx";
@@ -97,11 +96,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     }
     if (isStale() || historyRef.current.present.id !== originProject) {
       for (const task of orphans) observed.current.delete(task.importId);
-      await reconcileLateLinkedSelection(
-        orphans,
-        (id) => request(originBase + "/linked-imports/" + id, { method: "DELETE" }),
-        () => creationClient(originProject).refresh(),
-      );
+      await unresolvedScheduler.cancel(originProject, originBase, orphans);
       return;
     }
     merge(orphans);
@@ -116,11 +111,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     isStale: () => boolean,
   ) => {
     if (isStale() || historyRef.current.present.id !== originProject) {
-      await reconcileLateLinkedSelection(
-        orphans,
-        (id) => request(originBase + "/linked-imports/" + id, { method: "DELETE" }),
-        () => creationClient(originProject).refresh(),
-      );
+      await unresolvedScheduler.cancel(originProject, originBase, orphans);
       return;
     }
     await adoptFreshOrphans(orphans, originProject, originBase, isStale);
@@ -308,11 +299,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       }
       return [task];
     }));
-    void reconcileLateLinkedSelection(
-      superseded,
-      (id) => request(base + "/linked-imports/" + id, { method: "DELETE" }),
-      () => creationClient(project).refresh(),
-    );
+    void unresolvedScheduler.cancel(project, base, superseded);
   }
 
   useEffect(() => {
@@ -325,14 +312,26 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
         slot.gate?.open();
       }
       targetSlots.current.clear();
-      for (const [id] of pending.current) {
-        void request(base + "/linked-imports/" + id, { method: "DELETE" }).catch(() => {});
+      const toCancel = new Map<string, MediaTask>();
+      for (const [id, entry] of pending.current) {
+        toCancel.set(id, tasksRef.current.find((item) => item.importId === id) ?? entry.task);
       }
       pending.current.clear();
       for (const id of observed.current) {
-        void request(base + "/linked-imports/" + id, { method: "DELETE" }).catch(() => {});
+        if (toCancel.has(id)) continue;
+        toCancel.set(id, tasksRef.current.find((item) => item.importId === id) ?? {
+          importId: id,
+          assetId: "",
+          name: "",
+          kind: undefined,
+          bytesRead: 0,
+          preview: false,
+          retryable: false,
+          status: "preparing",
+        });
       }
       observed.current.clear();
+      if (toCancel.size) void unresolvedScheduler.cancel(project, base, [...toCancel.values()]);
       setTasks([]);
       setCopy(false);
     };
@@ -452,11 +451,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       const result = await (files ? desktop!.dropLinkedMedia!(input, files) : desktop!.selectLinkedMedia!(input));
       if (stale()) {
         if (result?.tasks?.length) {
-          void reconcileLateLinkedSelection(
-            result.tasks,
-            (id) => request(originBase + "/linked-imports/" + id, { method: "DELETE" }),
-            () => creationClient(originProject).refresh(),
-          );
+          void unresolvedScheduler.cancel(originProject, originBase, result.tasks);
         } else if (!result?.tasks) {
           void reconcileLostSelection();
         }
@@ -503,11 +498,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       const next = await request<MediaTask>(originBase + "/linked-imports/" + task.importId + (retry ? "/retry" : ""),
         { method: retry ? "POST" : "DELETE" });
       if (retry && (!isFresh() || (trackedPending && pending.current.get(task.importId) !== trackedPending))) {
-        void reconcileLateLinkedSelection(
-          [next],
-          (id) => request(originBase + "/linked-imports/" + id, { method: "DELETE" }),
-          () => creationClient(originProject).refresh(),
-        );
+        void unresolvedScheduler.cancel(originProject, originBase, [next]);
         return;
       }
       if (!retry && (next.status === "cancelled" || next.status === "failed")) {
