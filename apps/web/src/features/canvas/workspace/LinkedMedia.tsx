@@ -225,15 +225,18 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     for (const [id, entry] of pending.current) {
       if (entry.replaceTargetId !== targetId || keepImportIds?.has(id)) continue;
       pending.current.delete(id);
-      superseded.push(entry.task);
+      superseded.push(tasksRef.current.find((item) => item.importId === id) ?? entry.task);
     }
     if (!superseded.length) return;
     const cancelledIds = new Set(superseded.map((task) => task.importId));
-    setTasks((previous) => previous.map((task) =>
-      cancelledIds.has(task.importId) && active(task)
-        ? { ...task, status: "cancelled" }
-        : task,
-    ));
+    setTasks((previous) => previous.flatMap((task) => {
+      if (!cancelledIds.has(task.importId)) return [task];
+      if (task.status === "registered") return [];
+      if (active(task) || task.retryable) {
+        return [{ ...task, status: "cancelled", errorCode: undefined, retryable: false }];
+      }
+      return [task];
+    }));
     void reconcileLateLinkedSelection(
       superseded,
       (id) => request(base + "/linked-imports/" + id, { method: "DELETE" }),
@@ -345,9 +348,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       const delays = [0, 250, 750];
       let orphans: MediaTask[] = [];
       for (const waitMs of delays) {
-        if (projectSignal.aborted || projectInstallVersion.current !== originVersion) return;
         if (waitMs > 0) await new Promise((resolve) => window.setTimeout(resolve, waitMs));
-        if (projectSignal.aborted || projectInstallVersion.current !== originVersion) return;
         try {
           const serverTasks = await request<MediaTask[]>(originBase + "/linked-imports");
           orphans = serverTasks.filter((task) => task.selectionId === selectionId);
@@ -366,15 +367,22 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
         return;
       }
       for (const task of orphans) {
-        if (active(task)) observed.current.add(task.importId);
+        if (active(task) || (task.status === "failed" && task.retryable)) observed.current.add(task.importId);
       }
       if (orphans.some((task) => task.status === "completed" || task.status === "registered")) {
         await creationClient(originProject).refresh().catch(() => {});
       }
-      if (!stale()) {
-        merge(orphans);
-        setPanel("assets");
+      if (stale()) {
+        for (const task of orphans) observed.current.delete(task.importId);
+        await reconcileLateLinkedSelection(
+          orphans,
+          (id) => request(originBase + "/linked-imports/" + id, { method: "DELETE" }),
+          () => creationClient(originProject).refresh(),
+        );
+        return;
       }
+      merge(orphans);
+      setPanel("assets");
     };
     const input = { project: originProject, session: sessionId, selectionId, ...selectionOptions };
     const held = replaceTargetId ? hold(replaceTargetId) : undefined;
@@ -387,7 +395,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
             (id) => request(originBase + "/linked-imports/" + id, { method: "DELETE" }),
             () => creationClient(originProject).refresh(),
           );
-        } else {
+        } else if (!result?.tasks) {
           void reconcileLostSelection();
         }
         return;
@@ -421,20 +429,36 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
 
   async function change(task: MediaTask, retry: boolean) {
     const originProject = project;
+    const originBase = base;
     const originVersion = projectInstallVersion.current;
     const projectSignal = projectAbort.current.signal;
+    const trackedPending = pending.current.get(task.importId);
     const isFresh = () =>
       !projectSignal.aborted &&
       projectInstallVersion.current === originVersion &&
       historyRef.current.present.id === originProject;
     try {
-      const next = await request<MediaTask>(base + "/linked-imports/" + task.importId + (retry ? "/retry" : ""),
+      const next = await request<MediaTask>(originBase + "/linked-imports/" + task.importId + (retry ? "/retry" : ""),
         { method: retry ? "POST" : "DELETE" });
+      if (retry && (!isFresh() || (trackedPending && pending.current.get(task.importId) !== trackedPending))) {
+        void reconcileLateLinkedSelection(
+          [next],
+          (id) => request(originBase + "/linked-imports/" + id, { method: "DELETE" }),
+          () => creationClient(originProject).refresh(),
+        );
+        return;
+      }
       if (!retry && (next.status === "cancelled" || next.status === "failed")) {
         pending.current.delete(task.importId);
         observed.current.delete(task.importId);
       }
-      if (isFresh()) merge([next]);
+      if (isFresh()) {
+        if (retry && !pending.current.has(task.importId) &&
+          (active(next) || (next.status === "failed" && next.retryable))) {
+          observed.current.add(task.importId);
+        }
+        merge([next]);
+      }
     } catch (error) {
       if (isFresh()) notify(errorMessage(error));
     }

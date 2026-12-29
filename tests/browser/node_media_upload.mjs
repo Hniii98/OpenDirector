@@ -354,14 +354,22 @@ try {
     const method = route.request().method();
     if (method === "DELETE") {
       const id = url.pathname.split("/").pop();
-      const updated = await linkedPage.evaluate((importId) => {
+      const result = await linkedPage.evaluate((importId) => {
         const harness = window.__linkedHarness;
-        harness.cancelled.push(importId);
         const task = harness.tasks.find((item) => item.importId === importId);
+        if (task?.status === "failed") return { closed: true };
+        harness.cancelled.push(importId);
         if (task) task.status = "cancelled";
-        return task ?? { importId, assetId: "", name: "", kind: "image", bytesRead: 0, preview: false, retryable: false, status: "cancelled" };
+        return {
+          closed: false,
+          task: task ?? { importId, assetId: "", name: "", kind: "image", bytesRead: 0, preview: false, retryable: false, status: "cancelled" },
+        };
       }, id);
-      await route.fulfill({ contentType: "application/json", body: JSON.stringify(updated) });
+      if (result.closed) {
+        await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: "import_closed" }) });
+        return;
+      }
+      await route.fulfill({ contentType: "application/json", body: JSON.stringify(result.task) });
       return;
     }
     if (method === "POST" && url.pathname.endsWith("/retry")) {
@@ -948,6 +956,35 @@ try {
   await waitForBoundAsset(seedAssetB, prevSrcPrefail);
   assert.equal(/linked-prefail\.png/i.test((await linkedPage.locator(".cw-linked").textContent()) || ""), false, "retried pre-fingerprint task must resume polling and place on the canvas");
 
+  await triggerReplaceWith({
+    importId: "imp-prefail-sup-a", assetId: seedAssetA, name: "linked-prefail-sup-a.png", kind: "image",
+    bytesRead: 5, preview: false, retryable: false, status: "preparing",
+  });
+  await linkedPage.evaluate(() => {
+    const task = window.__linkedHarness.tasks.find((item) => item.importId === "imp-prefail-sup-a");
+    if (task) {
+      task.status = "failed";
+      task.errorCode = "source_offline";
+      task.retryable = true;
+    }
+  });
+  const prefailSupRow = linkedPage.locator(".cw-linked > div").filter({ hasText: "linked-prefail-sup-a.png" });
+  await prefailSupRow.getByRole("button", { name: "Retry" }).waitFor();
+  const prevSrcPrefailSup = await targetNode.locator("img").getAttribute("src");
+  await triggerReplaceWith({
+    importId: "imp-prefail-sup-b", assetId: seedAssetD, name: "linked-prefail-sup-b.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await prefailSupRow.getByRole("button", { name: "Retry" }).waitFor({ state: "detached" });
+  const prefailSupText = await prefailSupRow.textContent();
+  assert.equal(/Cancelled/i.test(prefailSupText || ""), true, `superseded retryable failure must show Cancelled: ${prefailSupText}`);
+  assert.equal(/Preparing|Offline/i.test(prefailSupText || ""), false, `superseded retryable failure must not remain Preparing/Offline: ${prefailSupText}`);
+  await completeTask("imp-prefail-sup-b");
+  await waitForBoundAsset(seedAssetD, prevSrcPrefailSup);
+  const pollsAfterSup = await linkedPage.evaluate(() => window.__linkedHarness.pollCount);
+  await linkedPage.waitForTimeout(900);
+  assert.equal(await linkedPage.evaluate(() => window.__linkedHarness.pollCount), pollsAfterSup, "polling must stop after superseded retryable failure settles");
+
   await linkedPage.evaluate(() => {
     window.__linkedHarness.deferNextPicker();
   });
@@ -1051,6 +1088,42 @@ try {
   assert.equal(/linked-handoff\.png/i.test(afterHandoffText || ""), false, "ownership change after server commit must reconcile without a placement-failure row");
   assert.equal(/Could not apply to the canvas/i.test(afterHandoffText || ""), false);
   await linkedPage.unroute(`**/api/creation/projects/${linkedProject.id}/commands`, ownershipChangeRoute);
+
+  await linkedPage.getByRole("button", { name: "Edit in this window" }).click();
+  await linkedPage.getByRole("button", { name: "Edit in this window" }).waitFor({ state: "detached" });
+  await linkedPage.evaluate(() => {
+    window.__linkedHarness.deferNextPicker();
+  });
+  await targetNode.click({ button: "right" });
+  await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+  await linkedPage.waitForFunction(() => window.__linkedHarness.pendingPickers.filter(Boolean).length === 1);
+  const projectUrlBeforeSwitch = linkedPage.url();
+  await linkedPage.locator(".cw-project-chevron").click();
+  await linkedPage.locator(".cw-project-option").filter({ hasText: project.title }).click();
+  await targetNode.waitFor({ state: "detached" });
+  await linkedPage.waitForFunction((prevUrl) => location.href !== prevUrl, projectUrlBeforeSwitch);
+  await linkedPage.evaluate((assetId) => {
+    window.__linkedHarness.failNextImportList = 1;
+    const idx = window.__linkedHarness.pendingPickers.findIndex(Boolean);
+    window.__linkedHarness.resolvePickerAt(idx, {
+      __lostReply: true,
+      errorCode: "storage_unavailable",
+      serverTask: {
+        importId: "imp-switch-lost-a",
+        assetId,
+        name: "linked-switch-lost.png",
+        kind: "image",
+        bytesRead: 5,
+        preview: false,
+        retryable: false,
+        status: "preparing",
+      },
+    });
+  }, seedAssetB);
+  await linkedPage.waitForFunction(() => window.__linkedHarness.cancelled.includes("imp-switch-lost-a"));
+  await linkedPage.waitForTimeout(400);
+  const switchedPanelText = await linkedPage.locator(".cw-linked").textContent().catch(() => "");
+  assert.equal(/linked-switch-lost\.png/i.test(switchedPanelText || ""), false, "lost selection from previous project must not appear in switched project");
 
   assert.deepEqual(linkedErrors, []);
   await linkedPage.close();
