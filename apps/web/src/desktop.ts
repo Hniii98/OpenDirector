@@ -63,13 +63,61 @@ export async function resolvePlaybackMedia(opts: {
 export function linkedOriginalState(status: string, task?: MediaTask, operation?: MediaChange) {
   const busy = operation?.status === "queued" || operation?.status === "running";
   return {
-    visible: !task || task.status === "completed" || task.status === "registered",
+    visible: !task || task.status === "completed" || task.status === "registered" ||
+      (task.status === "failed" && task.errorCode === "placement"),
     status: busy ? "running" : status,
     error: operation?.status === "failed" ? operation.errorCode : undefined,
     mismatch: operation?.status === "failed" && operation.errorCode === "content_changed" &&
       operation.action !== "consolidate",
     busy,
   };
+}
+
+function boundAssetId(binding: unknown): string | undefined {
+  if (!binding || typeof binding !== "object" || !("objectRef" in binding)) return undefined;
+  const ref = (binding as { objectRef?: { assetId?: string } | null }).objectRef;
+  return typeof ref?.assetId === "string" ? ref.assetId : undefined;
+}
+
+function boundDocumentId(binding: unknown): string | undefined {
+  if (!binding || typeof binding !== "object" || !("objectRef" in binding)) return undefined;
+  const ref = (binding as { objectRef?: { documentId?: string } | null }).objectRef;
+  return typeof ref?.documentId === "string" ? ref.documentId : undefined;
+}
+
+export function boundCanvasItemIds(
+  snapshot: { readonly canvasItems: readonly { id: string; visible?: boolean; binding?: unknown }[] } | undefined,
+  assetId: string,
+): Set<string> {
+  return new Set(
+    (snapshot?.canvasItems ?? [])
+      .filter((item) => item.visible !== false && boundAssetId(item.binding) === assetId)
+      .map((item) => item.id),
+  );
+}
+
+export function assetBoundOnCanvas(
+  snapshot: {
+    readonly canvasItems: readonly { id: string; visible?: boolean; binding?: unknown }[];
+    readonly documents?: readonly { id: string; data?: unknown }[];
+  } | undefined,
+  assetId: string,
+  targetId?: string,
+  priorItemIds?: ReadonlySet<string>,
+): boolean {
+  if (!snapshot || !assetId) return false;
+  if (targetId) {
+    const item = snapshot.canvasItems.find((candidate) => candidate.id === targetId);
+    if (!item) return false;
+    if (boundAssetId(item.binding) === assetId) return true;
+    const docId = boundDocumentId(item.binding);
+    if (!docId || !snapshot.documents) return false;
+    const doc = snapshot.documents.find((candidate) => candidate.id === docId);
+    return doc ? JSON.stringify(doc.data ?? null).includes(assetId) : false;
+  }
+  return snapshot.canvasItems.some(
+    (item) => item.visible !== false && boundAssetId(item.binding) === assetId && !priorItemIds?.has(item.id),
+  );
 }
 
 export interface DesktopBridge {

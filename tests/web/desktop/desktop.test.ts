@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { desktopExportStarted, linkedOriginalState, type DesktopBridge, type MediaTask } from "../../../apps/web/src/desktop.ts";
+import { assetBoundOnCanvas, desktopExportStarted, linkedOriginalState, type DesktopBridge, type MediaTask } from "../../../apps/web/src/desktop.ts";
 
 test("overlapping exports keep desktop shutdown protection until the last export finishes", () => {
   const states: boolean[] = [];
@@ -38,6 +38,25 @@ test("published media can relink before activation and retains its live status a
     operationId: "o3", assetId: "a", status: "failed", errorCode: "content_changed", action: "consolidate",
   });
   assert.equal(consolidateFail.mismatch, false);
+  assert.equal(linkedOriginalState("online", { ...task, status: "failed", errorCode: "placement" }).visible, true);
+  assert.equal(linkedOriginalState("online", { ...task, status: "failed", errorCode: "source_offline" }).visible, false);
+});
+
+test("assetBoundOnCanvas checks direct target binding, subject documents, and newly created items", () => {
+  const snapshot = {
+    canvasItems: [
+      { id: "n1", visible: true, binding: { objectRef: { assetId: "a1" } } },
+      { id: "n2", visible: true, binding: { objectRef: { documentId: "doc1" } } },
+      { id: "n3", visible: false, binding: { objectRef: { assetId: "a3" } } },
+    ],
+    documents: [{ id: "doc1", data: { main: { assetId: "a2" } } }],
+  };
+  assert.equal(assetBoundOnCanvas(snapshot, "a1", "n1"), true);
+  assert.equal(assetBoundOnCanvas(snapshot, "a2", "n1"), false);
+  assert.equal(assetBoundOnCanvas(snapshot, "a2", "n2"), true);
+  assert.equal(assetBoundOnCanvas(snapshot, "a1", undefined, new Set(["n1"])), false);
+  assert.equal(assetBoundOnCanvas(snapshot, "a1", undefined, new Set()), true);
+  assert.equal(assetBoundOnCanvas(snapshot, "a3", undefined, new Set()), false);
 });
 
 test("retrying a linked original clears whole-file fallback state", async () => {

@@ -258,6 +258,9 @@ try {
       queue: [],
       tasks: [],
       cancelled: [],
+      links: [],
+      selectCalls: 0,
+      lostReply: null,
       pollCount: 0,
       pickerOpen: false,
       deferPicker: false,
@@ -303,6 +306,13 @@ try {
       setLocale: () => {},
       setExporting: () => {},
       selectLinkedMedia: async () => {
+        state.selectCalls += 1;
+        if (state.lostReply) {
+          const lost = state.lostReply;
+          state.lostReply = null;
+          if (lost.serverTask) state.tasks.push({ ...lost.serverTask });
+          return { errorCode: lost.errorCode ?? "storage_unavailable" };
+        }
         if (state.deferPicker) {
           state.deferPicker = false;
           state.pickerOpen = true;
@@ -329,7 +339,8 @@ try {
   });
   linkedPage.setDefaultTimeout(20000);
   await linkedPage.route(`**/api/creation/projects/${linkedProject.id}/linked-media`, async (route) => {
-    await route.fulfill({ contentType: "application/json", body: JSON.stringify([]) });
+    const links = await linkedPage.evaluate(() => window.__linkedHarness.links);
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify(links) });
   });
   await linkedPage.route(`**/api/creation/projects/${linkedProject.id}/linked-imports**`, async (route) => {
     const url = new URL(route.request().url());
@@ -710,6 +721,14 @@ try {
     }
     await route.continue();
   };
+  await linkedPage.evaluate((assetId) => {
+    window.__linkedHarness.links = [{
+      assetId,
+      commandId: crypto.randomUUID(),
+      bindingVersion: 1,
+      status: "online",
+    }];
+  }, seedAssetB);
   await linkedPage.route(`**/api/creation/projects/${linkedProject.id}/commands`, rejectCommandsRoute);
   await triggerReplaceWith({
     importId: "imp-fail-1", assetId: seedAssetB, name: "linked-fail.png", kind: "image",
@@ -724,11 +743,55 @@ try {
   assert.equal(/linked-fail\.png[\s\S]{0,80}(Verifying|Preparing|Registering)/i.test(failedRowText || ""), false);
   assert.equal(/linked-fail\.png[\s\S]{0,120}Could not access this media/i.test(failedRowText || ""), false);
   assert.equal(/linked-fail\.png[\s\S]{0,120}Could not apply to the canvas/i.test(failedRowText || ""), true);
+  await linkedPage.locator(".cw-linked").getByRole("button", { name: "Add to canvas" }).waitFor();
+  await linkedPage.locator(".cw-linked").getByRole("button", { name: "Relink file" }).waitFor();
+  await linkedPage.locator(".cw-linked").getByRole("button", { name: "Copy into project" }).waitFor();
   const pollsAfterFail = await linkedPage.evaluate(() => window.__linkedHarness.pollCount);
   await linkedPage.waitForTimeout(1200);
   const pollsLater = await linkedPage.evaluate(() => window.__linkedHarness.pollCount);
   assert.equal(pollsLater, pollsAfterFail, "polling must stop after a rejected placement settles the task as failed");
   await linkedPage.unroute(`**/api/creation/projects/${linkedProject.id}/commands`, rejectCommandsRoute);
+
+  const prevSrcInlineRetry = await targetNode.locator("img").getAttribute("src");
+  const selectCallsBeforeInlineRetry = await linkedPage.evaluate(() => window.__linkedHarness.selectCalls);
+  await linkedPage.locator(".cw-linked > div").filter({ hasText: "linked-fail.png" }).getByRole("button", { name: "Retry" }).click();
+  await waitForBoundAsset(seedAssetB, prevSrcInlineRetry);
+  const selectCallsAfterInlineRetry = await linkedPage.evaluate(() => window.__linkedHarness.selectCalls);
+  assert.equal(selectCallsAfterInlineRetry, selectCallsBeforeInlineRetry, "retrying placement must reuse the already-registered asset without reopening the picker");
+  const afterInlineRetryText = await linkedPage.locator(".cw-linked").textContent();
+  assert.equal(/linked-fail\.png/i.test(afterInlineRetryText || ""), false, "placement-failure row must clear after explicit placement retry succeeds");
+
+  let rejectSecond = true;
+  const rejectSecondRoute = async (route) => {
+    if (route.request().method() === "POST" && rejectSecond) {
+      rejectSecond = false;
+      const body = JSON.parse(route.request().postData() || "{}");
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          commandId: body.commandId ?? "",
+          projectId: linkedProject.id,
+          inputFingerprint: "",
+          status: "rejected",
+          changed: [],
+          jobIds: [],
+          issues: [{ code: "revision_conflict", message: "Simulated save conflict", objectId: linkedProject.node, field: null }],
+          eventCursor: 1,
+        }),
+      });
+      return;
+    }
+    await route.continue();
+  };
+  await linkedPage.route(`**/api/creation/projects/${linkedProject.id}/commands`, rejectSecondRoute);
+  await triggerReplaceWith({
+    importId: "imp-fail-2", assetId: seedAssetA, name: "linked-fail-2.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await completeTask("imp-fail-2");
+  await linkedPage.locator(".cw-linked > div").filter({ hasText: "linked-fail-2.png" }).filter({ hasText: "Could not apply to the canvas" }).waitFor();
+  await linkedPage.unroute(`**/api/creation/projects/${linkedProject.id}/commands`, rejectSecondRoute);
 
   const prevSrcRetry = await targetNode.locator("img").getAttribute("src");
   await triggerReplaceWith({
@@ -737,8 +800,98 @@ try {
   });
   await completeTask("imp-retry-1");
   await waitForBoundAsset(seedAssetC, prevSrcRetry);
+  await linkedPage.locator(".cw-linked > div").filter({ hasText: "linked-fail-2.png" }).waitFor({ state: "detached" });
   const retriedPanelText = await linkedPage.locator(".cw-linked").textContent();
-  assert.equal(/linked-fail\.png/i.test(retriedPanelText || ""), false, "stale placement-failure row must clear after retry succeeds for the same target");
+  assert.equal(/linked-fail-2\.png/i.test(retriedPanelText || ""), false, "stale placement-failure row must clear after retry succeeds for the same target");
+
+  let dropCommittedReply = true;
+  const lostReplyCommandsRoute = async (route) => {
+    if (route.request().method() === "POST" && dropCommittedReply) {
+      dropCommittedReply = false;
+      const resp = await route.fetch();
+      assert.equal(resp.status(), 200);
+      await route.abort("failed");
+      return;
+    }
+    await route.continue();
+  };
+  let failReceiptOnce = true;
+  const failReceiptRoute = async (route) => {
+    if (failReceiptOnce) {
+      failReceiptOnce = false;
+      await route.abort("failed");
+      return;
+    }
+    await route.continue();
+  };
+  await linkedPage.route(`**/api/creation/projects/${linkedProject.id}/commands`, lostReplyCommandsRoute);
+  await linkedPage.route(`**/api/creation/projects/${linkedProject.id}/receipts/*`, failReceiptRoute);
+  const prevSrcLostReply = await targetNode.locator("img").getAttribute("src");
+  await triggerReplaceWith({
+    importId: "imp-lost-reply-1", assetId: seedAssetA, name: "linked-lost-reply.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await completeTask("imp-lost-reply-1");
+  await waitForBoundAsset(seedAssetA, prevSrcLostReply);
+  await linkedPage.waitForTimeout(500);
+  const afterLostReplyText = await linkedPage.locator(".cw-linked").textContent();
+  assert.equal(/linked-lost-reply\.png/i.test(afterLostReplyText || ""), false, "committed save whose reply was lost must reconcile without a placement-failure row");
+  assert.equal(/Could not apply to the canvas/i.test(afterLostReplyText || ""), false);
+  await linkedPage.unroute(`**/api/creation/projects/${linkedProject.id}/commands`, lostReplyCommandsRoute);
+  await linkedPage.unroute(`**/api/creation/projects/${linkedProject.id}/receipts/*`, failReceiptRoute);
+
+  await linkedPage.evaluate((assetId) => {
+    window.__linkedHarness.lostReply = {
+      errorCode: "storage_unavailable",
+      serverTask: {
+        importId: "imp-lost-sel-1",
+        assetId,
+        name: "linked-lost-sel.png",
+        kind: "image",
+        bytesRead: 5,
+        preview: false,
+        retryable: false,
+        status: "preparing",
+      },
+    };
+  }, seedAssetD);
+  await targetNode.click({ button: "right" });
+  await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+  const lostRow = linkedPage.locator(".cw-linked > div").filter({ hasText: "linked-lost-sel.png" });
+  await lostRow.waitFor();
+  await lostRow.getByRole("button", { name: "Cancel" }).click();
+  await linkedPage.waitForFunction(() => window.__linkedHarness.cancelled.includes("imp-lost-sel-1"));
+  const pollsAfterLostCancel = await linkedPage.evaluate(() => window.__linkedHarness.pollCount);
+  await linkedPage.waitForTimeout(1000);
+  assert.equal(await linkedPage.evaluate(() => window.__linkedHarness.pollCount), pollsAfterLostCancel);
+  const snapAfterLostCancel = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+  assert.equal(snapAfterLostCancel.canvasItems.find((entry) => entry.id === linkedProject.node)?.binding?.objectRef?.assetId, seedAssetA);
+
+  await linkedPage.evaluate((assetId) => {
+    window.__linkedHarness.lostReply = {
+      errorCode: "storage_unavailable",
+      serverTask: {
+        importId: "imp-lost-sel-2",
+        assetId,
+        name: "linked-lost-done.png",
+        kind: "image",
+        bytesRead: 5,
+        preview: false,
+        retryable: false,
+        status: "preparing",
+      },
+    };
+  }, seedAssetD);
+  await targetNode.click({ button: "right" });
+  await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+  await linkedPage.locator(".cw-linked > div").filter({ hasText: "linked-lost-done.png" }).waitFor();
+  await completeTask("imp-lost-sel-2");
+  await linkedPage.waitForFunction(() => !document.querySelector(".cw-linked")?.textContent?.includes("linked-lost-done.png"));
+  const pollsAfterLostDone = await linkedPage.evaluate(() => window.__linkedHarness.pollCount);
+  await linkedPage.waitForTimeout(1000);
+  assert.equal(await linkedPage.evaluate(() => window.__linkedHarness.pollCount), pollsAfterLostDone);
+  const snapAfterLostDone = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+  assert.equal(snapAfterLostDone.canvasItems.find((entry) => entry.id === linkedProject.node)?.binding?.objectRef?.assetId, seedAssetA, "lost-reply selection must never auto-place onto the canvas");
 
   await linkedPage.evaluate((tasks) => {
     window.__linkedHarness.queue.push(tasks[0], tasks[1]);
@@ -771,6 +924,41 @@ try {
   const cancelledAfterIndependent = await linkedPage.evaluate(() => window.__linkedHarness.cancelled);
   assert.equal(cancelledAfterIndependent.includes("imp-ind-1"), false);
   assert.equal(cancelledAfterIndependent.includes("imp-ind-2"), false);
+
+  let takeoverDuringCommit = true;
+  const ownershipChangeRoute = async (route) => {
+    if (route.request().method() === "POST" && takeoverDuringCommit) {
+      takeoverDuringCommit = false;
+      const resp = await route.fetch();
+      assert.equal(resp.status(), 200);
+      const takeResp = await fetch(`${base}/api/creation/projects/${linkedProject.id}/edit-session`, {
+        method: "POST",
+        headers: {
+          "X-OpenDirector-Request": "1",
+          "X-OpenDirector-Session": crypto.randomUUID(),
+          "X-OpenDirector-Client-Kind": "cli",
+        },
+      });
+      assert.equal(takeResp.status, 200);
+      await linkedPage.getByRole("button", { name: "Edit in this window" }).waitFor();
+      await route.fulfill({ response: resp });
+      return;
+    }
+    await route.continue();
+  };
+  await linkedPage.route(`**/api/creation/projects/${linkedProject.id}/commands`, ownershipChangeRoute);
+  await triggerReplaceWith({
+    importId: "imp-handoff-commit-1", assetId: seedAssetD, name: "linked-handoff.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await completeTask("imp-handoff-commit-1");
+  await waitForBoundAsset(seedAssetD);
+  await linkedPage.waitForTimeout(600);
+  const afterHandoffText = await linkedPage.locator(".cw-linked").textContent();
+  assert.equal(/linked-handoff\.png/i.test(afterHandoffText || ""), false, "ownership change after server commit must reconcile without a placement-failure row");
+  assert.equal(/Could not apply to the canvas/i.test(afterHandoffText || ""), false);
+  await linkedPage.unroute(`**/api/creation/projects/${linkedProject.id}/commands`, ownershipChangeRoute);
+
   assert.deepEqual(linkedErrors, []);
   await linkedPage.close();
 

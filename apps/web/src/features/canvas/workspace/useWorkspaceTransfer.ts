@@ -917,7 +917,7 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
     const expectedKind = kind === "video" || kind === "image" || kind === "audio" ? kind : undefined;
     const replaceTargetId = expected?.node.id;
     try {
-      return await linkedMedia.start(files, { multiple, expectedKind, replaceTargetId }, async (task, index, placementSignal) => {
+      return await linkedMedia.start(files, { multiple, expectedKind, replaceTargetId }, async (task, index, placementSignal, retrying) => {
         if (
           placementSignal?.aborted ||
           projectInstallVersion.current !== version ||
@@ -940,7 +940,11 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
           }
         };
         if (replaceTargetId && expected) {
-          await linkedMedia.commitTarget(replaceTargetId, placementSignal, expected.node, async (rebased, recordCommit) => {
+          const targetNode = retrying
+            ? historyRef.current.present.nodes.find((node) => node.id === replaceTargetId)
+            : expected.node;
+          if (!targetNode) throw new Error(t("canvas.workspace.error.uploadNodeChanged"));
+          await linkedMedia.commitTarget(replaceTargetId, placementSignal, targetNode, async (rebased, recordCommit) => {
             if (
               placementSignal?.aborted ||
               projectInstallVersion.current !== version ||
