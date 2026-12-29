@@ -79,12 +79,6 @@ function boundAssetId(binding: unknown): string | undefined {
   return typeof ref?.assetId === "string" ? ref.assetId : undefined;
 }
 
-function boundDocumentId(binding: unknown): string | undefined {
-  if (!binding || typeof binding !== "object" || !("objectRef" in binding)) return undefined;
-  const ref = (binding as { objectRef?: { documentId?: string } | null }).objectRef;
-  return typeof ref?.documentId === "string" ? ref.documentId : undefined;
-}
-
 export function boundCanvasItemIds(
   snapshot: { readonly canvasItems: readonly { id: string; visible?: boolean; binding?: unknown }[] } | undefined,
   assetId: string,
@@ -97,10 +91,7 @@ export function boundCanvasItemIds(
 }
 
 export function assetBoundOnCanvas(
-  snapshot: {
-    readonly canvasItems: readonly { id: string; visible?: boolean; binding?: unknown }[];
-    readonly documents?: readonly { id: string; data?: unknown }[];
-  } | undefined,
+  snapshot: { readonly canvasItems: readonly { id: string; visible?: boolean; binding?: unknown }[] } | undefined,
   assetId: string,
   targetId?: string,
   priorItemIds?: ReadonlySet<string>,
@@ -108,12 +99,7 @@ export function assetBoundOnCanvas(
   if (!snapshot || !assetId) return false;
   if (targetId) {
     const item = snapshot.canvasItems.find((candidate) => candidate.id === targetId);
-    if (!item) return false;
-    if (boundAssetId(item.binding) === assetId) return true;
-    const docId = boundDocumentId(item.binding);
-    if (!docId || !snapshot.documents) return false;
-    const doc = snapshot.documents.find((candidate) => candidate.id === docId);
-    return doc ? JSON.stringify(doc.data ?? null).includes(assetId) : false;
+    return Boolean(item && boundAssetId(item.binding) === assetId);
   }
   return snapshot.canvasItems.some(
     (item) => item.visible !== false && boundAssetId(item.binding) === assetId && !priorItemIds?.has(item.id),

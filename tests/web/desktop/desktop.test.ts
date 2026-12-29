@@ -42,18 +42,17 @@ test("published media can relink before activation and retains its live status a
   assert.equal(linkedOriginalState("online", { ...task, status: "failed", errorCode: "source_offline" }).visible, false);
 });
 
-test("assetBoundOnCanvas checks direct target binding, subject documents, and newly created items", () => {
+test("assetBoundOnCanvas checks direct target binding and newly created items", () => {
   const snapshot = {
     canvasItems: [
-      { id: "n1", visible: true, binding: { objectRef: { assetId: "a1" } } },
-      { id: "n2", visible: true, binding: { objectRef: { documentId: "doc1" } } },
-      { id: "n3", visible: false, binding: { objectRef: { assetId: "a3" } } },
+      { id: "n1", visible: true, binding: { role: "material", objectRef: { objectType: "asset", assetId: "a1" } } },
+      { id: "n2", visible: true, binding: { role: "empty" } },
+      { id: "n3", visible: false, binding: { role: "material", objectRef: { objectType: "asset", assetId: "a3" } } },
     ],
-    documents: [{ id: "doc1", data: { main: { assetId: "a2" } } }],
   };
   assert.equal(assetBoundOnCanvas(snapshot, "a1", "n1"), true);
   assert.equal(assetBoundOnCanvas(snapshot, "a2", "n1"), false);
-  assert.equal(assetBoundOnCanvas(snapshot, "a2", "n2"), true);
+  assert.equal(assetBoundOnCanvas(snapshot, "a1", "n2"), false);
   assert.equal(assetBoundOnCanvas(snapshot, "a1", undefined, new Set(["n1"])), false);
   assert.equal(assetBoundOnCanvas(snapshot, "a1", undefined, new Set()), true);
   assert.equal(assetBoundOnCanvas(snapshot, "a3", undefined, new Set()), false);
