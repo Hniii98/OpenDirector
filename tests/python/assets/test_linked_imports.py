@@ -595,3 +595,35 @@ def test_shutdown_drains_running_storage_change(linked, tmp_path, monkeypatch):
     closer.join(timeout=5)
     assert not closer.is_alive()
     assert imports.preparing_count() == 0
+
+
+def test_selection_id_round_trips_through_linked_import_api(linked, tmp_path):
+    store, session, cmd, _, _ = linked
+    pid = cmd.projectId
+    base = f'/api/creation/projects/{pid}/linked-imports'
+    source = tmp_path / 'frame.png'
+    selection_id = str(uuid4())
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session}
+    token = {'X-OpenDirector-Media': 'e' * 64}
+    profile = tmp_path / 'profile'
+    with TestClient(create_app(store.local, desktop_media=(profile, 'e' * 64)), headers=headers) as client:
+        response = client.post(
+            base,
+            json={'files': [str(source)], 'expectedKind': 'image', 'selectionId': selection_id},
+            headers=token,
+        )
+        assert response.status_code == 200, response.text
+        task, = response.json()
+        assert task['selectionId'] == selection_id
+        listed = client.get(base)
+        assert listed.status_code == 200, listed.text
+        matched = [item for item in listed.json() if item['importId'] == task['importId']]
+        assert len(matched) == 1 and matched[0]['selectionId'] == selection_id
+        completed = wait_for(client, base + '/' + task['importId'], 'completed')
+        assert completed['selectionId'] == selection_id
+        invalid = client.post(
+            base,
+            json={'files': [str(source)], 'expectedKind': 'image', 'selectionId': 'not-a-uuid'},
+            headers=token,
+        )
+        assert invalid.status_code == 422

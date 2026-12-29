@@ -523,3 +523,61 @@ test('Host selection requests map HTTP errors and network failures to safe error
     { errorCode: 'storage_unavailable' },
   );
 });
+
+test('Host importLinked forwards selectionId and returns tasks carrying it', async (t) => {
+  const { Writable } = await import('node:stream');
+  const dir = await mkdtemp(join(tmpdir(), 'od-host-sel-id-'));
+  const log = new Writable({ write(_chunk, _enc, cb) { cb(); } });
+  const host = new Host({
+    python: process.execPath,
+    env: process.env,
+    directory: dir,
+    log,
+    onExit() {},
+    port: 0,
+    updates: {},
+    mediaProfile: dir,
+  });
+  host.ready.catch(() => {});
+  host.url = 'http://127.0.0.1:1';
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  t.after(async () => {
+    globalThis.fetch = origFetch;
+    if (host.child.exitCode === null) {
+      await new Promise(resolve => {
+        host.child.once('close', resolve);
+        host.child.kill('SIGKILL');
+      });
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url: String(url), method: init.method, headers: init.headers, body });
+    return new Response(JSON.stringify([{
+      importId: '11111111-1111-4111-8111-111111111111',
+      assetId: '22222222-2222-4222-8222-222222222222',
+      selectionId: body.selectionId ?? null,
+      name: 'clip.mp4',
+      kind: 'video',
+      bytesRead: 0,
+      preview: false,
+      retryable: false,
+      status: 'preparing',
+    }]), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const project = '33333333-3333-4333-8333-333333333333';
+  const session = '44444444-4444-4444-8444-444444444444';
+  const selectionId = '55555555-5555-4555-8555-555555555555';
+  const withId = await host.importLinked({ project, session, expectedKind: 'video', selectionId }, ['/tmp/a.mp4']);
+  assert.equal(calls[0].url, `${host.url}/api/creation/projects/${project}/linked-imports`);
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].headers['X-OpenDirector-Session'], session);
+  assert.ok(calls[0].headers['X-OpenDirector-Media']);
+  assert.deepEqual(calls[0].body, { files: ['/tmp/a.mp4'], expectedKind: 'video', selectionId });
+  assert.equal(withId.tasks[0].selectionId, selectionId);
+  const withoutId = await host.importLinked({ project, session }, ['/tmp/b.mp4']);
+  assert.equal('selectionId' in calls[1].body, false);
+  assert.equal(withoutId.tasks[0].selectionId, null);
+});

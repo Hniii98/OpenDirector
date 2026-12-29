@@ -257,6 +257,7 @@ try {
     const state = {
       queue: [],
       tasks: [],
+      delayedTasks: [],
       cancelled: [],
       links: [],
       selectCalls: 0,
@@ -310,7 +311,11 @@ try {
         if (state.lostReply) {
           const lost = state.lostReply;
           state.lostReply = null;
-          if (lost.serverTask) state.tasks.push({ ...lost.serverTask, selectionId: input?.selectionId });
+          if (lost.serverTask) {
+            const created = { ...lost.serverTask, selectionId: input?.selectionId };
+            if (lost.delayGets) state.delayedTasks.push({ task: created, remainingGets: lost.delayGets });
+            else state.tasks.push(created);
+          }
           return { errorCode: lost.errorCode ?? "storage_unavailable" };
         }
         if (state.deferPicker) {
@@ -322,7 +327,9 @@ try {
           });
           if (!next) return { tasks: [] };
           if (next.__lostReply) {
-            state.tasks.push({ ...next.serverTask, selectionId: input?.selectionId });
+            const created = { ...next.serverTask, selectionId: input?.selectionId };
+            if (next.delayGets) state.delayedTasks.push({ task: created, remainingGets: next.delayGets });
+            else state.tasks.push(created);
             return { errorCode: next.errorCode ?? "storage_unavailable" };
           }
           const created = { ...next, selectionId: input?.selectionId };
@@ -399,8 +406,18 @@ try {
         return;
       }
       const tasks = await linkedPage.evaluate(() => {
-        window.__linkedHarness.pollCount += 1;
-        return window.__linkedHarness.tasks;
+        const harness = window.__linkedHarness;
+        harness.pollCount += 1;
+        if (harness.delayedTasks.length) {
+          const remaining = [];
+          for (const entry of harness.delayedTasks) {
+            entry.remainingGets -= 1;
+            if (entry.remainingGets <= 0) harness.tasks.push(entry.task);
+            else remaining.push(entry);
+          }
+          harness.delayedTasks = remaining;
+        }
+        return harness.tasks;
       });
       await route.fulfill({ contentType: "application/json", body: JSON.stringify(tasks) });
       return;
@@ -1022,6 +1039,70 @@ try {
   );
   await completeTask("imp-overlap-b");
   await waitForBoundAsset(seedAssetC, prevSrcOverlap);
+
+  await linkedPage.evaluate((assetId) => {
+    window.__linkedHarness.failNextImportList = 4;
+    window.__linkedHarness.lostReply = {
+      errorCode: "storage_unavailable",
+      serverTask: {
+        importId: "imp-delayed-500",
+        assetId,
+        name: "linked-delayed-500.png",
+        kind: "image",
+        bytesRead: 5,
+        preview: false,
+        retryable: false,
+        status: "preparing",
+      },
+    };
+  }, seedAssetB);
+  await targetNode.click({ button: "right" });
+  await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+  const delayed500Row = linkedPage.locator(".cw-linked > div").filter({ hasText: "linked-delayed-500.png" });
+  await delayed500Row.waitFor();
+  const snapDelayed500 = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+  assert.equal(snapDelayed500.canvasItems.find((entry) => entry.id === linkedProject.node)?.binding?.objectRef?.assetId, seedAssetC);
+  await delayed500Row.getByRole("button", { name: "Cancel" }).click();
+  await linkedPage.waitForFunction(() => window.__linkedHarness.cancelled.includes("imp-delayed-500"));
+
+  await linkedPage.evaluate(() => {
+    window.__linkedHarness.deferNextPicker();
+  });
+  await targetNode.click({ button: "right" });
+  await linkedPage.getByRole("menuitem", { name: "Replace asset" }).click();
+  await linkedPage.waitForFunction(() => window.__linkedHarness.pendingPickers.filter(Boolean).length === 1);
+  const prevSrcDelayed = await targetNode.locator("img").getAttribute("src");
+  await triggerReplaceWith({
+    importId: "imp-delayed-b", assetId: seedAssetB, name: "linked-delayed-b.png", kind: "image",
+    bytesRead: 10, preview: false, retryable: false, status: "preparing",
+  });
+  await linkedPage.evaluate((assetId) => {
+    const idx = window.__linkedHarness.pendingPickers.findIndex(Boolean);
+    window.__linkedHarness.resolvePickerAt(idx, {
+      __lostReply: true,
+      delayGets: 4,
+      errorCode: "storage_unavailable",
+      serverTask: {
+        importId: "imp-delayed-stale",
+        assetId,
+        name: "linked-delayed-stale.png",
+        kind: "image",
+        bytesRead: 5,
+        preview: false,
+        retryable: false,
+        status: "preparing",
+      },
+    });
+  }, seedAssetD);
+  await completeTask("imp-delayed-b");
+  await waitForBoundAsset(seedAssetB, prevSrcDelayed);
+  await linkedPage.waitForFunction(() => window.__linkedHarness.cancelled.includes("imp-delayed-stale"));
+  assert.equal(
+    await linkedPage.evaluate(() => window.__linkedHarness.cancelled.includes("imp-delayed-b")),
+    false,
+  );
+  const snapDelayedStale = await (await fetch(`${base}/api/creation/projects/${linkedProject.id}`, { headers })).json();
+  assert.equal(snapDelayedStale.canvasItems.find((entry) => entry.id === linkedProject.node)?.binding?.objectRef?.assetId, seedAssetB);
 
   await linkedPage.evaluate((tasks) => {
     window.__linkedHarness.queue.push(tasks[0], tasks[1]);

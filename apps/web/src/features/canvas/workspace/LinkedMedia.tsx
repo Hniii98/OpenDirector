@@ -51,6 +51,26 @@ type TargetSlot = {
 };
 const active = (task: MediaTask) => !task.errorCode && !["completed", "cancelled", "failed"].includes(task.status);
 
+type UnresolvedSelection = {
+  selectionId: string;
+  originProject: string;
+  originBase: string;
+  stale: () => boolean;
+  createdAt: number;
+  nextCheckAt: number;
+  backoffMs: number;
+  inFlight?: boolean;
+};
+const MAX_UNRESOLVED_SELECTIONS = 32;
+const UNRESOLVED_SELECTION_TTL_MS = 120_000;
+const unresolvedSelections = new Map<string, UnresolvedSelection>();
+
+function pruneUnresolvedSelections(now: number) {
+  for (const [id, entry] of unresolvedSelections) {
+    if (now - entry.createdAt >= UNRESOLVED_SELECTION_TTL_MS) unresolvedSelections.delete(id);
+  }
+}
+
 export function useLinkedMedia(rt: WorkspaceRuntime) {
   const project = rt.doc.id;
   const base = creationPath(project);
@@ -61,6 +81,9 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
   const tasksRef = useRef<TaskItem[]>(tasks);
   tasksRef.current = tasks;
   const [copy, setCopy] = useState(false);
+  const [unresolvedTick, setUnresolvedTick] = useState(0);
+  const mountedRef = useRef(true);
+  const lastSweepContext = useRef<{ project: string; visible: boolean } | null>(null);
   const pending = useRef(new Map<string, PendingLinkedEntry>());
   const observed = useRef(new Set<string>());
   const targetSlots = useRef(new Map<string, TargetSlot>());
@@ -68,6 +91,77 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
   const visible = rt.panel === "assets";
   const busy = tasks.some(active);
   const current = () => historyRef.current.present.id === project;
+  const bumpUnresolved = () => {
+    if (mountedRef.current) setUnresolvedTick((n) => n + 1);
+  };
+  const rememberUnresolved = (
+    entry: Pick<UnresolvedSelection, "selectionId" | "originProject" | "originBase" | "stale">,
+  ) => {
+    const now = Date.now();
+    pruneUnresolvedSelections(now);
+    while (unresolvedSelections.size >= MAX_UNRESOLVED_SELECTIONS) {
+      const oldest = unresolvedSelections.keys().next().value;
+      if (!oldest) break;
+      unresolvedSelections.delete(oldest);
+    }
+    unresolvedSelections.set(entry.selectionId, {
+      ...entry,
+      createdAt: now,
+      backoffMs: 1000,
+      nextCheckAt: now + 1000,
+    });
+    bumpUnresolved();
+  };
+  const settleLostOrphans = async (
+    orphans: MediaTask[],
+    originProject: string,
+    originBase: string,
+    isStale: () => boolean,
+  ) => {
+    if (isStale() || historyRef.current.present.id !== originProject) {
+      await reconcileLateLinkedSelection(
+        orphans,
+        (id) => request(originBase + "/linked-imports/" + id, { method: "DELETE" }),
+        () => creationClient(originProject).refresh(),
+      );
+      return;
+    }
+    for (const task of orphans) {
+      if (active(task) || (task.status === "failed" && task.retryable)) observed.current.add(task.importId);
+    }
+    if (orphans.some((task) => task.status === "completed" || task.status === "registered")) {
+      await creationClient(originProject).refresh().catch(() => {});
+    }
+    if (isStale() || historyRef.current.present.id !== originProject) {
+      for (const task of orphans) observed.current.delete(task.importId);
+      await reconcileLateLinkedSelection(
+        orphans,
+        (id) => request(originBase + "/linked-imports/" + id, { method: "DELETE" }),
+        () => creationClient(originProject).refresh(),
+      );
+      return;
+    }
+    merge(orphans);
+    setPanel("assets");
+  };
+  const reconcileUnresolvedList = async (originBase: string, serverTasks: MediaTask[]) => {
+    const entries = [...unresolvedSelections.values()].filter((entry) => entry.originBase === originBase);
+    for (const entry of entries) {
+      const orphans = serverTasks.filter((task) => task.selectionId === entry.selectionId);
+      if (orphans.length) {
+        unresolvedSelections.delete(entry.selectionId);
+        bumpUnresolved();
+        await settleLostOrphans(orphans, entry.originProject, entry.originBase, entry.stale);
+      } else {
+        entry.backoffMs = Math.min(entry.backoffMs * 2, 30_000);
+        entry.nextCheckAt = Date.now() + entry.backoffMs;
+      }
+    }
+  };
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const slotOf = (targetId: string) => {
     let slot = targetSlots.current.get(targetId);
     if (!slot) {
@@ -275,6 +369,9 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
       try {
         const latest = await request<MediaTask[]>(base + "/linked-imports");
         if (stopped || !current()) return;
+        if ([...unresolvedSelections.values()].some((entry) => entry.originBase === base && !entry.inFlight)) {
+          void reconcileUnresolvedList(base, latest);
+        }
         const relevant = latest.filter((task) => pending.current.has(task.importId) || observed.current.has(task.importId));
         const completedPending = relevant.filter(
           (task) => pending.current.has(task.importId) && task.status === "completed" && !pending.current.get(task.importId)?.running,
@@ -319,6 +416,59 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [project, busy, enabled]);
 
+  useEffect(() => {
+    const prev = lastSweepContext.current;
+    lastSweepContext.current = { project, visible };
+    if (!prev || prev.project !== project || (!prev.visible && visible)) {
+      for (const entry of unresolvedSelections.values()) {
+        if (!entry.inFlight) entry.nextCheckAt = 0;
+      }
+    }
+    if (!enabled || !unresolvedSelections.size) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const sweep = async () => {
+      const now = Date.now();
+      pruneUnresolvedSelections(now);
+      if (!unresolvedSelections.size) return;
+      const due = new Map<string, UnresolvedSelection[]>();
+      for (const entry of unresolvedSelections.values()) {
+        if (entry.inFlight || entry.nextCheckAt > now) continue;
+        const list = due.get(entry.originBase) ?? [];
+        list.push(entry);
+        due.set(entry.originBase, list);
+      }
+      for (const [originBase, entries] of due) {
+        if (stopped) return;
+        for (const entry of entries) entry.inFlight = true;
+        try {
+          const serverTasks = await request<MediaTask[]>(originBase + "/linked-imports");
+          for (const entry of entries) entry.inFlight = false;
+          await reconcileUnresolvedList(originBase, serverTasks);
+        } catch {
+          for (const entry of entries) {
+            entry.inFlight = false;
+            entry.backoffMs = Math.min(entry.backoffMs * 2, 30_000);
+            entry.nextCheckAt = Date.now() + entry.backoffMs;
+          }
+        }
+      }
+      pruneUnresolvedSelections(Date.now());
+      if (!stopped && unresolvedSelections.size) {
+        const delay = Math.max(
+          50,
+          Math.min(...[...unresolvedSelections.values()].map((entry) => Math.max(0, entry.nextCheckAt - Date.now()))),
+        );
+        timer = window.setTimeout(() => { void sweep(); }, delay);
+      }
+    };
+    void sweep();
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [enabled, project, visible, unresolvedTick]);
+
   async function start(
     files: File[] | undefined,
     options: Pick<MediaSelection, "expectedKind" | "multiple"> & { replaceTargetId?: string },
@@ -357,32 +507,11 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
           continue;
         }
       }
-      if (!orphans.length) return;
-      if (stale()) {
-        await reconcileLateLinkedSelection(
-          orphans,
-          (id) => request(originBase + "/linked-imports/" + id, { method: "DELETE" }),
-          () => creationClient(originProject).refresh(),
-        );
+      if (!orphans.length) {
+        rememberUnresolved({ selectionId, originProject, originBase, stale });
         return;
       }
-      for (const task of orphans) {
-        if (active(task) || (task.status === "failed" && task.retryable)) observed.current.add(task.importId);
-      }
-      if (orphans.some((task) => task.status === "completed" || task.status === "registered")) {
-        await creationClient(originProject).refresh().catch(() => {});
-      }
-      if (stale()) {
-        for (const task of orphans) observed.current.delete(task.importId);
-        await reconcileLateLinkedSelection(
-          orphans,
-          (id) => request(originBase + "/linked-imports/" + id, { method: "DELETE" }),
-          () => creationClient(originProject).refresh(),
-        );
-        return;
-      }
-      merge(orphans);
-      setPanel("assets");
+      await settleLostOrphans(orphans, originProject, originBase, stale);
     };
     const input = { project: originProject, session: sessionId, selectionId, ...selectionOptions };
     const held = replaceTargetId ? hold(replaceTargetId) : undefined;
