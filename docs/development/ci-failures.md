@@ -145,6 +145,12 @@ The toolbar top-bar test timed out on both main and PR #689 at 50% zoom. The cen
 
 The core shard failed on both main and PR #698 because the Ark availability test was missing from the shard manifest. Register each new test module in one shard and run the existing inventory test. [Main run](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47460479983/job/145484772476) · [PR run](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47484854000/job/145564214390)
 
+## Markdown resize after history replay / Markdown 尺寸历史回放
+
+[Issue #776](https://github.com/ThinkFlowLab/OpenDirector/issues/776) tracks intermittent rollback-size assertions in Nightly and Release checks. A controlled delay of the browser's snapshot refresh after redo reproduced the outside-release timeout while the server already had the resized dimensions. Before taking a new grip position, wait for the persisted size, the rendered node size and the history control to become available. Retain the cancellation no-write assertions and the single-write outside-release assertion. The controlled reproduction does not establish a production rollback defect or explain every earlier cancellation failure.
+
+[Issue #776](https://github.com/ThinkFlowLab/OpenDirector/issues/776) 记录了 Nightly 与 Release checks 中偶发的尺寸回退断言。受控延迟重做后的浏览器快照刷新，在服务端已保存新尺寸时复现了拖出手柄后释放的等待超时。重新获取手柄位置前，同时确认持久化尺寸、画布渲染尺寸及历史操作控件可用。保留取消不写入和拖出手柄释放仅写入一次的断言。这一复现不能证明产品存在尺寸回退缺陷，也不能解释此前所有取消失败。
+
 ## Running generation and assistant drafts
 
 PR #741's auxiliary-panels browser test saw the generation job become

@@ -54,6 +54,33 @@ async function checkTextNode(resizeZoom) {
     }
     throw Error("Persisted text item did not reach the expected state");
   };
+  const waitRenderedSize = ({ width, height }) => page.waitForFunction(({ id, width, height }) => {
+    const element = document.querySelector(`.react-flow__node[data-id="${id}"]`);
+    return element?.offsetWidth === width && element.offsetHeight === height;
+  }, { id: fixture.itemId, width, height });
+  const projectPath = "/api/creation/projects/" + fixture.id;
+  let armDelayedRedo = false;
+  let delaySnapshots = false;
+  let delayUntil = 0;
+  let delayedSnapshots = 0;
+  await page.route((url) => url.pathname === projectPath + "/commands", async (route) => {
+    if (armDelayedRedo && route.request().method() === "POST" && route.request().postDataJSON()?.type === "history.redo") {
+      armDelayedRedo = false;
+      delaySnapshots = true;
+    }
+    await route.continue();
+  });
+  await page.route((url) => [projectPath, projectPath + "/canvas"].includes(url.pathname), async (route) => {
+    if (delaySnapshots && route.request().method() === "GET") {
+      delayUntil ||= Date.now() + 3000;
+      const remaining = delayUntil - Date.now();
+      if (remaining > 0) {
+        delayedSnapshots++;
+        await new Promise((resolve) => setTimeout(resolve, remaining));
+      }
+    }
+    await route.continue();
+  });
   const coherentCodeBlock = async (surface) => {
     const header = surface.locator('[data-streamdown="code-block-header"]');
     assert.equal(await header.count(), 1, "Fixture has a fenced language header");
@@ -120,10 +147,18 @@ async function checkTextNode(resizeZoom) {
   console.log("Resize persisted", { before: [before.width, before.height], after: [resized.width, resized.height], writes });
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
   await page.locator(".cw-workspace").focus();
-  await page.keyboard.press(`${modifier}+z`);
-  await waitItem((item) => item.width === before.width && item.height === before.height);
-  await page.keyboard.press(`${modifier}+Shift+z`);
-  await waitItem((item) => item.width === resized.width && item.height === resized.height);
+  const replaySize = async (redo, expected) => {
+    await page.keyboard.press(redo ? `${modifier}+Shift+z` : `${modifier}+z`);
+    const persisted = await waitItem((item) => item.width === expected.width && item.height === expected.height);
+    await waitRenderedSize(persisted);
+    await page.waitForFunction((index) => {
+      const button = document.querySelectorAll(".cw-undo-controls button")[index];
+      return button && !button.disabled;
+    }, redo ? 0 : 1);
+  };
+  await waitRenderedSize(resized);
+  await replaySize(false, before);
+  await replaySize(true, resized);
 
   // Normal selection can still fit before the next resize begins.
   await page.locator(".react-flow__pane").click({ position: { x: 20, y: 80 } });
@@ -162,10 +197,15 @@ async function checkTextNode(resizeZoom) {
     assert.equal(writes, cancelWrites, `${interruption} neither saves nor leaves a pending history transaction`);
     await page.getByRole("button", { name: "Expand editor", exact: true }).waitFor();
     assert.equal(await page.locator(".cw-composer-dock").getAttribute("data-interacting"), "false");
-    await page.keyboard.press(`${modifier}+z`);
-    await waitItem((item) => item.width === before.width && item.height === before.height);
-    await page.keyboard.press(`${modifier}+Shift+z`);
-    await waitItem((item) => item.width === resized.width && item.height === resized.height);
+    await replaySize(false, before);
+    const verifyDelayedRedo = resizeZoom === 0.8 && interruption === "pointercancel";
+    armDelayedRedo = verifyDelayedRedo;
+    await replaySize(true, resized);
+    if (verifyDelayedRedo) {
+      assert.ok(delayedSnapshots > 0, "Delayed renderer snapshot regression was exercised");
+      console.log("Delayed redo snapshot synchronized", { resizeZoom, delayedSnapshots, writes });
+      delaySnapshots = false;
+    }
   }
 
   // Clamping at the minimum lets the pointer leave the grip before release.
@@ -183,8 +223,7 @@ async function checkTextNode(resizeZoom) {
   assert.equal(await workspace.getAttribute("data-canvas-interacting"), "false");
   await waitItem((item) => item.width < resized.width && item.height < resized.height);
   assert.equal(writes, outsideWrites + 1, "Outside release commits once");
-  await page.keyboard.press(`${modifier}+z`);
-  await waitItem((item) => item.width === resized.width && item.height === resized.height);
+  await replaySize(false, resized);
   console.log("Selection fitting, Escape/pointercancel, outside release and resumed controls passed", resizeZoom);
   await page.screenshot({ path: join(tmpdir(), "issue336-canvas-en.png") });
 
