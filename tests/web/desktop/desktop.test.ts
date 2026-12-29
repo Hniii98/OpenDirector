@@ -542,6 +542,7 @@ test("unresolved selection scheduler retains transient cancel failures, stops on
     stalledDeleteScheduler.dispose();
   }
 
+  let refreshASignalAborted = false;
   let refreshAAttempts = 0;
   let refreshDelAAttempts = 0;
   let refreshDelBAttempts = 0;
@@ -564,10 +565,12 @@ test("unresolved selection scheduler retains transient cancel failures, stops on
       }
       refreshDelBAttempts += 1;
     },
-    refresh: async (originProject) => {
+    refresh: async (originProject, signal) => {
       if (originProject === "proj-ref-a") {
         refreshAAttempts += 1;
-        return new Promise<void>(() => {});
+        return new Promise<void>(() => {
+          signal?.addEventListener("abort", () => { refreshASignalAborted = true; }, { once: true });
+        });
       }
     },
   });
@@ -590,10 +593,106 @@ test("unresolved selection scheduler retains transient cancel failures, stops on
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.ok(refreshAAttempts >= 1);
+    assert.equal(refreshASignalAborted, true);
     assert.equal(refreshDelBAttempts, 1);
     assert.equal(refreshDelAAttempts, 2);
     assert.equal(stalledRefreshScheduler.size(), 0);
   } finally {
     stalledRefreshScheduler.dispose();
+  }
+
+  const queueAttempts = new Map<string, number>();
+  const queueScheduler = createUnresolvedSelectionScheduler({
+    maxEntries: 3,
+    initialBackoffMs: 10,
+    maxBackoffMs: 25,
+    ttlMs: 5_000,
+    list: async () => [],
+    cancel: async (_base, id) => {
+      const count = (queueAttempts.get(id) ?? 0) + 1;
+      queueAttempts.set(id, count);
+      if (count === 1) throw Object.assign(new Error("transient 500"), { status: 500 });
+    },
+    refresh: async () => {},
+  });
+  try {
+    await queueScheduler.cancel("proj-q", "/creation/projects/proj-q", [baseTask("imp-cancel-1", "sel-c1")]);
+    queueScheduler.remember({
+      selectionId: "sel-d1",
+      originProject: "proj-d1",
+      originBase: "/creation/projects/proj-d1",
+      stale: () => true,
+    });
+    queueScheduler.remember({
+      selectionId: "sel-d2",
+      originProject: "proj-d2",
+      originBase: "/creation/projects/proj-d2",
+      stale: () => true,
+    });
+    queueScheduler.remember({
+      selectionId: "sel-d3",
+      originProject: "proj-d3",
+      originBase: "/creation/projects/proj-d3",
+      stale: () => true,
+    });
+    queueScheduler.remember({
+      selectionId: "sel-d4",
+      originProject: "proj-d4",
+      originBase: "/creation/projects/proj-d4",
+      stale: () => true,
+    });
+    assert.equal(queueScheduler.size(), 3);
+    queueScheduler.wake();
+    const deadlineQueue = Date.now() + 2_000;
+    while ((queueAttempts.get("imp-cancel-1") ?? 0) < 2 && Date.now() < deadlineQueue) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(queueAttempts.get("imp-cancel-1"), 2);
+  } finally {
+    queueScheduler.dispose();
+  }
+
+  const fullCancelAttempts = new Map<string, number>();
+  const fullCancelScheduler = createUnresolvedSelectionScheduler({
+    maxEntries: 2,
+    initialBackoffMs: 10,
+    maxBackoffMs: 25,
+    ttlMs: 5_000,
+    list: async () => [],
+    cancel: async (_base, id) => {
+      const count = (fullCancelAttempts.get(id) ?? 0) + 1;
+      fullCancelAttempts.set(id, count);
+      if (count === 1) throw Object.assign(new Error("transient 500"), { status: 500 });
+    },
+    refresh: async () => {},
+  });
+  try {
+    await fullCancelScheduler.cancel("proj-fc", "/creation/projects/proj-fc", [
+      baseTask("imp-c1", "sel-fc1"),
+      baseTask("imp-c2", "sel-fc2"),
+    ]);
+    assert.equal(fullCancelScheduler.size(), 2);
+    fullCancelScheduler.remember({
+      selectionId: "sel-overflow",
+      originProject: "proj-overflow",
+      originBase: "/creation/projects/proj-overflow",
+      stale: () => true,
+    });
+    assert.equal(fullCancelScheduler.size(), 2);
+    fullCancelScheduler.wake();
+    const deadlineFull = Date.now() + 2_000;
+    while (
+      ((fullCancelAttempts.get("imp-c1") ?? 0) < 2 ||
+        (fullCancelAttempts.get("imp-c2") ?? 0) < 2 ||
+        fullCancelScheduler.size() > 0) &&
+      Date.now() < deadlineFull
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(fullCancelAttempts.get("imp-c1"), 2);
+    assert.equal(fullCancelAttempts.get("imp-c2"), 2);
+    assert.equal(fullCancelScheduler.size(), 0);
+  } finally {
+    fullCancelScheduler.dispose();
   }
 });

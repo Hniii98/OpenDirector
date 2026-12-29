@@ -551,15 +551,30 @@ export class CreationClient {
     if (!current || document.revision > current.revision)
       this.workshopReceipts.set(document.id, document);
   }
-  async refresh(minimumCursor?: number, deferReferenceChecks = false): Promise<ProjectSnapshot> {
+  async refresh(minimumCursor?: number, deferReferenceChecks = false, signal?: AbortSignal): Promise<ProjectSnapshot> {
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException("Aborted", "AbortError");
+    }
     if (minimumCursor !== undefined && this.snapshot?.eventCursor >= minimumCursor)
       return this.snapshot;
     const inFlight = this.pendingRefresh.get(deferReferenceChecks);
     if (inFlight) {
-      const snapshot = await inFlight;
+      const snapshot = await (signal
+        ? new Promise<ProjectSnapshot>((resolve, reject) => {
+          const onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          signal.addEventListener("abort", onAbort, { once: true });
+          inFlight.then(
+            (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+            (error) => { signal.removeEventListener("abort", onAbort); reject(error); },
+          );
+        })
+        : inFlight);
       if (minimumCursor === undefined || snapshot.eventCursor >= minimumCursor)
         return snapshot;
-      return this.refresh(minimumCursor, deferReferenceChecks);
+      return this.refresh(minimumCursor, deferReferenceChecks, signal);
+    }
+    if (signal) {
+      return deferReferenceChecks ? this.readSnapshotForVersion(signal) : this.readProjection(signal);
     }
     const pending = deferReferenceChecks ? this.readSnapshotForVersion() : this.readProjection();
     this.pendingRefresh.set(deferReferenceChecks, pending);
@@ -569,8 +584,11 @@ export class CreationClient {
       if (this.pendingRefresh.get(deferReferenceChecks) === pending) this.pendingRefresh.delete(deferReferenceChecks);
     }
   }
-  async readSnapshotForVersion() {
-    const snapshot = await storageRequest<ProjectSnapshot>(creationPath(this.id));
+  async readSnapshotForVersion(signal?: AbortSignal) {
+    const snapshot = await storageRequest<ProjectSnapshot>(
+      creationPath(this.id),
+      signal ? { signal } : {},
+    );
     if (!this.snapshot || snapshot.eventCursor > this.snapshot.eventCursor) {
       const previous = this.snapshot && referenceKeys(this.snapshot);
       this.referenceStates = new Map([...referenceKeys(snapshot)].map(([id, key]) => [
@@ -581,11 +599,11 @@ export class CreationClient {
     }
     return this.snapshot;
   }
-  private async readProjection() {
+  private async readProjection(signal?: AbortSignal) {
     const projection = await storageRequest<{
       snapshot: ProjectSnapshot;
       edges: ReferenceEdgeEvidence[];
-    }>(`${creationPath(this.id)}/canvas`);
+    }>(`${creationPath(this.id)}/canvas`, signal ? { signal } : {});
     if (
       !this.snapshot ||
       projection.snapshot.eventCursor >= this.snapshot.eventCursor

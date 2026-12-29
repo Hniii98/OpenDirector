@@ -59,7 +59,7 @@ const active = (task: MediaTask) => !task.errorCode && !["completed", "cancelled
 const unresolvedScheduler = createUnresolvedSelectionScheduler({
   list: (originBase, signal) => request<MediaTask[]>(originBase + "/linked-imports", { signal }),
   cancel: (originBase, id, signal) => request(originBase + "/linked-imports/" + id, { method: "DELETE", signal }),
-  refresh: (originProject) => creationClient(originProject).refresh(),
+  refresh: (originProject, signal) => creationClient(originProject).refresh(undefined, false, signal),
 });
 
 export function useLinkedMedia(rt: WorkspaceRuntime) {

@@ -168,6 +168,15 @@ export function createUnresolvedSelectionScheduler(options: {
     | { kind: "discover"; key: string; originProject: string; originBase: string; selection: UnresolvedSelection }
     | { kind: "cancel"; key: string; originProject: string; originBase: string; task: MediaTask };
 
+  const evictKey = (incomingKind: SchedulerItem["kind"]): string | undefined => {
+    let oldestCancel: string | undefined;
+    for (const [key, item] of items) {
+      if (item.kind === "discover") return key;
+      if (oldestCancel === undefined) oldestCancel = key;
+    }
+    return incomingKind === "cancel" ? oldestCancel : undefined;
+  };
+
   const upsertItem = (next: SchedulerItemInput, timestamp = now()) => {
     prune(timestamp);
     const existing = items.get(next.key);
@@ -181,9 +190,9 @@ export function createUnresolvedSelectionScheduler(options: {
       return;
     }
     while (items.size >= maxEntries) {
-      const oldest = items.keys().next().value;
-      if (!oldest) break;
-      items.delete(oldest);
+      const victim = evictKey(next.kind);
+      if (!victim) return;
+      items.delete(victim);
     }
     items.set(next.key, {
       ...next,
