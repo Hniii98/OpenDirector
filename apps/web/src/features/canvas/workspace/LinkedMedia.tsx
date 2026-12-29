@@ -57,8 +57,8 @@ type TargetSlot = {
 const active = (task: MediaTask) => !task.errorCode && !["completed", "cancelled", "failed"].includes(task.status);
 
 const unresolvedScheduler = createUnresolvedSelectionScheduler({
-  list: (originBase) => request<MediaTask[]>(originBase + "/linked-imports"),
-  cancel: (originBase, id) => request(originBase + "/linked-imports/" + id, { method: "DELETE" }),
+  list: (originBase, signal) => request<MediaTask[]>(originBase + "/linked-imports", { signal }),
+  cancel: (originBase, id, signal) => request(originBase + "/linked-imports/" + id, { method: "DELETE", signal }),
   refresh: (originProject) => creationClient(originProject).refresh(),
 });
 

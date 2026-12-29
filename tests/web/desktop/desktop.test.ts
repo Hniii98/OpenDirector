@@ -456,7 +456,7 @@ test("unresolved selection scheduler retains transient cancel failures, stops on
   const stalledScheduler = createUnresolvedSelectionScheduler({
     initialBackoffMs: 10,
     maxBackoffMs: 25,
-    listTimeoutMs: 40,
+    requestTimeoutMs: 40,
     ttlMs: 5_000,
     list: async (originBase) => {
       if (originBase.endsWith("proj-stall")) return new Promise<MediaTask[]>(() => {});
@@ -488,5 +488,112 @@ test("unresolved selection scheduler retains transient cancel failures, stops on
     assert.deepEqual(cancelledOther, ["imp-other"]);
   } finally {
     stalledScheduler.dispose();
+  }
+
+  let deleteASignalAborted = false;
+  let deleteAAttempts = 0;
+  let deleteBAttempts = 0;
+  const stalledDeleteScheduler = createUnresolvedSelectionScheduler({
+    initialBackoffMs: 10,
+    maxBackoffMs: 25,
+    requestTimeoutMs: 40,
+    ttlMs: 5_000,
+    list: async (originBase) => {
+      if (originBase.endsWith("proj-del-a")) return [baseTask("imp-del-a", "sel-del-a")];
+      return [baseTask("imp-del-b", "sel-del-b")];
+    },
+    cancel: async (_base, id, signal) => {
+      if (id === "imp-del-a") {
+        deleteAAttempts += 1;
+        if (deleteAAttempts === 1) {
+          return new Promise<void>(() => {
+            signal?.addEventListener("abort", () => { deleteASignalAborted = true; }, { once: true });
+          });
+        }
+        return;
+      }
+      deleteBAttempts += 1;
+    },
+    refresh: async () => {},
+  });
+  try {
+    stalledDeleteScheduler.remember({
+      selectionId: "sel-del-a",
+      originProject: "proj-del-a",
+      originBase: "/creation/projects/proj-del-a",
+      stale: () => true,
+    });
+    stalledDeleteScheduler.remember({
+      selectionId: "sel-del-b",
+      originProject: "proj-del-b",
+      originBase: "/creation/projects/proj-del-b",
+      stale: () => true,
+    });
+    stalledDeleteScheduler.wake();
+    const deadlineDel = Date.now() + 2_000;
+    while ((deleteBAttempts < 1 || deleteAAttempts < 2 || stalledDeleteScheduler.size() > 0) && Date.now() < deadlineDel) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(deleteASignalAborted, true);
+    assert.equal(deleteBAttempts, 1);
+    assert.equal(deleteAAttempts, 2);
+    assert.equal(stalledDeleteScheduler.size(), 0);
+  } finally {
+    stalledDeleteScheduler.dispose();
+  }
+
+  let refreshAAttempts = 0;
+  let refreshDelAAttempts = 0;
+  let refreshDelBAttempts = 0;
+  const stalledRefreshScheduler = createUnresolvedSelectionScheduler({
+    initialBackoffMs: 10,
+    maxBackoffMs: 25,
+    requestTimeoutMs: 40,
+    ttlMs: 5_000,
+    list: async (originBase) => {
+      if (originBase.endsWith("proj-ref-a")) return [baseTask("imp-ref-a", "sel-ref-a")];
+      return [baseTask("imp-ref-b", "sel-ref-b")];
+    },
+    cancel: async (_base, id) => {
+      if (id === "imp-ref-a") {
+        refreshDelAAttempts += 1;
+        if (refreshDelAAttempts === 1) {
+          throw Object.assign(new Error("transient 500"), { status: 500 });
+        }
+        return;
+      }
+      refreshDelBAttempts += 1;
+    },
+    refresh: async (originProject) => {
+      if (originProject === "proj-ref-a") {
+        refreshAAttempts += 1;
+        return new Promise<void>(() => {});
+      }
+    },
+  });
+  try {
+    stalledRefreshScheduler.remember({
+      selectionId: "sel-ref-a",
+      originProject: "proj-ref-a",
+      originBase: "/creation/projects/proj-ref-a",
+      stale: () => true,
+    });
+    stalledRefreshScheduler.remember({
+      selectionId: "sel-ref-b",
+      originProject: "proj-ref-b",
+      originBase: "/creation/projects/proj-ref-b",
+      stale: () => true,
+    });
+    stalledRefreshScheduler.wake();
+    const deadlineRef = Date.now() + 2_000;
+    while ((refreshDelBAttempts < 1 || refreshDelAAttempts < 2 || stalledRefreshScheduler.size() > 0) && Date.now() < deadlineRef) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(refreshAAttempts >= 1);
+    assert.equal(refreshDelBAttempts, 1);
+    assert.equal(refreshDelAAttempts, 2);
+    assert.equal(stalledRefreshScheduler.size(), 0);
+  } finally {
+    stalledRefreshScheduler.dispose();
   }
 });

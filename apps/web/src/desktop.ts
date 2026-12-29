@@ -29,10 +29,32 @@ function isTerminalCancelError(error: unknown): boolean {
   return status === 404 || status === 409 || code === "import_closed" || code === "missing_object" || code === "session_expired";
 }
 
+function runBounded<T>(
+  fn: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  const controller = new AbortController();
+  if (timeoutMs <= 0) return Promise.resolve().then(() => fn(controller.signal));
+  return new Promise<T>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      controller.abort();
+      reject(new Error(label));
+    }, timeoutMs);
+    Promise.resolve()
+      .then(() => fn(controller.signal))
+      .then(
+        (value) => { clearTimeout(timeout); resolve(value); },
+        (error) => { clearTimeout(timeout); reject(error); },
+      );
+  });
+}
+
 export async function reconcileLateLinkedSelection(
   tasks: MediaTask[],
-  cancel: (importId: string) => Promise<unknown>,
-  refresh: () => Promise<unknown>,
+  cancel: (importId: string, signal?: AbortSignal) => Promise<unknown>,
+  refresh: (signal?: AbortSignal) => Promise<unknown>,
+  timeoutMs = 15_000,
 ): Promise<MediaTask[]> {
   let needsRefresh = tasks.some((task) =>
     task.status === "registering" || task.status === "registered" || task.status === "completed");
@@ -40,13 +62,15 @@ export async function reconcileLateLinkedSelection(
   await Promise.all(tasks.map(async (task) => {
     if (task.status === "completed" || task.status === "cancelled" || task.status === "failed") return;
     try {
-      await cancel(task.importId);
+      await runBounded((signal) => cancel(task.importId, signal), timeoutMs, "linked_import_cancel_timeout");
     } catch (error) {
       needsRefresh = true;
       if (!isTerminalCancelError(error)) retryable.push(task);
     }
   }));
-  if (needsRefresh) await refresh().catch(() => {});
+  if (needsRefresh) {
+    await runBounded((signal) => refresh(signal), timeoutMs, "linked_import_refresh_timeout").catch(() => {});
+  }
   return retryable;
 }
 
@@ -68,42 +92,37 @@ export type UnresolvedHookHandle = {
 };
 
 export function createUnresolvedSelectionScheduler(options: {
-  list: (originBase: string) => Promise<MediaTask[]>;
-  cancel: (originBase: string, importId: string) => Promise<unknown>;
-  refresh: (originProject: string) => Promise<unknown>;
+  list: (originBase: string, signal?: AbortSignal) => Promise<MediaTask[]>;
+  cancel: (originBase: string, importId: string, signal?: AbortSignal) => Promise<unknown>;
+  refresh: (originProject: string, signal?: AbortSignal) => Promise<unknown>;
   maxEntries?: number;
   ttlMs?: number;
   initialBackoffMs?: number;
   maxBackoffMs?: number;
-  listTimeoutMs?: number;
+  requestTimeoutMs?: number;
   now?: () => number;
 }) {
   const maxEntries = options.maxEntries ?? 32;
   const ttlMs = options.ttlMs ?? 120_000;
   const initialBackoffMs = options.initialBackoffMs ?? 1000;
   const maxBackoffMs = options.maxBackoffMs ?? 30_000;
-  const listTimeoutMs = options.listTimeoutMs ?? 15_000;
+  const requestTimeoutMs = options.requestTimeoutMs ?? 15_000;
   const now = options.now ?? (() => Date.now());
 
-  type Entry = UnresolvedSelection & {
-    createdAt: number;
-    nextCheckAt: number;
-    backoffMs: number;
-    inFlight: boolean;
-  };
-  type CancelEntry = {
+  type ItemBase = {
     key: string;
     originProject: string;
     originBase: string;
-    task: MediaTask;
     createdAt: number;
     nextCheckAt: number;
     backoffMs: number;
     inFlight: boolean;
   };
+  type SchedulerItem =
+    | (ItemBase & { kind: "discover"; selection: UnresolvedSelection })
+    | (ItemBase & { kind: "cancel"; task: MediaTask });
 
-  const entries = new Map<string, Entry>();
-  const cancels = new Map<string, CancelEntry>();
+  const items = new Map<string, SchedulerItem>();
   let activeHook: UnresolvedHookHandle | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sweeping = false;
@@ -117,12 +136,15 @@ export function createUnresolvedSelectionScheduler(options: {
   };
 
   const prune = (timestamp: number) => {
-    for (const [id, entry] of entries) {
-      if (!entry.inFlight && timestamp - entry.createdAt >= ttlMs) entries.delete(id);
+    for (const [key, item] of items) {
+      if (!item.inFlight && timestamp - item.createdAt >= ttlMs) items.delete(key);
     }
-    for (const [key, entry] of cancels) {
-      if (!entry.inFlight && timestamp - entry.createdAt >= ttlMs) cancels.delete(key);
-    }
+  };
+
+  const failItem = (item: SchedulerItem, timestamp: number) => {
+    item.inFlight = false;
+    item.backoffMs = Math.min(item.backoffMs * 2, maxBackoffMs);
+    item.nextCheckAt = timestamp + item.backoffMs;
   };
 
   const scheduleNext = () => {
@@ -130,14 +152,9 @@ export function createUnresolvedSelectionScheduler(options: {
     const timestamp = now();
     prune(timestamp);
     let earliest: number | undefined;
-    for (const entry of entries.values()) {
-      if (entry.inFlight) continue;
-      const delay = Math.max(0, entry.nextCheckAt - timestamp);
-      if (earliest === undefined || delay < earliest) earliest = delay;
-    }
-    for (const entry of cancels.values()) {
-      if (entry.inFlight) continue;
-      const delay = Math.max(0, entry.nextCheckAt - timestamp);
+    for (const item of items.values()) {
+      if (item.inFlight) continue;
+      const delay = Math.max(0, item.nextCheckAt - timestamp);
       if (earliest === undefined || delay < earliest) earliest = delay;
     }
     if (earliest === undefined) return;
@@ -147,47 +164,47 @@ export function createUnresolvedSelectionScheduler(options: {
     }, Math.max(1, earliest));
   };
 
-  const listWithTimeout = (originBase: string): Promise<MediaTask[]> => {
-    if (listTimeoutMs <= 0) return options.list(originBase);
-    return new Promise<MediaTask[]>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("linked_imports_list_timeout")), listTimeoutMs);
-      options.list(originBase).then(
-        (value) => { clearTimeout(timeout); resolve(value); },
-        (error) => { clearTimeout(timeout); reject(error); },
-      );
-    });
+  type SchedulerItemInput =
+    | { kind: "discover"; key: string; originProject: string; originBase: string; selection: UnresolvedSelection }
+    | { kind: "cancel"; key: string; originProject: string; originBase: string; task: MediaTask };
+
+  const upsertItem = (next: SchedulerItemInput, timestamp = now()) => {
+    prune(timestamp);
+    const existing = items.get(next.key);
+    if (existing) {
+      if (existing.kind === "discover" && next.kind === "discover") {
+        existing.selection = next.selection;
+      } else if (existing.kind === "cancel" && next.kind === "cancel") {
+        existing.task = next.task;
+      }
+      if (!existing.inFlight) failItem(existing, timestamp);
+      return;
+    }
+    while (items.size >= maxEntries) {
+      const oldest = items.keys().next().value;
+      if (!oldest) break;
+      items.delete(oldest);
+    }
+    items.set(next.key, {
+      ...next,
+      createdAt: timestamp,
+      backoffMs: initialBackoffMs,
+      nextCheckAt: timestamp + initialBackoffMs,
+      inFlight: false,
+    } as SchedulerItem);
   };
 
   const enqueueCancels = (originProject: string, originBase: string, tasks: MediaTask[]) => {
     if (!tasks.length) return;
     const timestamp = now();
-    prune(timestamp);
     for (const task of tasks) {
-      const key = `${originBase}\0${task.importId}`;
-      const existing = cancels.get(key);
-      if (existing) {
-        existing.task = task;
-        if (!existing.inFlight) {
-          existing.backoffMs = Math.min(existing.backoffMs * 2, maxBackoffMs);
-          existing.nextCheckAt = timestamp + existing.backoffMs;
-        }
-        continue;
-      }
-      while (cancels.size >= maxEntries) {
-        const oldest = cancels.keys().next().value;
-        if (!oldest) break;
-        cancels.delete(oldest);
-      }
-      cancels.set(key, {
-        key,
+      upsertItem({
+        kind: "cancel",
+        key: `c\0${originBase}\0${task.importId}`,
         originProject,
         originBase,
         task,
-        createdAt: timestamp,
-        backoffMs: initialBackoffMs,
-        nextCheckAt: timestamp + initialBackoffMs,
-        inFlight: false,
-      });
+      }, timestamp);
     }
     scheduleNext();
   };
@@ -195,48 +212,48 @@ export function createUnresolvedSelectionScheduler(options: {
   const cancelNow = async (originProject: string, originBase: string, tasks: MediaTask[]) => {
     const failed = await reconcileLateLinkedSelection(
       tasks,
-      (id) => options.cancel(originBase, id),
-      () => options.refresh(originProject),
+      (id, signal) => options.cancel(originBase, id, signal),
+      (signal) => options.refresh(originProject, signal),
+      requestTimeoutMs,
     );
     if (failed.length) enqueueCancels(originProject, originBase, failed);
   };
 
-  const settle = async (entry: Entry, orphans: MediaTask[]) => {
+  const settle = async (item: Extract<SchedulerItem, { kind: "discover" }>, orphans: MediaTask[]) => {
     try {
-      if (entry.stale() || !activeHook || !activeHook.accepts(entry.originProject)) {
+      if (item.selection.stale() || !activeHook || !activeHook.accepts(item.originProject)) {
         const failed = await reconcileLateLinkedSelection(
           orphans,
-          (id) => options.cancel(entry.originBase, id),
-          () => options.refresh(entry.originProject),
+          (id, signal) => options.cancel(item.originBase, id, signal),
+          (signal) => options.refresh(item.originProject, signal),
+          requestTimeoutMs,
         );
-        if (failed.length) enqueueCancels(entry.originProject, entry.originBase, failed);
-        entries.delete(entry.selectionId);
+        if (failed.length) enqueueCancels(item.originProject, item.originBase, failed);
+        items.delete(item.key);
         return;
       }
-      await activeHook.adopt(orphans, entry.originProject, entry.originBase, entry.stale);
-      entries.delete(entry.selectionId);
+      await activeHook.adopt(orphans, item.originProject, item.originBase, item.selection.stale);
+      items.delete(item.key);
     } catch {
-      entry.inFlight = false;
-      entry.backoffMs = Math.min(entry.backoffMs * 2, maxBackoffMs);
-      entry.nextCheckAt = now() + entry.backoffMs;
+      failItem(item, now());
     }
   };
 
   const reconcile = async (originBase: string, serverTasks: MediaTask[], advanceBackoff = true) => {
-    const matching = [...entries.values()].filter((entry) => entry.originBase === originBase && !entry.inFlight);
-    const matched: Array<{ entry: Entry; orphans: MediaTask[] }> = [];
-    for (const entry of matching) {
-      const orphans = serverTasks.filter((task) => task.selectionId === entry.selectionId);
+    const matched: Array<{ item: Extract<SchedulerItem, { kind: "discover" }>; orphans: MediaTask[] }> = [];
+    const timestamp = now();
+    for (const item of items.values()) {
+      if (item.kind !== "discover" || item.originBase !== originBase || item.inFlight) continue;
+      const orphans = serverTasks.filter((task) => task.selectionId === item.selection.selectionId);
       if (orphans.length) {
-        entry.inFlight = true;
-        matched.push({ entry, orphans });
+        item.inFlight = true;
+        matched.push({ item, orphans });
       } else if (advanceBackoff) {
-        entry.backoffMs = Math.min(entry.backoffMs * 2, maxBackoffMs);
-        entry.nextCheckAt = now() + entry.backoffMs;
+        failItem(item, timestamp);
       }
     }
-    for (const item of matched) {
-      await settle(item.entry, item.orphans);
+    for (const entry of matched) {
+      await settle(entry.item, entry.orphans);
     }
     scheduleNext();
   };
@@ -252,60 +269,57 @@ export function createUnresolvedSelectionScheduler(options: {
         resweepRequested = false;
         const timestamp = now();
         prune(timestamp);
-        const due = new Map<string, Entry[]>();
-        for (const entry of entries.values()) {
-          if (entry.inFlight || entry.nextCheckAt > timestamp) continue;
-          const group = due.get(entry.originBase) ?? [];
-          group.push(entry);
-          due.set(entry.originBase, group);
+        const dueDiscover = new Map<string, Array<Extract<SchedulerItem, { kind: "discover" }>>>();
+        const dueCancels = new Map<string, { originProject: string; originBase: string; group: Array<Extract<SchedulerItem, { kind: "cancel" }>> }>();
+        for (const item of items.values()) {
+          if (item.inFlight || item.nextCheckAt > timestamp) continue;
+          if (item.kind === "discover") {
+            const list = dueDiscover.get(item.originBase) ?? [];
+            list.push(item);
+            dueDiscover.set(item.originBase, list);
+          } else {
+            const groupKey = `${item.originProject}\0${item.originBase}`;
+            const entry = dueCancels.get(groupKey) ?? {
+              originProject: item.originProject,
+              originBase: item.originBase,
+              group: [],
+            };
+            entry.group.push(item);
+            dueCancels.set(groupKey, entry);
+          }
         }
-        for (const [originBase, group] of due) {
-          for (const entry of group) entry.inFlight = true;
+        for (const [originBase, group] of dueDiscover) {
+          for (const item of group) item.inFlight = true;
           let serverTasks: MediaTask[] | undefined;
           try {
-            serverTasks = await listWithTimeout(originBase);
+            serverTasks = await runBounded(
+              (signal) => options.list(originBase, signal),
+              requestTimeoutMs,
+              "linked_imports_list_timeout",
+            );
           } catch {
             const failedAt = now();
-            for (const entry of group) {
-              entry.inFlight = false;
-              entry.backoffMs = Math.min(entry.backoffMs * 2, maxBackoffMs);
-              entry.nextCheckAt = failedAt + entry.backoffMs;
-            }
+            for (const item of group) failItem(item, failedAt);
             continue;
           }
-          for (const entry of group) entry.inFlight = false;
+          for (const item of group) item.inFlight = false;
           await reconcile(originBase, serverTasks, true);
         }
-
-        const dueCancels = new Map<string, { originProject: string; originBase: string; items: CancelEntry[] }>();
-        const cancelAt = now();
-        for (const entry of cancels.values()) {
-          if (entry.inFlight || entry.nextCheckAt > cancelAt) continue;
-          const groupKey = `${entry.originProject}\0${entry.originBase}`;
-          const group = dueCancels.get(groupKey) ?? {
-            originProject: entry.originProject,
-            originBase: entry.originBase,
-            items: [],
-          };
-          group.items.push(entry);
-          dueCancels.set(groupKey, group);
-        }
-        for (const group of dueCancels.values()) {
-          for (const item of group.items) item.inFlight = true;
+        for (const entry of dueCancels.values()) {
+          for (const item of entry.group) item.inFlight = true;
           const stillFailed = await reconcileLateLinkedSelection(
-            group.items.map((item) => item.task),
-            (id) => options.cancel(group.originBase, id),
-            () => options.refresh(group.originProject),
+            entry.group.map((item) => item.task),
+            (id, signal) => options.cancel(entry.originBase, id, signal),
+            (signal) => options.refresh(entry.originProject, signal),
+            requestTimeoutMs,
           );
           const failedIds = new Set(stillFailed.map((task) => task.importId));
           const finishedAt = now();
-          for (const item of group.items) {
-            item.inFlight = false;
+          for (const item of entry.group) {
             if (!failedIds.has(item.task.importId)) {
-              cancels.delete(item.key);
+              items.delete(item.key);
             } else {
-              item.backoffMs = Math.min(item.backoffMs * 2, maxBackoffMs);
-              item.nextCheckAt = finishedAt + item.backoffMs;
+              failItem(item, finishedAt);
             }
           }
         }
@@ -317,12 +331,9 @@ export function createUnresolvedSelectionScheduler(options: {
   };
 
   const wake = () => {
-    if (!entries.size && !cancels.size) return;
-    for (const entry of entries.values()) {
-      if (!entry.inFlight) entry.nextCheckAt = 0;
-    }
-    for (const entry of cancels.values()) {
-      if (!entry.inFlight) entry.nextCheckAt = 0;
+    if (!items.size) return;
+    for (const item of items.values()) {
+      if (!item.inFlight) item.nextCheckAt = 0;
     }
     clearTimer();
     void sweep();
@@ -331,44 +342,36 @@ export function createUnresolvedSelectionScheduler(options: {
   return {
     attach(handle: UnresolvedHookHandle) {
       activeHook = handle;
-      if (entries.size || cancels.size) wake();
+      if (items.size) wake();
       return () => {
         if (activeHook === handle) activeHook = undefined;
       };
     },
     wake,
-    remember(entry: UnresolvedSelection) {
-      const timestamp = now();
-      prune(timestamp);
-      while (entries.size >= maxEntries) {
-        const oldest = entries.keys().next().value;
-        if (!oldest) break;
-        entries.delete(oldest);
-      }
-      entries.set(entry.selectionId, {
-        ...entry,
-        createdAt: timestamp,
-        backoffMs: initialBackoffMs,
-        nextCheckAt: timestamp + initialBackoffMs,
-        inFlight: false,
+    remember(selection: UnresolvedSelection) {
+      upsertItem({
+        kind: "discover",
+        key: `d\0${selection.selectionId}`,
+        originProject: selection.originProject,
+        originBase: selection.originBase,
+        selection,
       });
       scheduleNext();
     },
     cancel: cancelNow,
     reconcile,
     hasFor(originBase: string) {
-      for (const entry of entries.values()) {
-        if (entry.originBase === originBase && !entry.inFlight) return true;
+      for (const item of items.values()) {
+        if (item.kind === "discover" && item.originBase === originBase && !item.inFlight) return true;
       }
       return false;
     },
     size() {
-      return entries.size + cancels.size;
+      return items.size;
     },
     dispose() {
       clearTimer();
-      entries.clear();
-      cancels.clear();
+      items.clear();
       activeHook = undefined;
     },
   };
