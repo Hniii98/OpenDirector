@@ -87,17 +87,15 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     originProject: string,
     originBase: string,
     isStale: () => boolean,
+    signal?: AbortSignal,
   ) => {
+    if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
+    if (isStale() || historyRef.current.present.id !== originProject) {
+      await unresolvedScheduler.cancel(originProject, originBase, orphans, signal);
+      return;
+    }
     for (const task of orphans) {
       if (active(task) || (task.status === "failed" && task.retryable)) observed.current.add(task.importId);
-    }
-    if (orphans.some((task) => task.status === "completed" || task.status === "registered")) {
-      await creationClient(originProject).refresh().catch(() => {});
-    }
-    if (isStale() || historyRef.current.present.id !== originProject) {
-      for (const task of orphans) observed.current.delete(task.importId);
-      await unresolvedScheduler.cancel(originProject, originBase, orphans);
-      return;
     }
     merge(orphans);
     setPanel("assets");
@@ -105,6 +103,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
   const adoptRef = useRef(adoptFreshOrphans);
   adoptRef.current = adoptFreshOrphans;
   const settleLostOrphans = async (
+    selectionId: string,
     orphans: MediaTask[],
     originProject: string,
     originBase: string,
@@ -113,6 +112,18 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
     if (isStale() || historyRef.current.present.id !== originProject) {
       await unresolvedScheduler.cancel(originProject, originBase, orphans);
       return;
+    }
+    if (orphans.some((task) => task.status === "completed" || task.status === "registered")) {
+      try {
+        await unresolvedScheduler.refresh(originProject);
+      } catch {
+        if (isStale() || historyRef.current.present.id !== originProject) {
+          await unresolvedScheduler.cancel(originProject, originBase, orphans);
+        } else {
+          unresolvedScheduler.remember({ selectionId, originProject, originBase, stale: isStale });
+        }
+        return;
+      }
     }
     await adoptFreshOrphans(orphans, originProject, originBase, isStale);
   };
@@ -126,7 +137,8 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
         originProject: string,
         originBase: string,
         isStale: () => boolean,
-      ) => adoptRef.current(orphans, originProject, originBase, isStale),
+        signal?: AbortSignal,
+      ) => adoptRef.current(orphans, originProject, originBase, isStale, signal),
     };
     return unresolvedScheduler.attach(handle);
   }, [enabled]);
@@ -443,7 +455,7 @@ export function useLinkedMedia(rt: WorkspaceRuntime) {
         unresolvedScheduler.remember({ selectionId, originProject, originBase, stale });
         return;
       }
-      await settleLostOrphans(orphans, originProject, originBase, stale);
+      await settleLostOrphans(selectionId, orphans, originProject, originBase, stale);
     };
     const input = { project: originProject, session: sessionId, selectionId, ...selectionOptions };
     const held = replaceTargetId ? hold(replaceTargetId) : undefined;

@@ -33,19 +33,31 @@ function runBounded<T>(
   fn: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
   label: string,
+  parentSignal?: AbortSignal,
 ): Promise<T> {
+  if (parentSignal?.aborted) {
+    return Promise.reject(parentSignal.reason ?? new DOMException("Aborted", "AbortError"));
+  }
   const controller = new AbortController();
-  if (timeoutMs <= 0) return Promise.resolve().then(() => fn(controller.signal));
+  const onParentAbort = () => controller.abort(parentSignal?.reason);
+  parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+  const cleanup = () => parentSignal?.removeEventListener("abort", onParentAbort);
+  if (timeoutMs <= 0) {
+    return Promise.resolve()
+      .then(() => fn(controller.signal))
+      .finally(cleanup);
+  }
   return new Promise<T>((resolve, reject) => {
     const timeout = setTimeout(() => {
       controller.abort();
+      cleanup();
       reject(new Error(label));
     }, timeoutMs);
     Promise.resolve()
       .then(() => fn(controller.signal))
       .then(
-        (value) => { clearTimeout(timeout); resolve(value); },
-        (error) => { clearTimeout(timeout); reject(error); },
+        (value) => { clearTimeout(timeout); cleanup(); resolve(value); },
+        (error) => { clearTimeout(timeout); cleanup(); reject(error); },
       );
   });
 }
@@ -55,6 +67,7 @@ export async function reconcileLateLinkedSelection(
   cancel: (importId: string, signal?: AbortSignal) => Promise<unknown>,
   refresh: (signal?: AbortSignal) => Promise<unknown>,
   timeoutMs = 15_000,
+  parentSignal?: AbortSignal,
 ): Promise<MediaTask[]> {
   let needsRefresh = tasks.some((task) =>
     task.status === "registering" || task.status === "registered" || task.status === "completed");
@@ -62,14 +75,14 @@ export async function reconcileLateLinkedSelection(
   await Promise.all(tasks.map(async (task) => {
     if (task.status === "completed" || task.status === "cancelled" || task.status === "failed") return;
     try {
-      await runBounded((signal) => cancel(task.importId, signal), timeoutMs, "linked_import_cancel_timeout");
+      await runBounded((signal) => cancel(task.importId, signal), timeoutMs, "linked_import_cancel_timeout", parentSignal);
     } catch (error) {
       needsRefresh = true;
       if (!isTerminalCancelError(error)) retryable.push(task);
     }
   }));
   if (needsRefresh) {
-    await runBounded((signal) => refresh(signal), timeoutMs, "linked_import_refresh_timeout").catch(() => {});
+    await runBounded((signal) => refresh(signal), timeoutMs, "linked_import_refresh_timeout", parentSignal).catch(() => {});
   }
   return retryable;
 }
@@ -88,6 +101,7 @@ export type UnresolvedHookHandle = {
     originProject: string,
     originBase: string,
     isStale: () => boolean,
+    signal?: AbortSignal,
   ) => Promise<void>;
 };
 
@@ -127,6 +141,7 @@ export function createUnresolvedSelectionScheduler(options: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sweeping = false;
   let resweepRequested = false;
+  let disposed = false;
 
   const clearTimer = () => {
     if (timer !== undefined) {
@@ -149,6 +164,7 @@ export function createUnresolvedSelectionScheduler(options: {
 
   const scheduleNext = () => {
     clearTimer();
+    if (disposed) return;
     const timestamp = now();
     prune(timestamp);
     let earliest: number | undefined;
@@ -205,7 +221,7 @@ export function createUnresolvedSelectionScheduler(options: {
   };
 
   const enqueueCancels = (originProject: string, originBase: string, tasks: MediaTask[]) => {
-    if (!tasks.length) return;
+    if (disposed || !tasks.length) return;
     const timestamp = now();
     for (const task of tasks) {
       upsertItem({
@@ -219,33 +235,61 @@ export function createUnresolvedSelectionScheduler(options: {
     scheduleNext();
   };
 
-  const cancelNow = async (originProject: string, originBase: string, tasks: MediaTask[]) => {
+  const cancelNow = async (originProject: string, originBase: string, tasks: MediaTask[], signal?: AbortSignal) => {
     const failed = await reconcileLateLinkedSelection(
       tasks,
-      (id, signal) => options.cancel(originBase, id, signal),
-      (signal) => options.refresh(originProject, signal),
+      (id, requestSignal) => options.cancel(originBase, id, requestSignal),
+      (requestSignal) => options.refresh(originProject, requestSignal),
       requestTimeoutMs,
+      signal,
     );
     if (failed.length) enqueueCancels(originProject, originBase, failed);
+  };
+
+  const cancelAndCleanup = async (
+    item: Extract<SchedulerItem, { kind: "discover" }>,
+    orphans: MediaTask[],
+  ) => {
+    const failed = await reconcileLateLinkedSelection(
+      orphans,
+      (id, signal) => options.cancel(item.originBase, id, signal),
+      (signal) => options.refresh(item.originProject, signal),
+      requestTimeoutMs,
+    );
+    if (failed.length) enqueueCancels(item.originProject, item.originBase, failed);
+    items.delete(item.key);
   };
 
   const settle = async (item: Extract<SchedulerItem, { kind: "discover" }>, orphans: MediaTask[]) => {
     try {
       if (item.selection.stale() || !activeHook || !activeHook.accepts(item.originProject)) {
-        const failed = await reconcileLateLinkedSelection(
-          orphans,
-          (id, signal) => options.cancel(item.originBase, id, signal),
-          (signal) => options.refresh(item.originProject, signal),
-          requestTimeoutMs,
-        );
-        if (failed.length) enqueueCancels(item.originProject, item.originBase, failed);
-        items.delete(item.key);
+        await cancelAndCleanup(item, orphans);
         return;
       }
-      await activeHook.adopt(orphans, item.originProject, item.originBase, item.selection.stale);
+      if (orphans.some((task) => task.status === "completed" || task.status === "registered")) {
+        await runBounded(
+          (signal) => options.refresh(item.originProject, signal),
+          requestTimeoutMs,
+          "linked_import_adopt_refresh_timeout",
+        );
+      }
+      if (item.selection.stale() || !activeHook || !activeHook.accepts(item.originProject)) {
+        await cancelAndCleanup(item, orphans);
+        return;
+      }
+      const hook = activeHook;
+      await runBounded(
+        (signal) => hook.adopt(orphans, item.originProject, item.originBase, item.selection.stale, signal),
+        requestTimeoutMs,
+        "linked_import_adopt_timeout",
+      );
       items.delete(item.key);
     } catch {
-      failItem(item, now());
+      if (item.selection.stale() || !activeHook || !activeHook.accepts(item.originProject)) {
+        await cancelAndCleanup(item, orphans);
+      } else {
+        failItem(item, now());
+      }
     }
   };
 
@@ -369,6 +413,13 @@ export function createUnresolvedSelectionScheduler(options: {
       scheduleNext();
     },
     cancel: cancelNow,
+    refresh(originProject: string) {
+      return runBounded(
+        (signal) => options.refresh(originProject, signal),
+        requestTimeoutMs,
+        "linked_import_adopt_refresh_timeout",
+      );
+    },
     reconcile,
     hasFor(originBase: string) {
       for (const item of items.values()) {
@@ -380,6 +431,7 @@ export function createUnresolvedSelectionScheduler(options: {
       return items.size;
     },
     dispose() {
+      disposed = true;
       clearTimer();
       items.clear();
       activeHook = undefined;

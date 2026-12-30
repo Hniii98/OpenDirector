@@ -702,3 +702,247 @@ test("unresolved selection scheduler retains transient cancel failures, stops on
     fullCancelScheduler.dispose();
   }
 });
+
+test("active orphan adoption refresh timeout retains reconciliation and unblocks other cancels", async (t) => {
+  const { createUnresolvedSelectionScheduler } = await import("../../../apps/web/src/desktop.ts");
+  const baseTask = (importId: string, selectionId: string, status: MediaTask["status"] = "preparing"): MediaTask => ({
+    importId,
+    assetId: "asset-" + importId,
+    selectionId,
+    name: importId + ".mp4",
+    kind: "video",
+    bytesRead: 4,
+    preview: false,
+    retryable: false,
+    status,
+  });
+
+  await t.test("stalled shared canvas GET aborts, retains discover, unblocks pending cancel, then adopts on recovery", async () => {
+    let adoptRefreshAttempts = 0;
+    let adoptRefreshAborted = false;
+    let allowAdoptRefresh = false;
+    let cancelBAttempts = 0;
+    const sharedPendingRefresh = new Promise<void>(() => {});
+    const adopted: MediaTask[][] = [];
+    const adoptScheduler = createUnresolvedSelectionScheduler({
+      initialBackoffMs: 10,
+      maxBackoffMs: 120,
+      requestTimeoutMs: 40,
+      ttlMs: 5_000,
+      list: async (originBase) => {
+        if (originBase.endsWith("proj-adopt-a")) return [baseTask("imp-adopt-a", "sel-adopt-a", "registered")];
+        return [];
+      },
+      cancel: async (_base, id) => {
+        if (id === "imp-cancel-b") {
+          cancelBAttempts += 1;
+          if (cancelBAttempts === 1) throw Object.assign(new Error("transient 500"), { status: 500 });
+        }
+      },
+      refresh: async (originProject, signal) => {
+        if (originProject === "proj-adopt-a") {
+          adoptRefreshAttempts += 1;
+          if (!allowAdoptRefresh) {
+            return new Promise<void>((resolve, reject) => {
+              const onAbort = () => {
+                adoptRefreshAborted = true;
+                reject(new DOMException("Aborted", "AbortError"));
+              };
+              if (signal?.aborted) {
+                onAbort();
+                return;
+              }
+              signal?.addEventListener("abort", onAbort, { once: true });
+              void sharedPendingRefresh.then(resolve, reject);
+            });
+          }
+        }
+      },
+    });
+    const detachAdopt = adoptScheduler.attach({
+      accepts: (originProject) => originProject === "proj-adopt-a",
+      adopt: async (orphans) => {
+        adopted.push(orphans);
+      },
+    });
+    try {
+      await adoptScheduler.cancel("proj-cancel-b", "/creation/projects/proj-cancel-b", [
+        baseTask("imp-cancel-b", "sel-cancel-b"),
+      ]);
+      assert.equal(adoptScheduler.size(), 1);
+      adoptScheduler.remember({
+        selectionId: "sel-adopt-a",
+        originProject: "proj-adopt-a",
+        originBase: "/creation/projects/proj-adopt-a",
+        stale: () => false,
+      });
+      adoptScheduler.wake();
+      const deadlineUnblock = Date.now() + 2_000;
+      while ((!adoptRefreshAborted || cancelBAttempts < 2) && Date.now() < deadlineUnblock) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.ok(adoptRefreshAttempts >= 1);
+      assert.equal(adoptRefreshAborted, true);
+      assert.equal(cancelBAttempts, 2);
+      assert.equal(adopted.length, 0);
+      assert.equal(adoptScheduler.size(), 1);
+
+      allowAdoptRefresh = true;
+      adoptScheduler.wake();
+      const deadlineAdopt = Date.now() + 2_000;
+      while (adoptScheduler.size() > 0 && Date.now() < deadlineAdopt) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(adoptScheduler.size(), 0);
+      assert.equal(adopted.length, 1);
+      assert.deepEqual(adopted[0].map((task) => task.importId), ["imp-adopt-a"]);
+    } finally {
+      detachAdopt();
+      adoptScheduler.dispose();
+    }
+  });
+
+  await t.test("selection becoming stale during adoption refresh cancels instead of adopting", async () => {
+    let staleFlag = false;
+    const staleCancelled: string[] = [];
+    const staleAdopted: MediaTask[][] = [];
+    const staleDuringRefreshScheduler = createUnresolvedSelectionScheduler({
+      initialBackoffMs: 10,
+      maxBackoffMs: 25,
+      requestTimeoutMs: 200,
+      ttlMs: 5_000,
+      list: async () => [baseTask("imp-stale-mid", "sel-stale-mid", "registered")],
+      cancel: async (_base, id) => {
+        staleCancelled.push(id);
+      },
+      refresh: async (originProject) => {
+        if (originProject === "proj-stale-mid") {
+          staleFlag = true;
+        }
+      },
+    });
+    const detachStale = staleDuringRefreshScheduler.attach({
+      accepts: (originProject) => originProject === "proj-stale-mid",
+      adopt: async (orphans) => {
+        staleAdopted.push(orphans);
+      },
+    });
+    try {
+      staleDuringRefreshScheduler.remember({
+        selectionId: "sel-stale-mid",
+        originProject: "proj-stale-mid",
+        originBase: "/creation/projects/proj-stale-mid",
+        stale: () => staleFlag,
+      });
+      staleDuringRefreshScheduler.wake();
+      const deadlineStale = Date.now() + 2_000;
+      while (staleDuringRefreshScheduler.size() > 0 && Date.now() < deadlineStale) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(staleAdopted.length, 0);
+      assert.deepEqual(staleCancelled, ["imp-stale-mid"]);
+      assert.equal(staleDuringRefreshScheduler.size(), 0);
+    } finally {
+      detachStale();
+      staleDuringRefreshScheduler.dispose();
+    }
+  });
+
+  await t.test("selection becoming stale during a failing adoption refresh cancels immediately", async () => {
+    let staleFlag = false;
+    const cancelled: string[] = [];
+    const adopted: MediaTask[][] = [];
+    const scheduler = createUnresolvedSelectionScheduler({
+      initialBackoffMs: 5_000,
+      maxBackoffMs: 5_000,
+      requestTimeoutMs: 200,
+      ttlMs: 10_000,
+      list: async () => [baseTask("imp-stale-fail", "sel-stale-fail", "registered")],
+      cancel: async (_base, id) => {
+        cancelled.push(id);
+      },
+      refresh: async (originProject) => {
+        if (originProject === "proj-stale-fail") {
+          staleFlag = true;
+          throw new Error("refresh_failed");
+        }
+      },
+    });
+    const detach = scheduler.attach({
+      accepts: (originProject) => originProject === "proj-stale-fail",
+      adopt: async (orphans) => {
+        adopted.push(orphans);
+      },
+    });
+    try {
+      scheduler.remember({
+        selectionId: "sel-stale-fail",
+        originProject: "proj-stale-fail",
+        originBase: "/creation/projects/proj-stale-fail",
+        stale: () => staleFlag,
+      });
+      scheduler.wake();
+      const deadline = Date.now() + 1_000;
+      while (scheduler.size() > 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(adopted.length, 0);
+      assert.deepEqual(cancelled, ["imp-stale-fail"]);
+      assert.equal(scheduler.size(), 0);
+    } finally {
+      detach();
+      scheduler.dispose();
+    }
+  });
+
+  await t.test("stalled activeHook.adopt aborts at requestTimeoutMs, unblocks cancels, and retains discover", async () => {
+    let adoptSignalAborted = false;
+    let adoptCancelBAttempts = 0;
+    const stalledHookScheduler = createUnresolvedSelectionScheduler({
+      initialBackoffMs: 10,
+      maxBackoffMs: 120,
+      requestTimeoutMs: 40,
+      ttlMs: 5_000,
+      list: async () => [baseTask("imp-hook-stall", "sel-hook-stall", "preparing")],
+      cancel: async (_base, id) => {
+        if (id === "imp-hook-cancel-b") {
+          adoptCancelBAttempts += 1;
+          if (adoptCancelBAttempts === 1) throw Object.assign(new Error("transient 500"), { status: 500 });
+        }
+      },
+      refresh: async () => {},
+    });
+    const detachHook = stalledHookScheduler.attach({
+      accepts: (originProject) => originProject === "proj-hook-stall",
+      adopt: async (_orphans, _originProject, _originBase, _isStale, signal) => {
+        return new Promise<void>(() => {
+          signal?.addEventListener("abort", () => { adoptSignalAborted = true; }, { once: true });
+        });
+      },
+    });
+    try {
+      await stalledHookScheduler.cancel("proj-hook-cancel-b", "/creation/projects/proj-hook-cancel-b", [
+        baseTask("imp-hook-cancel-b", "sel-hook-cancel-b"),
+      ]);
+      assert.equal(stalledHookScheduler.size(), 1);
+      stalledHookScheduler.remember({
+        selectionId: "sel-hook-stall",
+        originProject: "proj-hook-stall",
+        originBase: "/creation/projects/proj-hook-stall",
+        stale: () => false,
+      });
+      stalledHookScheduler.wake();
+      const deadlineHook = Date.now() + 2_000;
+      while ((!adoptSignalAborted || adoptCancelBAttempts < 2) && Date.now() < deadlineHook) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(adoptSignalAborted, true);
+      assert.equal(adoptCancelBAttempts, 2);
+      assert.equal(stalledHookScheduler.size(), 1);
+      assert.equal(stalledHookScheduler.hasFor("/creation/projects/proj-hook-stall"), true);
+    } finally {
+      detachHook();
+      stalledHookScheduler.dispose();
+    }
+  });
+});
