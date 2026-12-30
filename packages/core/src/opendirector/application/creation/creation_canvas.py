@@ -20,7 +20,7 @@ from opendirector.domain.creation.commands import (
 )
 from opendirector.domain.creation.generation import FollowingSource, ResolvedReference, ResultFeedback
 from opendirector.domain.creation.harness_sources import HARNESS_CONFIG_KINDS
-from opendirector.domain.creation.canvas import CanvasReferenceSources, canvas_origin, FollowingReferenceSource, PinnedReferenceSource, media_card_size, node_capabilities, TimelineCanvasItem, VideoCanvasItem
+from opendirector.domain.creation.canvas import CanvasReferenceSources, canvas_origin, visible_item_ids, FollowingReferenceSource, PinnedReferenceSource, media_card_size, node_capabilities, TimelineCanvasItem, VideoCanvasItem
 from opendirector.domain.creation.models import ModelConfigPublic
 from opendirector.domain.creation.history import owned_assets
 from opendirector.domain.creation.project import ProjectSnapshot, asset_references
@@ -70,21 +70,6 @@ def prompt_projection(data, spec):
             source = items.get(ref['source']['id']) if ref['binding'] == 'follow_current' else assets.get(ref['source']['assetId'])
             result.append('@' + ((source.get('title') or source.get('name') or '参考') if source else '参考'))
     return ''.join(result)
-
-
-def visible_item_ids(snapshot):
-    items = {item.id: item for item in snapshot.canvasItems}
-    states = {}
-    for item in snapshot.canvasItems:
-        chain, current = [], item
-        while current is not None and current.id not in states:
-            chain.append(current)
-            current = items.get(current.parentId)
-        visible = states[current.id] if current else True
-        for value in reversed(chain):
-            visible = visible and value.visible
-            states[value.id] = visible
-    return {key for key, visible in states.items() if visible}
 
 
 def asset_ref(asset):

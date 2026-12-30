@@ -21,14 +21,19 @@ try {
     localStorage.setItem("opendirector.modelSetup.v1", "dismissed"),
   );
   page.setDefaultTimeout(15000);
+  let releaseCatalog;
+  const catalogGate = new Promise(resolve => { releaseCatalog = resolve; });
+  const listedProjects = Array.from({ length: 25 }, (_, index) => ({
+    id: crypto.randomUUID(), name: `Listed ${String(index + 1).padStart(2, "0")}`, path: "/fixture" }));
   // Twenty legacy projects each add one warning line, as in a long-lived workspace.
   await page.route(/\/api\/creation\/projects(\?.*)?$/, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
+    const navigation = new URL(route.request().url()).searchParams.get("navigation") === "true";
+    if (!navigation) await catalogGate;
     const listed = await (await route.fetch()).json();
     const legacy = Array.from({ length: 20 }, () => crypto.randomUUID());
     await route.fulfill({ json: {
-      projects: [...listed.projects, ...Array.from({ length: 25 }, (_, index) => ({
-        id: crypto.randomUUID(), name: `Listed ${String(index + 1).padStart(2, "0")}`, path: "/fixture" }))],
+      projects: [...listed.projects, ...listedProjects],
       unreadable: legacy.map((project) => ({ id: project, name: project, path: "/fixture", reason: "legacy" })),
       warnings: legacy.map((project) => `工程 ${project} 使用旧格式，统一工程接口不支持读取或转换。`),
     } });
@@ -36,7 +41,19 @@ try {
   await page.goto(`${base}/ai-tool/ai-canvas/${id}`);
   await page.getByText("Saved on this device", { exact: true }).waitFor({ state: "attached" });
   await page.getByRole("button", { name: "Switch project", exact: true }).click();
-  await page.getByRole("menuitemradio", { name: "Listed 01", exact: true }).waitFor();
+  const search = page.locator(".cw-project-dropdown").getByRole("searchbox");
+  const first = page.getByRole("menuitemradio", { name: "Listed 01", exact: true });
+  try {
+    await search.fill("Listed 01");
+    await first.waitFor();
+    assert.equal(await first.isEnabled(), true);
+    assert.equal(await page.getByRole("menuitemradio").count(), 1);
+  } finally {
+    releaseCatalog();
+  }
+  await page.locator('.cw-project-list[aria-busy="false"]').waitFor();
+  assert.equal(await search.inputValue(), "Listed 01");
+  await search.fill("");
   const outside = await page.evaluate(() => {
     const menu = document.querySelector(".cw-project-dropdown").getBoundingClientRect();
     return [...document.querySelectorAll(".cw-project-dropdown > :not(.cw-project-actions)")]

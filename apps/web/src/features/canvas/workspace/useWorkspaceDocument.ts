@@ -720,7 +720,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
             historyRef.current.present !== current
           )
             return;
-          if (next.title === current.title && sameCanvasContent(next, current)) {
+          if (next.title === current.title && next.defaultNameIndex === current.defaultNameIndex && sameCanvasContent(next, current)) {
             projection.baseline = current;
             projection.basis = snapshot;
             return;

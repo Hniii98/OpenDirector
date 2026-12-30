@@ -1,13 +1,15 @@
-import { filterProjectNames, projectDisplayName } from "./projectDisplayName";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { sortedProjectNames, projectDisplayName } from "./projectDisplayName";
+import { matchesProjectLabel, projectLabels, withProjectLabel } from "./projectLabels";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { CanvasIcon } from "./CanvasIcon";
 import { ProjectDeleteDialog } from "./ProjectDeleteDialog";
 import { ProjectNameDialog } from "./ProjectNameDialog";
 import {
   cleanupUnreadableWorkspaceProjects,
   invalidateWorkspaceProjects,
-  listWorkspaceProjects,
   listWorkspaceNavigation,
+  listWorkspaceProjects,
+  peekProjectCatalog,
   peekWorkspaceProjects,
   projectDeleteMode,
   workspaceProjectPath,
@@ -15,7 +17,7 @@ import {
   type WorkspaceProject,
 } from "../../backend/workspace";
 import { errorMessage } from "../../backend/api";
-import { useT } from "../../i18n/I18nProvider";
+import { useI18n } from "../../i18n/I18nProvider";
 import {
   appShortcutsAvailable,
   shortcutAriaKeys,
@@ -54,7 +56,7 @@ export function ProjectSelector({
   onRenameProject: (project: WorkspaceProject, name: string) => Promise<void>;
   onDeleteProject: (project: WorkspaceProject) => Promise<void>;
 }) {
-  const t = useT();
+  const { locale, t } = useI18n();
   const appHints = appShortcutsAvailable();
   const canOpenInNewTab = !window.opendirectorDesktop;
   const [open, setOpen] = useState(false);
@@ -136,8 +138,9 @@ export function ProjectSelector({
       });
     return () => { active = false; };
   }, [deleteTarget, cleanupOpen]);
-  const loadProjects = useCallback(async () => {
+  const loadProjects = useCallback(async (isActive: () => boolean = () => true) => {
     const result = await listWorkspaceProjects();
+    if (!isActive()) return;
     setProjects(result.projects);
     setUnreadable(result.unreadable);
     setError(result.warnings.join("\n"));
@@ -203,21 +206,20 @@ export function ProjectSelector({
     if (!open) return;
     let active = true;
     const cached = peekWorkspaceProjects();
-    if (cached) {
-      setProjects(cached.projects);
-      setUnreadable(cached.unreadable);
-    }
-    setLoading(!cached);
+    setProjects(cached?.projects ?? []);
+    setUnreadable(cached?.unreadable ?? []);
+    setLoading(!peekProjectCatalog());
     setError("");
     setNotice("");
-    void listWorkspaceNavigation()
-      .then((result) => {
-        if (active) {
-          setProjects(result.projects);
-          setUnreadable(result.unreadable);
-          setError(result.warnings.join("\n"));
-        }
-      })
+    async function populatePicker() {
+      if (!cached) {
+        const navigation = await listWorkspaceNavigation().catch(() => undefined);
+        if (!active) return;
+        if (navigation) setProjects(navigation.projects);
+      }
+      await loadProjects(() => active);
+    }
+    void populatePicker()
       .catch((reason) => {
         if (active) setError(errorMessage(reason));
       })
@@ -238,11 +240,27 @@ export function ProjectSelector({
       document.removeEventListener("pointerdown", dismiss);
       document.removeEventListener("focusin", dismiss);
     };
-  }, [open]);
+  }, [open, loadProjects]);
   useEffect(() => {
     if (!open) setActions(null);
   }, [open]);
-  const filteredProjects = filterProjectNames(t, projects, query);
+  const ordered = useMemo(() => open ? sortedProjectNames(t, projects, locale) : [],
+    [open, t, projects, locale]);
+  const labels = useMemo(() => projectLabels(ordered), [ordered]);
+  const options = useMemo(() => ordered.map(({ project, displayName }) => {
+    const label = labels.get(project.id);
+    return { project, displayName, label, title: withProjectLabel(displayName, label) };
+  }), [ordered, labels]);
+  const filteredProjects = useMemo(() => query ? options.filter(({ displayName, label }) =>
+    matchesProjectLabel(displayName, label, query)) : options, [options, query]);
+  const renameTitle = renameTarget && projectDisplayName(t, renameTarget.name, renameTarget.defaultNameIndex);
+  const closeRename = () => {
+    setRenameTarget(null);
+    if (renameTarget) requestAnimationFrame(() => {
+      const action = actionButtons.current.get(renameTarget.id);
+      (action ?? searchInput.current)?.focus();
+    });
+  };
   useEffect(() => {
     if (open) searchInput.current?.focus();
     else setQuery("");
@@ -252,7 +270,8 @@ export function ProjectSelector({
       className="cw-project-selector"
       ref={container}
       onKeyDown={(event) => {
-        if (editing) return;
+        if (editing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+        if (event.target instanceof Element && event.target.closest("dialog")) return;
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
@@ -286,7 +305,7 @@ export function ProjectSelector({
               : event.key === "End"
                 ? buttons.length - 1
                 : event.key === "ArrowUp"
-                  ? (index - 1 + buttons.length) % buttons.length
+                  ? (index < 1 ? buttons.length - 1 : index - 1)
                   : (index + 1) % buttons.length;
           buttons[next]?.focus();
         }
@@ -425,14 +444,14 @@ export function ProjectSelector({
                 {t("canvas.project.loading")}
               </p>
             ) : (
-              filteredProjects.map(({ project, displayName }) => (
+              filteredProjects.map(({ project, displayName, label, title }) => (
                 <div className="cw-project-row" data-new-tab={canOpenInNewTab} key={project.id}>
                   <button
                     role="menuitemradio"
                     aria-checked={project.id === currentId}
                     disabled={disabled || busy}
                     className="cw-project-option"
-                    title={displayName}
+                    title={title}
                     onContextMenu={(event) => {
                       // macOS delivers Control + primary click as a context menu.
                       if (!canOpenInNewTab || disabled || busy || !event.ctrlKey || event.button !== 0) return;
@@ -465,6 +484,7 @@ export function ProjectSelector({
                     <span className="cw-project-option-name">
                       {displayName}
                     </span>
+                    {label && <bdi className="cw-project-code">{label}</bdi>}
                     {project.id === currentId && (
                       <span className="cw-project-check">
                         <CanvasIcon name="check" size={20} />
@@ -480,9 +500,9 @@ export function ProjectSelector({
                         actionButtons.current.set(project.id, element);
                       else actionButtons.current.delete(project.id);
                     }}
-                    disabled={readOnly || disabled || busy}
+                    disabled={readOnly || disabled || busy || loading}
                     aria-label={t("canvas.project.actionsFor", {
-                      name: displayName,
+                      name: title,
                     })}
                     title={t("canvas.project.actions")}
                     aria-haspopup="menu"
@@ -501,7 +521,7 @@ export function ProjectSelector({
                       role="menuitem"
                       className="cw-project-open-tab"
                       disabled={disabled || busy}
-                      aria-label={t("canvas.project.openInNewTabFor", { name: displayName })}
+                      aria-label={t("canvas.project.openInNewTabFor", { name: title })}
                       title={t("canvas.project.openInNewTab")}
                       onClick={() => openProjectInNewTab(project)}
                     >
@@ -595,13 +615,13 @@ export function ProjectSelector({
       )}
       {renameTarget && (
         <ProjectNameDialog
-          initialName={renameTarget.name}
-          title={t("canvas.project.renameTitle")}
+          initialName={renameTitle ?? renameTarget.name}
+          title={withProjectLabel(t("canvas.project.renameTitle"), labels.get(renameTarget.id))}
           submitLabel={t("canvas.project.saveName")}
           hint={t("canvas.project.renameHint")}
-          onClose={() => setRenameTarget(null)}
+          onClose={closeRename}
           onSubmit={async (nextName) => {
-            if (readOnly) return;
+            if (readOnly || nextName === renameTitle) return;
             await onRenameProject(renameTarget, nextName);
             setProjects(items => items.map(item => item.id === renameTarget.id
               ? { ...item, name: nextName, defaultNameIndex: undefined } : item));
@@ -611,7 +631,7 @@ export function ProjectSelector({
       )}
       {deleteTarget && (
         <ProjectDeleteDialog
-          name={projectDisplayName(t, deleteTarget.name, deleteTarget.defaultNameIndex)}
+          name={withProjectLabel(projectDisplayName(t, deleteTarget.name, deleteTarget.defaultNameIndex), labels.get(deleteTarget.id))}
           recycleBin={recycleBin}
           onClose={() => setDeleteTarget(null)}
           onSubmit={async () => {

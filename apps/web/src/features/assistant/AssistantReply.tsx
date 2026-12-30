@@ -8,7 +8,8 @@ import { CanvasIcon } from "../canvas/CanvasIcon";
 import type { CanvasNode } from "../providers/model";
 import { canvasTargets, parseCanvasLinks } from "./canvasLinks.ts";
 import { AssistantLinkInfo } from "./AssistantLinkInfo";
-import { activityProgress, activitySegments, replySections, toolDisplayStatus, toolLabel } from "./assistantActivity.ts";
+import { activityProgress, activitySegments, replySections, requestKey, requestLabel, toolDisplayStatus, toolLabel } from "./assistantActivity.ts";
+import { commandRows, type CommandRow } from "./commandRows.ts";
 import { ExecutionHistory, ToolIcon, useDisclosure } from "./AssistantExecutionHistory.tsx";
 import { PlanConfirmationCard, QuestionSummaryCard, type AdjustPlan } from "./QuestionSummaryCard.tsx";
 import type { ToolDisplayStatus } from "./assistantActivity.ts";
@@ -32,11 +33,34 @@ const STATUS: Record<ToolDisplayStatus, MessageKey> = {
   interrupted: "assistant.reply.status.interrupted",
 };
 
-function ToolActivity({ tool, t, open, onOpenChange }: {
-  tool: ChatTool;
+function ToolData({ tool, t }: { tool: ChatTool; t: Translate }) {
+  return (
+    <>
+      {tool.arguments && <details className="cw-chat-tool-data">
+        <summary><CanvasIcon name="chevronRight" size={12} />{t("assistant.reply.arguments")}</summary>
+        <pre>{JSON.stringify(tool.arguments, null, 2)}</pre>
+      </details>}
+      {tool.result !== undefined && <details className="cw-chat-tool-data">
+        <summary><CanvasIcon name="chevronRight" size={12} />{t("assistant.reply.result")}{tool.resultTruncated ? t("assistant.reply.truncated") : ""}</summary>
+        <pre>{tool.result}</pre>
+        {tool.resultTruncated && <p>{t("assistant.reply.truncatedDetail")}</p>}
+      </details>}
+      {tool.taskId && (
+        <p>
+          {t("assistant.reply.task")}<code>{tool.taskId}</code>
+        </p>
+      )}
+    </>
+  );
+}
+
+function ToolActivity({ tool, label, t, open, onOpenChange, renderTool }: {
+  tool: CommandRow;
+  label: string;
   t: Translate;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  renderTool: (tool: CommandRow, label?: string) => ReactNode;
 }) {
   const status = toolDisplayStatus(tool);
   const statusClass = status === "jobsRunning" ? "jobs-running" : status;
@@ -48,7 +72,7 @@ function ToolActivity({ tool, t, open, onOpenChange }: {
     >
       <summary>
         <ToolIcon tool={tool} />
-        <span>{toolLabel(tool, t)}</span>
+        <span>{label}</span>
         <small>{t(STATUS[status])}</small>
         <CanvasIcon name="chevronRight" size={14} />
       </summary>
@@ -56,20 +80,11 @@ function ToolActivity({ tool, t, open, onOpenChange }: {
         {(tool.error || tool.message) && (
           <p>{assistantToolText(tool.error || tool.message!, t, tool.code)}</p>
         )}
-        {tool.arguments && <details className="cw-chat-tool-data">
-          <summary><CanvasIcon name="chevronRight" size={12} />{t("assistant.reply.arguments")}</summary>
-          <pre>{JSON.stringify(tool.arguments, null, 2)}</pre>
+        {tool.calls ? open && tool.calls.map((call) => renderTool(call, requestLabel(call, t))) : <ToolData tool={tool} t={t} />}
+        {tool.terminal && <details className="cw-chat-tool-data">
+          <summary><CanvasIcon name="chevronRight" size={12} />{t("assistant.reply.terminal")}</summary>
+          <ToolData tool={tool.terminal} t={t} />
         </details>}
-        {tool.result !== undefined && <details className="cw-chat-tool-data">
-          <summary><CanvasIcon name="chevronRight" size={12} />{t("assistant.reply.result")}{tool.resultTruncated ? t("assistant.reply.truncated") : ""}</summary>
-          <pre>{tool.result}</pre>
-          {tool.resultTruncated && <p>{t("assistant.reply.truncatedDetail")}</p>}
-        </details>}
-        {tool.taskId && (
-          <p>
-            {t("assistant.reply.task")}<code>{tool.taskId}</code>
-          </p>
-        )}
       </div>
     </details>
   );
@@ -260,8 +275,11 @@ export const AssistantReply = memo(function AssistantReply({
       </Streamdown>
     );
   const timing = chatTurnTiming(message, t);
+  const rows = useMemo(() => message.tools && commandRows(message.tools, message.status === "streaming"),
+    [message.tools, message.status]);
+  const activity = useMemo(() => ({ ...message, tools: rows }), [message, rows]);
   const sections = useMemo(() => replySections(message), [message]);
-  const { segments, liveTail } = useMemo(() => activitySegments(message), [message]);
+  const { segments, liveTail } = useMemo(() => activitySegments(message, rows), [message, rows]);
   const streaming = message.status === "streaming";
   const disclosure = useDisclosure();
   const previousStatus = useRef(message.status);
@@ -297,17 +315,19 @@ export const AssistantReply = memo(function AssistantReply({
   const renderPart = (part: ReturnType<typeof replySections>["reply"][number]) => part.type === "text"
     ? markdown(part.id === "tail" ? tailText : part.text, part.id)
     : null;
-  const renderTool = (tool: ChatTool) => (
+  const renderTool = (tool: CommandRow, label = toolLabel(tool, t)): ReactNode => (
     <ToolActivity
-      key={tool.id}
+      key={requestKey(tool)}
       tool={tool}
+      label={label}
       t={t}
-      open={disclosure.isOpen(`tool:${tool.id}`)}
-      onOpenChange={(open) => disclosure.set(`tool:${tool.id}`, open)}
+      open={disclosure.isOpen(`tool:${requestKey(tool)}`)}
+      onOpenChange={(open) => disclosure.set(`tool:${requestKey(tool)}`, open)}
+      renderTool={renderTool}
     />
   );
   const body = liveTail === null ? sections.reply : [{ type: "text" as const, id: "tail", text: liveTail }];
-  const runningTool = [...(message.tools ?? [])].reverse().find((tool) => tool.status === "running");
+  const runningTool = [...(rows ?? [])].reverse().find((tool) => tool.status === "running");
   const runningCall = runningTool !== undefined;
   return (
     <>
@@ -324,7 +344,7 @@ export const AssistantReply = memo(function AssistantReply({
         </li>)}</ol>
       </details>}
       {(message.tools?.length ?? 0) > 0 && (
-        <ExecutionHistory message={message} segments={segments} disclosure={disclosure} renderTool={renderTool} t={t} />
+        <ExecutionHistory message={activity} segments={segments} disclosure={disclosure} renderTool={renderTool} t={t} />
       )}
       {liveTail !== null && !compacting && (
         <div className="cw-chat-progress cw-chat-replying" role="status">
@@ -429,7 +449,7 @@ export const AssistantReply = memo(function AssistantReply({
         <div className="cw-chat-progress" role="status" aria-live="polite">
           <span className="cw-chat-waiting" aria-hidden="true"><i /><i /><i /></span>
           {runningTool && <ToolIcon tool={runningTool} />}
-          {activityProgress(message, thinking, t, compacting)}
+          {activityProgress(activity, thinking, t, compacting)}
         </div>
       )}
       {timing && <small className="cw-assistant-message-status cw-assistant-turn-timing">{timing}</small>}

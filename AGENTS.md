@@ -174,6 +174,8 @@ Acceptance focuses on output that actually meets creative requirements, recovera
 
 ## AI-authored PR submission
 
+Before creating a feature or bug-fix branch, follow the active [CI branch-selection guidance](CONTRIBUTING.md#review-first-ci-pilot). Check that guidance again before opening a PR; use the review and validation rules for the selected workflow. Do not rename or replace an existing PR branch just to change its CI mode.
+
 Embed every evidence image and video directly in the GitHub PR description.
 Use inline images with descriptive alt text and GitHub video attachments on
 standalone lines. Pair each input with its result and label simulated runs.

@@ -162,6 +162,7 @@ export const assistant = {
     other: "显示更早的 {count} 段",
   },
   "assistant.reply.arguments": "调用参数",
+  "assistant.reply.terminal": "终端命令",
   "assistant.reply.result": "返回结果",
   "assistant.result.editorChanged": "打开编辑器期间项目已更新。请核对结果后重试。",
   "assistant.result.editMedia": "编辑媒体",

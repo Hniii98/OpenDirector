@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import sys
@@ -67,6 +68,18 @@ def _spawn(timing):
         return 0.0
     spawn = round(time.monotonic() - started, 3)
     return spawn if 0 <= spawn < 600 else None
+
+
+def _invocation(request):
+    value = request.get('invocation')
+    identity = value.get('id') if isinstance(value, dict) else None
+    if not isinstance(identity, str) or not identity.strip() or len(identity) > 64:
+        return {}, ()
+    command, tolerate = value.get('command'), value.get('tolerate')
+    fields = {'invocationId': identity}
+    if isinstance(command, str) and re.fullmatch('[0-9a-f]{8}', command):
+        fields['commandHash'] = command
+    return fields, tolerate if isinstance(tolerate, list) and request.get('name') == 'query' else ()
 
 
 def _abort_transport(writer):
@@ -142,8 +155,9 @@ async def start_server(gateway, queue, endpoint, pending):
                 key, name, arguments = str(request['id']), request['name'], request.get('arguments', {})
                 display_name = request['cliCommand']
                 spawn = _spawn(request.get('timing'))
+                invocation, tolerate = _invocation(request)
                 await queue.put({'type': 'tool', 'id': 'cli:' + key, 'name': display_name,
-                    'status': 'running', 'arguments': arguments,
+                    'status': 'running', 'arguments': arguments, **invocation,
                     **({'timing': {'spawn': spawn}} if spawn is not None else {})})
                 outcome = await gateway.call('cli:' + key, name, arguments)
                 response = {'value': outcome.value, 'error': outcome.error}
@@ -153,8 +167,10 @@ async def start_server(gateway, queue, endpoint, pending):
                 observed = None if outcome.error else getattr(outcome, 'wait_outcome', None)
                 if not outcome.error and observed is None:
                     observed = wait_outcome(name, arguments, outcome.value)
+                tolerated = bool(outcome.error) and ('*' in tolerate or response.get('code', '') in tolerate)
                 await queue.put({**outcome.event(display_name), 'id': 'cli:' + key,
-                    'arguments': arguments, 'result': detail[:65536],
+                    'arguments': arguments, 'result': detail[:65536], **invocation,
+                    **({'tolerated': True} if tolerated else {}),
                     'resultTruncated': len(detail) > 65536,
                     **({'waitOutcome': observed} if observed else {}),
                     'timing': {'spawn': spawn, 'work': round(time.monotonic() - received, 3)}})

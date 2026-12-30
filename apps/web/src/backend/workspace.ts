@@ -84,13 +84,13 @@ export const listWorkspaceProjects = (read: { fresh?: boolean } = {}) =>
 const readWorkspaceNavigation = () =>
   request<WorkspaceProjectList>("/creation/projects?navigation=true", { priority: "high" });
 
-export const listWorkspaceNavigation = () => {
-  const catalog = peekCached<WorkspaceProjectList>(PROJECTS_KEY);
-  return catalog ? Promise.resolve(catalog) : cachedRequest(NAVIGATION_KEY, readWorkspaceNavigation);
-};
+export const peekProjectCatalog = () => peekCached<WorkspaceProjectList>(PROJECTS_KEY);
+
+export const listWorkspaceNavigation = () =>
+  cachedRequest(NAVIGATION_KEY, readWorkspaceNavigation);
 
 export const peekWorkspaceProjects = () =>
-  peekCached<WorkspaceProjectList>(PROJECTS_KEY) ??
+  peekProjectCatalog() ??
   peekCached<WorkspaceProjectList>(NAVIGATION_KEY);
 
 export function prefetchWorkspaceProjects() {
@@ -344,6 +344,11 @@ export async function renameWorkspaceProject(
     if (activeBackendProjectId() === project.id)
       await client.refresh(receipt.eventCursor ?? undefined).catch(() => {});
     return { name, defaultNameIndex: undefined };
+  } catch (error) {
+    if (error instanceof ApiError && error.code === "session_expired" && activeBackendProjectId() !== project.id) {
+      throw new ApiError(tNow("canvas.project.renameInUse"), error.status, error.code, error.details);
+    }
+    throw error;
   } finally {
     invalidateWorkspaceProjects();
   }

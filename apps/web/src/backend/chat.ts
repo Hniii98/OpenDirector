@@ -70,6 +70,9 @@ export interface ChatTool {
     statuses?: Record<string, number>;
     status?: string;
   };
+  invocationId?: string;
+  commandHash?: string;
+  tolerated?: boolean;
 }
 export interface ConversationSummary {
   id: string;

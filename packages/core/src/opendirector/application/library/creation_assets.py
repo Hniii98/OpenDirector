@@ -18,6 +18,8 @@ from opendirector.media.docx import read_docx_projection
 from opendirector.media.xlsx import read_xlsx
 from opendirector.domain.creation.assets import Asset, AssetDownloadFile, AssetDownloadReceipt, AssetInputError, AssetProvenance
 from opendirector.domain.creation.contract_messages import contract_text
+from opendirector.domain.creation.canvas import visible_item_ids
+from opendirector.domain.creation.history import owned_assets
 from opendirector.domain.creation.project import ProjectSnapshot
 from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.projects import ProjectError
@@ -32,6 +34,7 @@ from opendirector.ports.gateway import gateway
 
 VIDEO_THUMBNAIL_TIMEOUT = 30
 VIDEO_THUMBNAIL_COPY_LIMIT = 16 * 1024 * 1024
+COVER_CANDIDATE_LIMIT = 3
 MAX_IN_MEMORY_INPUT_BYTES = 512 * 1024 * 1024
 VIDEO_THUMBNAIL_RUNTIME_ERROR = (
     '当前运行环境缺少生成视频缩略图所需的 FFmpeg 或图像编码能力，请安装完整版 FFmpeg 后重试。'
@@ -662,19 +665,50 @@ class CreationAssets:
         asset = self._display_asset(snapshot, asset_id)
         return self._thumbnail(*self._open_verified(project_id, path, asset))
 
-    def _thumbnail(self, stream, asset):
+    def canvas_cover(self, project_id):
+        """Read one poster from the published head without opening the project or replaying its history."""
+        snapshot, path = self.projects.canvas_read_basis(project_id)
+        visible = visible_item_ids(snapshot)
+        displayed, bound = set(), set()
+        for item, asset in owned_assets(snapshot):
+            bound.add(asset.id)
+            if item.id in visible and item.kind in {'image', 'video'}:
+                displayed.add(asset.id)
+
+        primary, imports = [], []
+        for asset in reversed(snapshot.assets):
+            if asset.kind not in {'image', 'video'}:
+                continue
+            if asset.id in displayed:
+                primary.append(asset)
+                if len(primary) == COVER_CANDIDATE_LIMIT:
+                    break
+            elif (len(imports) < COVER_CANDIDATE_LIMIT and asset.id not in bound
+                  and asset.provenance.source in {'upload', 'imported'}):
+                imports.append(asset)
+
+        for asset in (primary + imports)[:COVER_CANDIDATE_LIMIT]:
+            try:
+                duration = asset.metadata.durationSeconds if asset.kind == 'video' else None
+                seek = min(duration / 4, 8) if duration and duration >= 2 else 0
+                return self._thumbnail(*self._open_verified(project_id, path, asset, purpose='managed'), seek=seek)
+            except (ProjectError, OSError):
+                continue
+        return None
+
+    def _thumbnail(self, stream, asset, *, seek=0):
         from PIL import Image, ImageOps
         with stream:
             if asset.kind not in {'image', 'video'}:
                 raise ProjectError('只有图片和视频素材支持缩略图。', 400, code='invalid_input')
-            key = (asset.kind, asset.fingerprint)
+            key = (asset.kind, asset.fingerprint, seek)
             with self._verification_lock:
                 cached = self._thumbnails.get(key)
                 if cached is not None:
                     self._thumbnails.move_to_end(key)
                     return cached, asset
             if asset.kind == 'video':
-                value = self._video_thumbnail(stream)
+                value = self._video_thumbnail(stream, seek=seek)
             else:
                 try:
                     with Image.open(stream) as source:
@@ -713,9 +747,10 @@ class CreationAssets:
             raise ProjectError('无法读取视频素材，请检查实际格式及完整性。', 422, code='video_decode') from None
 
     @classmethod
-    def _video_thumbnail(cls, stream):
+    def _video_thumbnail(cls, stream, *, seek=0):
         deadline = monotonic() + VIDEO_THUMBNAIL_TIMEOUT
         input_options = ['ffmpeg', '-nostdin', '-v', 'error']
+        seek_options = ['-ss', str(seek)] if seek else []
         scale_options = [
             '-map', '0:v:0', '-an', '-filter_threads', '1',
             '-vf', "scale='min(640,iw)':'min(640,ih)':force_original_aspect_ratio=decrease",
@@ -728,7 +763,7 @@ class CreationAssets:
                 raise TimeoutError
             return subprocess.run(
                 [*input_options, '-protocol_whitelist', protocol, '-threads', '1',
-                 '-i', source, *scale_options, *encoder_options],
+                 *seek_options, '-i', source, *scale_options, *encoder_options],
                 stdin=stdin, capture_output=True, check=True, timeout=remaining,
             ).stdout
 
@@ -767,16 +802,19 @@ class CreationAssets:
         missing_encoder = False
         try:
             for encoder_name, encoder_options, direct_webp in VIDEO_THUMBNAIL_ENCODERS:
-                try:
-                    content = extract(encoder_name, encoder_options)
-                except subprocess.CalledProcessError as error:
-                    if _is_missing_ffmpeg_encoder(error.stderr, encoder_name):
-                        missing_encoder = True
-                        continue
-                    raise ProjectError('无法读取视频素材，请检查实际格式及完整性。', 422, code='video_decode') from None
-                if content:
-                    return content if direct_webp else cls._encode_thumbnail_webp(content)
-                raise ProjectError('无法读取视频素材，请检查实际格式及完整性。', 422, code='video_decode')
+                while True:
+                    try:
+                        content = extract(encoder_name, encoder_options)
+                    except subprocess.CalledProcessError as error:
+                        if _is_missing_ffmpeg_encoder(error.stderr, encoder_name):
+                            missing_encoder = True
+                            break
+                        content = None
+                    if content:
+                        return content if direct_webp else cls._encode_thumbnail_webp(content)
+                    if not seek_options:
+                        raise ProjectError('无法读取视频素材，请检查实际格式及完整性。', 422, code='video_decode')
+                    seek_options = []
         except (TimeoutError, subprocess.TimeoutExpired):
             raise ProjectError('生成视频缩略图超时，请稍后重试。', 504, code='video_thumbnail_timeout') from None
         except (FileNotFoundError, PermissionError):

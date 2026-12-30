@@ -633,6 +633,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.cw-project-code {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  opacity: .8;
+}
 .cw-project-option > svg {
   flex-shrink: 0;
 }

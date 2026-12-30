@@ -166,7 +166,9 @@
   display: none;
 }
 .cw-chat-activity > summary > small {
+  flex-shrink: 0;
   margin-left: auto;
+  white-space: nowrap;
   font-size: 11px;
 }
 .cw-chat-activity > summary > svg:last-child {
@@ -284,7 +286,7 @@
 .cw-chat-segment-title.is-untitled { color: var(--chat-muted); }
 .cw-chat-segment.is-failed > summary > small, .cw-chat-segment.is-failed .cw-chat-segment-state { color: var(--chat-failure, #df9a9a); }
 .cw-chat-segment-calls { max-height: 360px; margin: 0 0 4px 22px; overflow: auto; }
-.cw-chat-segment-calls > .cw-chat-activity { margin: 2px 0; }
+.cw-chat-segment-calls .cw-chat-activity { margin: 2px 0; }
 .cw-chat-tool-icon { flex-shrink: 0; width: 14px; height: 14px; }
 .cw-chat-tool-icon.is-logo { display: inline-flex; }
 .cw-chat-tool-icon.is-logo > img { width: 14px; height: 14px; border-radius: 3px; object-fit: contain; }

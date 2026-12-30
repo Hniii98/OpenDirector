@@ -124,7 +124,7 @@ function SegmentRow({ segment, disclosure, renderTool, t }: {
           className="cw-chat-show-earlier"
           onClick={() => disclosure.setHidden(key, Math.max(0, hidden - PAGE))}
         >{t("assistant.reply.showEarlier", { count: Math.min(PAGE, hidden) })}</button>}
-        {segment.tools.slice(hidden).map(renderTool)}
+        {segment.tools.slice(hidden).map((tool) => renderTool(tool))}
       </div>}
     </details>
   );

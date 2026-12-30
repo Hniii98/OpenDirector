@@ -161,6 +161,7 @@ export const assistant = {
     other: "Show {count} earlier steps",
   },
   "assistant.reply.arguments": "Call arguments",
+  "assistant.reply.terminal": "Terminal command",
   "assistant.reply.result": "Result",
   "assistant.result.editorChanged": "The project changed while the editor was opening. Check the result and try again.",
   "assistant.result.editMedia": "Edit media",

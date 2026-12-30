@@ -1,6 +1,6 @@
 import { availabilityBlocker } from "../../backend/availability.ts";
 import { codexFailure } from "./assistantFailure";
-import { canReviewPlan } from "./assistantActivity.ts";
+import { canReviewPlan, requestKey } from "./assistantActivity.ts";
 import { assistantTurnId } from "./assistantResults.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { assistantModelSelection, mediaPreference, rememberAgentSelection, rememberMediaSelection, restoreAgentSelection, separateApiModelSelection } from "./agentPreferences";
@@ -1176,7 +1176,7 @@ export function useAssistantChat(
               messages: previous.messages.map((message) => {
                 if (message.id !== assistantId) return message;
                 const tools = [...(message.tools ?? [])];
-                const index = tools.findIndex((item) => item.id === tool.id);
+                const index = tools.findIndex((item) => requestKey(item) === requestKey(tool));
                 if (index < 0) tools.push(tool);
                 else tools[index] = tool;
                 return { ...message, tools };

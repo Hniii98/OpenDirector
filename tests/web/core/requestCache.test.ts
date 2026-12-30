@@ -8,7 +8,7 @@ import {
   prefetchRequest,
 } from "../../../apps/web/src/backend/requestCache.ts";
 import { PriorityLimiter } from "../../../apps/web/src/backend/priorityLimiter.ts";
-import { ApiError, json, storageRequest } from "../../../apps/web/src/backend/api.ts";
+import { ApiError, backgroundRead, backgroundReads, coverRead, json, storageRequest } from "../../../apps/web/src/backend/api.ts";
 
 // Request Cache
 {
@@ -123,6 +123,34 @@ import { ApiError, json, storageRequest } from "../../../apps/web/src/backend/ap
     });
     return { promise, resolve };
   }
+
+  test("slow canvas covers leave room for metadata and respect the shared media limit", async () => {
+    const slow = gate();
+    const started: string[] = [];
+    const hold = (name: string) => async () => {
+      started.push(name);
+      await slow.promise;
+    };
+    const controller = new AbortController();
+    const first = coverRead(hold("cover"));
+    const cancelled = coverRead(hold("cancelled"), controller.signal);
+    const next = coverRead(hold("next"));
+    controller.abort();
+    await assert.rejects(cancelled, { name: "AbortError" });
+    await tick();
+    const history = backgroundRead(hold("history"));
+    const references = backgroundRead(hold("references"));
+    await tick();
+    const media = [backgroundReads.run(hold("image")), backgroundReads.run(hold("video"))];
+    try {
+      await tick();
+      assert.deepEqual(started, ["cover", "history", "image"]);
+    } finally {
+      slow.resolve();
+      await Promise.all([first, next, history, references, ...media]);
+    }
+    assert.deepEqual(started.sort(), ["cover", "history", "image", "next", "references", "video"]);
+  });
 
   test("Priority Limiter — reads stay within the limit and urgent work starts first", async () => {
     // reads stay within the limit and urgent work starts first

@@ -204,7 +204,7 @@ def inherited_jobs(messages, revision_of, jobs=(), *, receipt_ids=()):
     by_call = {str(job.agentCallId): job for job in jobs if str(job.agentRunId) == revision_of}
     receipts = {str(value) for value in receipt_ids}
     snapshot = []
-    for tool in reply.get('tools', []):
+    for tool in {tool.get('id'): tool for tool in reply.get('tools', [])}.values():
         job = by_call.get(str(tool.get('id')))
         snapshot.append({'commandId': str(_job_command_id(turn, tool.get('id'), job, receipt_ids=receipts)),
                          'callId': tool.get('id'), 'name': tool.get('name'),
@@ -1765,7 +1765,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         text, status, error = '', 'complete', None
         activities: list[dict] = []
         edited_documents: dict[str, int] = {}
-        positions: dict[str, int] = {}
+        positions: dict[tuple, int] = {}
         sources: dict = {}
         previous_sources: dict = {}
         steps = None
@@ -2066,13 +2066,14 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                         # Measurement is a side ledger: the per-call numbers must
                         # not become part of the tool call the turn persists.
                         agent_timing.note(timing, event)
-                        position = positions.get(event['id'])
+                        request = (event['id'], event.get('invocationId'))
+                        position = positions.get(request)
                         previous = activities[position] if position is not None else None
                         activity = {**{key: item for key, item in event.items()
                                        if key not in {'type', 'timing'}},
                                     'textOffset': previous['textOffset'] if previous else len(text)}
                         if position is None:
-                            positions[event['id']] = len(activities)
+                            positions[request] = len(activities)
                             activities.append(activity)
                         else:
                             activities[position] = activity

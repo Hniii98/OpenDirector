@@ -400,6 +400,37 @@ try {
   const wasOpen = await listed.evaluate((element) => element.open);
   await page.keyboard.press(" ");
   await page.waitForFunction((before) => document.querySelector(".cw-chat-segments > .cw-chat-segment")?.open === !before, wasOpen);
+  const step = (id, type, extra = {}) => ({ id: `cli:${id}`, name: "opendirector canvas text update", status: "complete",
+    textOffset: Array.from(prefix).length, invocationId: "run-1", commandHash: "473754bf", arguments: { type }, ...extra });
+  const updated = '{"status": "applied", "revision": 2}';
+  await render(message([
+    { id: "deepseek:1", name: "bash", status: "complete", textOffset: Array.from(prefix).length, arguments: { command: "opendirector canvas text update --id 1 | head" }, result: JSON.stringify({ code: 0, out: updated }) },
+    step(1, "object.get"), step(2, "canvas.update", { result: updated }), step(3, "object.get", { status: "failed", error: "Gone", tolerated: true }),
+    step(4, "object.get", { name: "opendirector canvas text show", invocationId: "run-2", commandHash: "00000000", status: "failed", error: "Not found" }),
+    step(1, "object.get", { invocationId: "run-3", commandHash: "11111111" }), step(2, "canvas.update", { invocationId: "run-3", commandHash: "11111111" }),
+  ]));
+  if (!(await listed.evaluate((element) => element.open))) await listed.locator(":scope > summary").click();
+  const commandList = listed.locator(".cw-chat-segment-calls > .cw-chat-activity");
+  const rowTexts = (rows) => rows.locator(":scope > summary").evaluateAll((items) =>
+    items.map((item) => [...item.querySelectorAll("span, small")].map((part) => part.textContent).join(" | ")));
+  await commandList.first().waitFor();
+  assert.deepEqual(await rowTexts(commandList), [
+    "opendirector canvas text update | Completed", "opendirector canvas text show object.get | Failed",
+    "opendirector canvas text update | Completed"]);
+  await commandList.first().locator(":scope > summary").click();
+  await commandList.first().locator(".cw-chat-activity").last().waitFor();
+  assert.ok(await commandList.first().getByText("Terminal command", { exact: true }).isVisible());
+  assert.deepEqual(await rowTexts(commandList.first().locator(".cw-chat-activity")), [
+    "object.get | Completed", "canvas.update | Completed", "object.get | Failed"]);
+  const nested = (row) => row.locator(".cw-chat-activity").first();
+  await commandList.last().locator(":scope > summary").click();
+  await nested(commandList.last()).locator(":scope > summary").click();
+  await page.waitForTimeout(100);
+  assert.deepEqual([await nested(commandList.first()).evaluate((item) => item.open),
+    await nested(commandList.last()).evaluate((item) => item.open)], [false, true]);
+  const statusHeights = await commandList.locator("summary > small").evaluateAll((items) =>
+    items.map((item) => item.getBoundingClientRect().height));
+  assert.ok(statusHeights.every((height) => height < 24), `call status wraps: ${statusHeights}`);
   await historySummary.focus();
   await page.keyboard.press("Enter");
   await page.evaluate(() => {
@@ -754,7 +785,7 @@ try {
   await page.locator('.cw-chat-message-actions').click();
   await modal.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ passed: true, checks: ["question keyboard navigation with hover", "canvas placement links and copy", "single history fold", "running segment peek", "1000 collapsed calls", "lazy pagination", "stable disclosure state", "auto-collapse on finish", "muted failure with expandable details", "start segment, live narration segment and reply tail once", "call icons (shell running opendirector stays terminal, animated logo in progress line)", "live timer", "320px one-line rows, readable short count and keyboard focus", "public messages", "plan, thinking and no history without calls", "four citation groups", "copy and reopen", "partial streaming citation", "bilingual missing sources", "card border and top-right close", "dark and light long URLs", "keyboard and focus restoration", "copy errors and opening links", "stored failure reason", "failure contrast on both sheets"] }));
+  console.log(JSON.stringify({ passed: true, checks: ["question keyboard navigation with hover", "canvas placement links and copy", "single history fold", "running segment peek", "1000 collapsed calls", "lazy pagination", "stable disclosure state", "auto-collapse on finish", "muted failure with expandable details", "start segment, live narration segment and reply tail once", "call icons (shell running opendirector stays terminal, animated logo in progress line)", "live timer", "320px one-line rows, readable short count and keyboard focus", "one row per command with its requests inside", "public messages", "plan, thinking and no history without calls", "four citation groups", "copy and reopen", "partial streaming citation", "bilingual missing sources", "card border and top-right close", "dark and light long URLs", "keyboard and focus restoration", "copy errors and opening links", "stored failure reason", "failure contrast on both sheets"] }));
 } finally {
   await page.evaluate(() => window.replyFixture?.unmount()).catch(() => {});
   await browser.close();

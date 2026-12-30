@@ -1,54 +1,95 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef } from "react";
 import type { UnreadableWorkspaceProject, WorkspaceProject } from "../../backend/workspace";
 import { useI18n } from "../../i18n/I18nProvider";
 import { CanvasIcon } from "../canvas/CanvasIcon";
-import { ProjectNameDialog } from "../canvas/ProjectNameDialog";
-import { filterProjectNames, projectDisplayName } from "../canvas/projectDisplayName";
+import { sortedProjectNames } from "../canvas/projectDisplayName";
+import { ProjectCard, projectPage } from "./ProjectCard";
+import { matchesProjectLabel, projectLabels } from "../canvas/projectLabels";
+
+export type LibraryView = {
+  query: string;
+  list: boolean;
+  descending: boolean;
+  limit: number;
+};
+
+const pageSize = 48;
+export const initialLibraryView: LibraryView = { query: "", list: false, descending: false, limit: pageSize };
 
 interface Props {
   projects: WorkspaceProject[];
   unreadable: UnreadableWorkspaceProject[];
   lastId?: string;
+  renamedId?: string;
+  openingId?: string;
   loading: boolean;
   busy: boolean;
   error?: string;
+  view: LibraryView;
+  onViewChange: (next: LibraryView) => void;
   onOpen: (id: string) => void;
   onBlank: () => void;
-  onRename: (project: WorkspaceProject, name: string) => Promise<void>;
+  onRename: (project: WorkspaceProject) => void;
 }
 
-const pageSize = 48;
+export function ProjectSearch({ query, onChange, input, label }: {
+  query: string;
+  onChange: (text: string) => void;
+  input: React.RefObject<HTMLInputElement | null>;
+  label?: string;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="od-library-search">
+      <CanvasIcon name="search" size={16} />
+      <input type="search" ref={input} value={query} onChange={event => onChange(event.target.value)}
+        onKeyDown={event => {
+          if (event.key === "Escape" && query && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            onChange("");
+          }
+        }}
+        aria-label={label ?? t("canvas.project.search")} placeholder={label ?? t("canvas.project.search")} />
+      {query && (
+        <button type="button" aria-label={t("canvas.project.clearSearch")} title={t("canvas.project.clearSearch")}
+          onClick={() => { onChange(""); input.current?.focus(); }}>
+          <CanvasIcon name="close" size={16} />
+        </button>
+      )}
+    </div>
+  );
+}
 
 export function ProjectLibrary({
-  projects, unreadable, lastId, loading, busy, error, onOpen, onBlank, onRename,
+  projects, unreadable, lastId, renamedId, openingId, loading, busy, error, view, onViewChange, onOpen, onBlank, onRename,
 }: Props) {
   const { locale, t } = useI18n();
   const search = useRef<HTMLInputElement>(null);
-  const [query, setQuery] = useState("");
-  const [list, setList] = useState(false);
-  const [descending, setDescending] = useState(false);
-  const [limit, setLimit] = useState(pageSize);
-  const [target, setTarget] = useState<WorkspaceProject>();
-  const matches = useMemo(() => {
-    const order = new Intl.Collator(locale, { numeric: true });
-    return filterProjectNames(t, projects, query).sort((a, b) =>
-      order.compare(a.displayName, b.displayName) * (descending ? -1 : 1));
-  }, [projects, query, descending, locale, t]);
+  const { query, list, descending, limit } = view;
+  const ordered = useMemo(() => sortedProjectNames(t, projects, locale, "", descending),
+    [projects, descending, locale, t]);
+  const labels = useMemo(() => projectLabels(ordered), [ordered]);
+  const matches = useMemo(() => query ? ordered.filter(({ project, displayName }) =>
+    matchesProjectLabel(displayName, labels.get(project.id), query)) : ordered, [ordered, labels, query]);
+
+  const cards = projectPage(matches, limit, renamedId);
 
   function filter(text: string) {
-    setQuery(text);
-    setLimit(pageSize);
+    onViewChange({ ...view, query: text, limit: pageSize });
+  }
+
+  function clearSearch() {
+    filter("");
+    search.current?.focus();
   }
 
   return (
     <div className="od-library">
       <header>
         <h1>{t("canvas.project.caption")}</h1>
-        <label>
-          <CanvasIcon name="search" size={16} />
-          <input type="search" ref={search} value={query} onChange={event => filter(event.target.value)}
-            aria-label={t("canvas.project.search")} placeholder={t("canvas.project.search")} />
-        </label>
+        {projects.length > 0 && (
+          <ProjectSearch query={query} onChange={filter} input={search} />
+        )}
         <button className="od-home-create" disabled={busy} onClick={onBlank}>
           <CanvasIcon name="plus" size={16} />{t("home.newCanvas")}
         </button>
@@ -63,56 +104,45 @@ export function ProjectLibrary({
       {projects.length > 0 ? (
         <>
           <div className="od-library-tools">
-            <span aria-live="polite">{t("home.allProjects")} · {matches.length}</span>
-            <button onClick={() => setDescending(!descending)}>
+            <span aria-live="polite">
+              {query.trim() ? t("home.searchResults", { count: matches.length, total: projects.length })
+                : <>{t("home.allProjects")} · {projects.length}</>}
+            </span>
+            <button onClick={() => onViewChange({ ...view, descending: !descending })}>
               {t(descending ? "home.descending" : "home.ascending")}
               <CanvasIcon name={descending ? "arrowDown" : "arrowUp"} size={15} />
             </button>
             <div>
-              <button aria-label={t("home.grid")} title={t("home.grid")} aria-pressed={!list} onClick={() => setList(false)}>
+              <button aria-label={t("home.grid")} title={t("home.grid")} aria-pressed={!list}
+                onClick={() => onViewChange({ ...view, list: false })}>
                 <CanvasIcon name="grid" size={17} />
               </button>
-              <button aria-label={t("home.list")} title={t("home.list")} aria-pressed={list} onClick={() => setList(true)}>
+              <button aria-label={t("home.list")} title={t("home.list")} aria-pressed={list}
+                onClick={() => onViewChange({ ...view, list: true })}>
                 <CanvasIcon name="list" size={17} />
               </button>
             </div>
           </div>
-          {!matches.length && <div className="od-library-empty">
-            {t("canvas.project.noSearchResults")}
-            <button onClick={() => { filter(""); search.current?.focus(); }}>{t("canvas.project.clearSearch")}</button>
-          </div>}
+          {!matches.length && !loading && !error && (
+            <div className="od-library-empty">
+              <CanvasIcon name="search" size={24} />
+              {t("canvas.project.noSearchResults")}
+              <button type="button" onClick={clearSearch}>{t("home.showAllProjects")}</button>
+            </div>
+          )}
           <div className={list ? "od-library-list" : "od-home-projects"}>
-            {matches.slice(0, limit).map(({ project, displayName }) => (
-              <div key={project.id} className="od-library-item" data-project-id={project.id}>
-                <button disabled={busy} title={displayName} onClick={() => onOpen(project.id)}>
-                  <CanvasIcon name="timeline" size={list ? 19 : 23} />
-                  <span>{displayName}</span>
-                  {lastId === project.id && <small><CanvasIcon name="clock" size={14} />{t("home.last")}</small>}
-                </button>
-                <button className="od-library-rename" title={t("common.rename")} disabled={busy || loading}
-                  aria-label={t("home.rename", { name: displayName })} onClick={() => setTarget(project)}>
-                  <CanvasIcon name="pencil" size={16} />
-                </button>
-              </div>
+            {cards.map(({ project }) => (
+              <ProjectCard key={project.id} project={project} label={labels.get(project.id)}
+                last={lastId === project.id} disabled={busy}
+                openingId={openingId} canRename={!loading} onOpen={onOpen} onRename={onRename} />
             ))}
           </div>
-          {matches.length > limit && <button className="od-home-more" onClick={() => setLimit(limit + pageSize)}>
+          {matches.length > cards.length && <button className="od-home-more"
+            onClick={() => onViewChange({ ...view, limit: limit + pageSize })}>
             {t("common.more")}<CanvasIcon name="chevronDown" size={14} />
           </button>}
         </>
       ) : !loading && !error && !unreadable.length && <p>{t("home.noProjects")}</p>}
-      {target && <ProjectNameDialog
-        initialName={projectDisplayName(t, target.name, target.defaultNameIndex)}
-        title={t("canvas.project.renameTitle")}
-        submitLabel={t("canvas.project.saveName")}
-        hint={t("canvas.project.renameHint")}
-        onClose={() => setTarget(undefined)}
-        onSubmit={async name => {
-          if (name === projectDisplayName(t, target.name, target.defaultNameIndex)) return;
-          await onRename(target, name);
-          if (query.trim()) filter(name);
-        }}
-      />}
     </div>
   );
 }

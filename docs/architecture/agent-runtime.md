@@ -180,6 +180,16 @@ English summary: `opendirector plan save` and `update_plan` share the save contr
 
 For a `workshop run` read without `--file`, use the global `--operation-id` to link a read step. Writes use an independent `operationId` in the request file. Neither ID may reuse a plan step ID for a write. Accepting an asynchronous action does not complete a step.
 
+## 执行记录按命令合并
+
+一个 `opendirector` 命令会发送一到多个请求。CLI 进程在每个请求中附带同一个 `invocation.id` 和命令行指纹 `invocation.command`，服务端把它们保存为工具记录的 `invocationId` 和 `commandHash`，执行记录按 `invocationId` 每个命令显示一行。附带信息会让请求超过帧上限时省略。没有 `invocationId` 的旧会话逐条显示。
+
+- 任一请求失败，整行失败。CLI 自己会处理的读取失败标记为 `tolerated`，不计入失败。`job wait` 等待的任务全部结束但没有全部成功时，整行失败，与 CLI 的退出规则一致。服务端看不到 CLI 的退出码，其他在请求成功后才在本地失败的命令仍显示完成。
+- 部分 Harness 还会上报启动命令的终端调用。只有终端调用直接执行了指纹相同的命令，并且输出中有该次命令的请求标识、结果或错误时，才收进命令行内。命令行里本来就有的内容不算证明。命令行中还有 `echo`、`printf` 或 `cat` 等自行输出内容的步骤时，只认请求标识。失败的终端调用只能收进同样失败的命令。同一命令行执行多次时，还要求终端调用与命令依次交替。其他情况两行都保留，例如 CLI 重新整理了输出，或输出被截断。不能按「没有其他终端调用」推断归属，因为部分 Harness 不会上报全部调用。
+- 终端调用仍在执行、还没有输出时，暂按顺序匹配，结束后按输出重新判断。
+
+English summary: every request of one CLI process carries the same `invocation.id` and a fingerprint of its command line, saved as `invocationId` and `commandHash`, and the activity list shows one row per `invocationId`. Both are omitted when they would exceed the frame limit, and older conversations without them are listed request by request. Any failed request fails the row, except reads the CLI handles itself, marked `tolerated`. A `job wait` row also fails when its jobs have all ended but not all succeeded, as the CLI does. The server never sees the exit code, so any other command that fails locally after a successful request still shows as completed. A terminal call reported by the harness moves into the command's row only if it ran a command with the same fingerprint directly and its output contains that run's request ID, result or error. Text the command line already contains proves nothing. If the command line also prints text of its own with `echo`, `printf` or `cat`, only the request ID counts. A failed terminal call can only join a command that failed too. If the same command line ran more than once, calls and runs must also alternate. Otherwise both rows stay, for example when the CLI reshaped its output or the output was cut. The absence of other terminal calls proves nothing, because some harnesses do not report every call. While a terminal call is still running and has no output, order decides until it ends.
+
 ## Agent 来源追溯
 
 Agent 的 `generation.submit` 接受任务时，把本轮标识和工具调用标识写入 Job 自身：

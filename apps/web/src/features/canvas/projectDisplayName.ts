@@ -8,12 +8,29 @@ export function projectDisplayName(t: Translate, name: string, defaultNameIndex?
     : t("canvas.project.defaultNameIndexed", { index: defaultNameIndex });
 }
 
+export function normalizeProjectName(text: string) {
+  return text.normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ");
+}
+
+export function matchesProjectName(name: string, query: string) {
+  if (!query) return true;
+  const text = normalizeProjectName(name);
+  return normalizeProjectName(query).split(" ").every(term => text.includes(term));
+}
+
 export function filterProjectNames(t: Translate, projects: WorkspaceProject[], query: string) {
-  const needle = query.trim().toLocaleLowerCase();
   return projects
     .map((project) => ({
       project,
       displayName: projectDisplayName(t, project.name, project.defaultNameIndex),
     }))
-    .filter(({ displayName }) => displayName.toLocaleLowerCase().includes(needle));
+    .filter(({ displayName }) => matchesProjectName(displayName, query));
+}
+
+export function sortedProjectNames(
+  t: Translate, projects: WorkspaceProject[], locale: string, query = "", descending = false,
+) {
+  const order = new Intl.Collator(locale, { numeric: true });
+  return filterProjectNames(t, projects, query).sort((a, b) =>
+    order.compare(a.displayName, b.displayName) * (descending ? -1 : 1));
 }

@@ -8,9 +8,17 @@ On first launch, select **Get started** and connect a language model or a ready 
 
 Choose **Home** at the top left of the editor, or open `/?home` in the web app. Type an idea or select an example to add it to your text. **Create** (`Ctrl` or `⌘` + `Enter`) opens a new canvas with an editable assistant draft. Review it and select **Send** when ready. **Blank canvas** starts a separate project and leaves your idea on Home in the same tab. Open an existing project by name to resume work.
 
-Switch between **Generate** and **Canvas** below the Home heading without losing your text. In **Canvas**, select **Add to new canvas** to start with an editable text node. Type `@` in an image prompt to reference that text immediately, even after reopening the project. Leave the field empty to start with a blank canvas. Neither action sends a message. Open **Canvas** in the sidebar (top bar on narrow screens) to start fresh or resume a project under **Continue editing**. The last project opened in this browser is listed first.
+On Home, switch to **Canvas** to open a project card or start a blank canvas. Both keep your draft on Home. To start from a script, enter or paste it and select **Add to new canvas**. The editable text node contains only your original text. Choose **All canvases** to search by name. Projects with the same name show a folder name or short code. You can search for this identifier in both the canvas and project lists.
 
-Choose **All projects** on Home or **Projects** in the sidebar (top bar on narrow screens). Search by name, reverse the name order, or switch between grid and list without losing your search. Select a title to open it or the pencil to rename it across Home, Canvas and Projects. A project being edited in another window opens in read-only preview.
+The **Open a canvas** cards show a recent visible image or video frame, then fall back to media imported into the project. They only read files stored in the project. If no preview is available, the card shows a canvas icon and still opens the project.
+
+In the editor, **Switch project** accepts the same names and codes. Only automatic names change with the interface language. A name you enter stays as written.
+
+Type `@` in an image prompt to reference a script node, even after reopening the project. Open **Canvas** in the sidebar (top bar on narrow screens) to start fresh or resume a project under **Continue editing**. The last project opened in this browser is listed first.
+
+In the Home project list and the Canvas and Projects pages, select a title to open the project or the pencil to rename it. Press Enter to save or Esc to cancel. A project being edited in another window opens in read-only preview.
+
+Choose **Projects** in the sidebar (top bar on narrow screens) to search by name, reverse the name order, or switch between grid and list. In ascending order, episode 2 comes before episode 10. Your search, sort order and view stay in place as you switch between these three pages. To clear the search, use the clear button in the search field or choose **All projects** on Home or Canvas.
 
 If you started in chat without an image or video model, set one up before entering the canvas or choose **Back to chat** to keep working in the same project. During first-time setup, the text you brought to the canvas is also available as an unsent chat draft. Viewing a read-only canvas leaves setup available for your next editable project. If creation is interrupted, **Retry** resumes that project even after refreshing Home. Choose **Create separately** to start another project and leave the original intact.
 

@@ -82,6 +82,16 @@ The privileged workflow only checks out the PR base commit, never the contributo
 
 具有写权限的工作流只检出 PR 的目标分支提交，不检出或执行贡献者分支代码。修改后运行 `node --test tests/reviewerRouting.test.ts` 验证。
 
+## Review-first CI pilot
+
+For new feature and bug-fix PRs targeting `main` that need full Release checks, prefer a branch named `ci-review-first/<short-description>` (for example, `ci-review-first/fix-canvas-save`). Create it from up-to-date upstream `main` before starting work, then push to your normal contribution remote and open a PR targeting `main`. This convention applies to human and AI-assisted contributions. Existing PRs do not need to change branches; ordinary branches retain their existing CI behavior. Only a nonempty diff entirely within the current [documentation-only CI allowlist](docs/development/validation.md#pr-前轻量静态检查--lightweight-checks-before-a-pr) (root `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, or Markdown/PNG/JPEG/GIF/WebP under `docs/`) can skip heavy Release checks. `AGENTS.md`, skills and `.github/` files are not on that allowlist; mixed or uncertain scope retains the applicable full gate.
+
+The pilot runs static checks first. For a non-draft PR whose current merge candidate passes static checks and needs heavy Release checks, an independent reviewer with repository write access submits a GitHub Review (not a conversation comment) whose first line is `PRECHECK PASS <full current head SHA>` if there are no actionable findings. The dispatcher automatically resumes the applicable heavy checks in the existing Release run. An aggregate waiting for pre-review is expected, not a successful full CI result or a reason to manually rerun the workflow. If the candidate changes, fresh static evidence and review are required. After full CI, the existing final PASS and merge conditions still apply. CodeQL, DSH, and Nightly keep their existing triggers. See the [validation guide](docs/development/validation.md#预审优先试点--review-first-pilot) and [review skill](.agents/skills/opendirector-review/SKILL.md#preliminary-review-for-the-review-first-ci-pilot) for the authoritative details.
+
+新建面向 `main`、需要全面 Release 检查的功能或 Bug 修复 PR 时，优先使用 `ci-review-first/<简短描述>` 分支，例如 `ci-review-first/fix-canvas-save`。从最新上游 `main` 创建分支后再开发，推送到自己的正常贡献远端，并向 `main` 提交 PR。人工和 Agent 开发均遵循此约定；已有 PR 无需改分支，普通分支仍保留现有 CI 行为。只有非空差异全部属于当前纯文档 CI 白名单（根目录 `README.md`、`README.zh-CN.md`、`CONTRIBUTING.md`、`CHANGELOG.md`，或 `docs/` 下的 Markdown、PNG/JPEG/GIF/WebP）才可跳过 Release 重检查。`AGENTS.md`、技能和 `.github/` 文件不在白名单内；混合或范围不明确的变更保留适用的完整门禁。
+
+试点先做静态检查；非草稿 PR 的当前合并候选静态检查通过且需要重检查时，具有仓库写权限的独立审查者确认不存在待修改的问题后，提交 GitHub Review（不是普通评论），首行为 `PRECHECK PASS <完整当前 head SHA>`。调度器自动继续原 Release run 的适用重检查。汇总等待预审属于预期状态，不表示全面 CI 已通过，也无需因此手工重跑。候选变化需重新取得静态证据和预审；全面 CI 通过后仍遵循最终 PASS 及原合入条件。CodeQL、DSH、Nightly 触发方式不变，详细规则见上述验证指南和审查技能。
+
 ## Pull request checklist
 
 1. Scope stays in one concern; unrelated refactors go to a separate PR.

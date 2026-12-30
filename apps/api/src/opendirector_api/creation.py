@@ -777,6 +777,13 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
     def read_asset_text(project_id: UUID, asset_id: UUID, canvas: bool = False, csvPage: str | None = None):
         return assets.read_text(project_id, asset_id, canvas=canvas, csv_page=csvPage)
 
+    @router.get('/projects/{project_id}/cover')
+    def canvas_cover(project_id: UUID):
+        poster = assets.canvas_cover(project_id)
+        if poster is None:
+            return Response(status_code=204, headers={'Cache-Control': 'no-store'})
+        return thumbnail_response(*poster)
+
     @router.get('/projects/{project_id}/assets/{asset_id}/thumbnail')
     def thumbnail(project_id: UUID, asset_id: UUID):
         return thumbnail_response(*assets.thumbnail(project_id, asset_id))

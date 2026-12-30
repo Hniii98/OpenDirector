@@ -89,23 +89,22 @@ export default function Home({ onEnter }: { onEnter: (entry: HomeEntry) => void 
   const t = useT();
   const [idea, setIdea] = useState(readIdea);
   const [catalog, setCatalog] = useState<WorkspaceProjectList>();
-  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(pendingCreation);
   const [error, setError] = useState("");
   const [catalogError, setCatalogError] = useState("");
   const [reload, setReload] = useState(0);
+  const [settledReload, setSettledReload] = useState<number>();
   const running = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     setCatalogError("");
     listWorkspaceProjects({ fresh: true }).then(result => {
       if (!cancelled) setCatalog(result);
     }).catch(reason => {
       if (!cancelled) setCatalogError(errorMessage(reason));
-    }).finally(() => { if (!cancelled) setLoading(false); });
+    }).finally(() => { if (!cancelled) setSettledReload(reload); });
     return () => { cancelled = true; };
   }, [reload]);
 
@@ -158,7 +157,8 @@ export default function Home({ onEnter }: { onEnter: (entry: HomeEntry) => void 
         setReload(value => value + 1);
       }
     }}
-    lastId={lastWorkspaceProjectId()} loading={loading}
+    lastId={lastWorkspaceProjectId()} loading={settledReload !== reload}
+    openingId={busy ? pending?.id : undefined}
     busy={busy} idea={idea} onIdeaChange={changeIdea}
     error={catalogError ? (catalog ? t("canvas.project.refreshFailed") : catalogError) : error || (!busy && pending ? t("home.resume") : "")}
     initialCanvas={pending?.kind === "text"}

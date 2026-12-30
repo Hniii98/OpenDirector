@@ -785,6 +785,123 @@ def test_canvas_thumbnail_retains_local_protection_and_project_scope(api):
     assert client.get(url.replace(str(pid), str(other))).status_code == 404
 
 
+def test_project_cover_is_a_protected_read_without_switching_projects(api):
+    client, base, projects, pid = api
+    url = base + '/cover'
+    session = client.headers['X-OpenDirector-Session']
+    assert client.get(url).status_code == 204
+    write = command(pid, 'asset.writeText', name='script.md', text='Opening shot')
+    assert projects.execute(write, session=session).status == 'applied'
+    assert client.get(url).status_code == 204
+
+    _, _, aid = api_upload(client, base)
+    thumbnail = client.get(f'{base}/assets/{aid}/canvas-thumbnail')
+    assert thumbnail.status_code == 200
+    before = projects.snapshot(pid)
+    assert not before.canvasItems
+    active = uuid4()
+    projects.execute(command(active, name='Active'))
+    projects.open(active, session)
+
+    assert client.get(url, headers={'X-OpenDirector-Request': ''}).status_code == 403
+    assert client.get(url, headers={'Origin': 'https://unrelated.invalid'}).status_code == 403
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.headers['content-type'] == 'image/webp'
+    assert response.headers['cache-control'] == 'private, no-cache'
+    assert response.content == thumbnail.content
+    assert projects.snapshot(pid) == before
+    assert projects.editing_state(active, session)['mode'] == 'edit'
+    assert projects.editing_state(pid, session, report_idle=True) == {'mode': 'preview', 'available': True}
+
+
+def test_project_cover_prefers_visible_assets_and_rechecks_cached_media(api):
+    client, base, projects, pid = api
+    session = client.headers['X-OpenDirector-Session']
+
+    def show(asset):
+        item = dict(id=uuid4(), projectId=pid, kind=asset.kind, binding=dict(role='material', objectRef=ref(asset)))
+        assert projects.execute(command(pid, 'canvas.show', item=item), session=session).status == 'applied'
+
+    first, _, _ = import_asset((projects, pid, session))
+    show(first)
+    data = BytesIO()
+    Image.new('RGB', (24, 16), 'green').save(data, format='PNG')
+    second, _, _ = import_asset((projects, pid, session), 'second.png', data.getvalue())
+    first_poster = client.get(f'{base}/assets/{first.id}/canvas-thumbnail').content
+    second_poster = client.get(f'{base}/assets/{second.id}/canvas-thumbnail').content
+    assert first_poster != second_poster
+    assert client.get(base + '/cover').content == first_poster
+    show(second)
+    assert client.get(base + '/cover').content == second_poster
+    (project_dir(projects, pid) / second.path).write_bytes(b'corrupt')
+    assert client.get(base + '/cover').content == first_poster
+
+
+def test_project_cover_does_not_treat_hidden_group_contents_as_unplaced_imports(api):
+    client, base, projects, pid = api
+    session = client.headers['X-OpenDirector-Session']
+    asset, _, _ = import_asset((projects, pid, session))
+    group = dict(id=uuid4(), projectId=pid, kind='group')
+    child = dict(id=uuid4(), projectId=pid, kind='image', parentId=group['id'],
+                 binding=dict(role='material', objectRef=ref(asset)))
+    show = command(pid, 'creation.batch', operations=[
+        dict(type='canvas.show', payload=dict(item=group)),
+        dict(type='canvas.show', payload=dict(item=child, positionSpace='parent')),
+    ])
+    assert projects.execute(show, session=session).status == 'applied'
+    assert client.get(base + '/cover').status_code == 200
+    hide = parse_command(dict(projectId=pid, commandId=uuid4(), type='canvas.hide', payload=dict(itemId=group['id']),
+                              expectedVersions=[dict(objectType='canvas_item', id=group['id'], revision=1)]))
+    assert projects.execute(hide, session=session).status == 'applied'
+    response = client.get(base + '/cover')
+    assert response.status_code == 204 and response.headers['cache-control'] == 'no-store'
+
+
+def test_project_cover_limits_file_reads_and_never_probes_external_originals(storage, monkeypatch):
+    projects, pid, _ = storage
+    assets = [import_asset(storage, f'{i}.png')[0] for i in range(4)]
+    folder = project_dir(projects, pid)
+    service = CreationAssets(projects)
+    monkeypatch.setattr(projects, 'linked_command_id', lambda *_: pytest.fail('unexpected linked media lookup'))
+    for asset in assets[-2:]:
+        (folder / asset.path).unlink()
+    assert service.canvas_cover(pid)[1].id == assets[1].id
+    (folder / assets[1].path).unlink()
+    assert service.canvas_cover(pid) is None
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='requires local FFmpeg')
+def test_project_cover_uses_a_video_poster(api, tmp_path):
+    client, base, _, _ = api
+    client.headers['X-Asset-Kind'] = 'video'
+    _, _, aid = api_upload(client, base, name='sample.mp4', data=_sample_mp4(tmp_path))
+    response = client.get(base + '/cover')
+    assert response.status_code == 200
+    assert response.headers['content-type'] == 'image/webp'
+    assert response.content == client.get(f'{base}/assets/{aid}/canvas-thumbnail').content
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='requires local FFmpeg')
+def test_project_cover_skips_opening_fade_without_changing_the_video_thumbnail(api, tmp_path):
+    client, base, _, _ = api
+    source = tmp_path / 'portrait.mp4'
+    subprocess.run([
+        'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=orange:s=90x160:r=12:d=4',
+        '-vf', 'fade=in:0:6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(source),
+    ], check=True)
+    client.headers['X-Asset-Kind'] = 'video'
+    _, _, aid = api_upload(client, base, name=source.name, data=source.read_bytes())
+    thumbnail = f'{base}/assets/{aid}/canvas-thumbnail'
+    original = client.get(thumbnail).content
+    cover = client.get(base + '/cover').content
+    with Image.open(BytesIO(original)) as start, Image.open(BytesIO(cover)) as poster:
+        assert poster.size == start.size == (90, 160)
+        assert start.convert('RGB').getpixel((45, 80))[0] < 10
+        assert poster.convert('RGB').getpixel((45, 80))[0] > 200
+    assert client.get(thumbnail).content == original
+
+
 def test_public_upload_metadata_content_ranges_and_replay(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp('case')
     storage = make_storage_case(tmp_path)

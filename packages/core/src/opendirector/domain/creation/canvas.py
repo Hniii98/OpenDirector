@@ -13,6 +13,21 @@ from .models import ModelConfigPublic
 from .segment_run import SegmentRunPlan
 
 
+def visible_item_ids(snapshot):
+    items = {item.id: item for item in snapshot.canvasItems}
+    states = {}
+    for item in snapshot.canvasItems:
+        chain, current = [], item
+        while current is not None and current.id not in states:
+            chain.append(current)
+            current = items.get(current.parentId)
+        visible = states[current.id] if current else True
+        for value in reversed(chain):
+            visible = visible and value.visible
+            states[value.id] = visible
+    return {key for key, visible in states.items() if visible}
+
+
 def canvas_origin(parent_id, lookup, *, item_id=None):
     """Add every ancestor position in the same world coordinate space."""
     x = y = 0

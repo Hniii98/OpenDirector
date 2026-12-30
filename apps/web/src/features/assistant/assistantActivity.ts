@@ -2,6 +2,7 @@ import type { ChatMessage, ChatTool } from "../../backend/chat.ts";
 import type { Translate } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/types.ts";
 import { defaultTranslate } from "./assistantTranslate.ts";
+import type { CommandRow } from "./commandRows.ts";
 import type { DecisionRecord, DecisionTask } from "./decisionTypes.ts";
 
 export function planWriteCalls(task: DecisionTask) {
@@ -74,14 +75,20 @@ const TOOL_NAMES: Readonly<Partial<Record<string, MessageKey>>> = {
 };
 
 export function toolLabel(
-  tool: ChatTool,
+  tool: CommandRow,
   t: Translate = defaultTranslate,
 ): string {
   const key = TOOL_NAMES[tool.name];
   // An unknown tool keeps its technical name; only known tools get a label.
   const name = key ? t(key) : tool.name;
-  const operation = tool.arguments?.type;
+  const operation = tool.calls?.some((call) => call.arguments?.type !== tool.arguments?.type)
+    ? undefined : tool.arguments?.type;
   return typeof operation === "string" ? `${name} ${operation}` : name;
+}
+
+export function requestLabel(call: ChatTool, t: Translate = defaultTranslate): string {
+  const operation = call.arguments?.type;
+  return typeof operation === "string" ? operation : toolLabel(call, t);
 }
 
 export type ToolDisplayStatus = ChatTool["status"] | "unsettled" | "jobsRunning";
@@ -134,6 +141,10 @@ export type ReplyPart =
   | { type: "text"; id: string; text: string }
   | { type: "tools"; id: string; tools: ChatTool[] };
 
+export function requestKey(tool: ChatTool): string {
+  return tool.invocationId ? `${tool.id}@${tool.invocationId}` : tool.id;
+}
+
 export function replyParts(
   message: Pick<ChatMessage, "text" | "tools">,
 ): ReplyPart[] {
@@ -146,13 +157,13 @@ export function replyParts(
     if (end > offset) {
       parts.push({
         type: "text",
-        id: `text-${tool.id}`,
+        id: `text-${requestKey(tool)}`,
         text: text.slice(offset, end).join(""),
       });
     }
     const previous = parts.at(-1);
     if (previous?.type === "tools") previous.tools.push(tool);
-    else parts.push({ type: "tools", id: tool.id, tools: [tool] });
+    else parts.push({ type: "tools", id: requestKey(tool), tools: [tool] });
     offset = end;
   }
   if (offset < text.length) parts.push({ type: "text", id: "tail", text: text.slice(offset).join("") });
@@ -228,6 +239,7 @@ function segmentState(tools: readonly ChatTool[], streaming: boolean, live: bool
 
 export function activitySegments(
   message: Pick<ChatMessage, "text" | "tools" | "status">,
+  rows?: readonly CommandRow[],
 ): { segments: ActivitySegment[]; liveTail: string | null } {
   const streaming = message.status === "streaming";
   const activity = replySections(message).activity;
@@ -250,9 +262,14 @@ export function activitySegments(
     if (title) draft.push({ id: "tail", title, tools: [] });
     liveTail = null;
   }
-  const segments = draft.map((segment, index) => ({
+  if (rows) {
+    const bySource = new Map(rows.map((row) => [row.source, row]));
+    for (const segment of draft) segment.tools = segment.tools.flatMap((tool) => bySource.get(tool) ?? []);
+  }
+  const shown = rows ? draft.filter((segment) => segment.title || segment.tools.length) : draft;
+  const segments = shown.map((segment, index) => ({
     ...segment,
-    state: segmentState(segment.tools, streaming, streaming && liveTail === null && index === draft.length - 1),
+    state: segmentState(segment.tools, streaming, streaming && liveTail === null && index === shown.length - 1),
   }));
   return { segments, liveTail };
 }
@@ -270,7 +287,7 @@ export type ToolKind = "terminal" | "opendirector" | "tool";
 const TERMINAL_TOOLS = new Set(["bash", "run_command", "shell", "run_shell_command", "exec_command", "terminal"]);
 const COMMAND_FIELDS = ["command", "CommandLine", "cmd"] as const;
 
-function commandText(tool: ChatTool): string | null {
+export function commandText(tool: ChatTool): string | null {
   for (const field of COMMAND_FIELDS) {
     const value = tool.arguments?.[field];
     if (typeof value === "string") return value;
